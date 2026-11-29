@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -18,12 +19,70 @@ from utteran_contracts.setup import SetupPlanRequest
 from utteran_gui.setup_planner import build_plan
 
 
-def test_native_private_pipe_excludes_arguments_and_stderr_values(tmp_path, monkeypatch):
+@pytest.mark.parametrize("virtual", [False, True])
+def test_native_identity_accepts_one_pci_adapter_with_optional_virtual_display(
+    monkeypatch, virtual
+):
+    from utteran.capabilities.fingerprints import windows_display_adapter
+
+    pci = {"Name": "Synthetic GPU", "PNPDeviceID": "PCI\\VEN_8086&DEV_1234", "DriverVersion": "1"}
+    rows = (
+        [
+            {"Name": "Virtual Display", "PNPDeviceID": "ROOT\\DISPLAY\\0000", "DriverVersion": "0"},
+            pci,
+        ]
+        if virtual
+        else pci
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(rows).encode(), b""),
+    )
+    assert windows_display_adapter() == (pci["Name"], pci["PNPDeviceID"], pci["DriverVersion"])
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{"Name": "Synthetic GPU", "PNPDeviceID": "ROOT\\DISPLAY\\0000", "DriverVersion": "0"}],
+        [{"Name": "Synthetic GPU", "PNPDeviceID": "PCI\\VEN_8086&DEV_1234", "DriverVersion": "1"}]
+        * 2,
+        [
+            {
+                "Name": "Synthetic GPU",
+                "PNPDeviceID": "PCI\\VEN_8086&DEV_1234",
+                "DriverVersion": "1",
+            },
+            {},
+        ],
+    ],
+)
+def test_native_identity_refuses_ambiguous_pci_inventory(monkeypatch, rows):
+    from utteran.capabilities.fingerprints import windows_display_adapter
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(rows).encode(), b""),
+    )
+    assert windows_display_adapter() is None
+
+
+@pytest.mark.parametrize("variant", ["vulkan", "openvino", "openvino_vulkan"])
+def test_native_private_pipe_excludes_arguments_and_stderr_values(tmp_path, monkeypatch, variant):
     monkeypatch.setattr(
         "utteran.capabilities.fingerprints.windows_display_adapter",
         lambda: ("Synthetic GPU", "PCI\\VEN_8086", "0"),
     )
     real_popen = subprocess.Popen
+    monkeypatch.setattr("utteran.asr.whisper_cpp.resolve_runtime_library_dirs", lambda _: ())
+    monkeypatch.setattr(
+        "utteran.capabilities.windows_gpu.openvino_gpu_identity",
+        lambda _: ("Verified SDK GPU", "12" * 8),
+    )
     transcript = "synthetic line, never a diagnostic"
     prompt = "複数行\nprivate prompt"
     capture = tmp_path / "capture.bin"
@@ -31,6 +90,11 @@ def test_native_private_pipe_excludes_arguments_and_stderr_values(tmp_path, monk
     def launch(command, **kwargs):
         assert command == [sys.executable, "--utteran-stdin"]
         assert kwargs["cwd"] == tmp_path
+        assert kwargs["env"]["UTTERAN_PRIVATE_NATIVE"] == (
+            "Synthetic GPU" if variant == "vulkan" else "Verified SDK GPU"
+        )
+        if variant != "vulkan":
+            assert kwargs["env"]["UTTERAN_PRIVATE_NATIVE_LUID"] == "12" * 8
         script = (
             "import sys,pathlib; "
             "pathlib.Path('capture.bin').write_bytes(sys.stdin.buffer.read()); "
@@ -42,7 +106,7 @@ def test_native_private_pipe_excludes_arguments_and_stderr_values(tmp_path, monk
     monkeypatch.setattr("utteran.asr.whisper_cpp.subprocess.Popen", launch)
     result = _run_process(
         [sys.executable, "--prompt", prompt, "-f", "audio.wav"],
-        "vulkan",
+        variant,
         None,
         None,
         private_cwd=tmp_path,
@@ -55,6 +119,23 @@ def test_native_private_pipe_excludes_arguments_and_stderr_values(tmp_path, monk
         "",
     ]
     assert result == "utteran encoder Vulkan0\n"
+
+
+@pytest.mark.parametrize("variant", ["openvino", "openvino_vulkan"])
+def test_native_openvino_identity_failure_refuses_before_launch(tmp_path, monkeypatch, variant):
+    monkeypatch.setattr("utteran.asr.whisper_cpp.resolve_runtime_library_dirs", lambda _: ())
+    monkeypatch.setattr(
+        "utteran.capabilities.fingerprints.windows_display_adapter",
+        lambda: ("Synthetic GPU", "PCI\\VEN_8086", "0"),
+    )
+    monkeypatch.setattr("utteran.capabilities.windows_gpu.openvino_gpu_identity", lambda _: None)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unverified GPU must not launch native inference")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    with pytest.raises(BackendUnavailableError, match="OpenVINO GPU identity unavailable"):
+        _run_process(["unused"], variant, None, None, private_cwd=tmp_path)
 
 
 def test_native_route_attests_both_components_and_single_device(monkeypatch):

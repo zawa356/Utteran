@@ -20,7 +20,7 @@ from pydantic_settings import (
 )
 
 from utteran.errors import ConfigurationError
-from utteran_paths import resolve_data_paths
+from utteran_paths import resolve_data_paths, uses_session_token
 
 OutputFormat = Literal["srt", "vtt", "json", "txt", "md"]
 LogLevel = Literal["debug", "info", "warning", "error", "critical"]
@@ -401,6 +401,9 @@ class TokenResolution:
 
 def resolve_token_status(dotenv_path: Path | None = None) -> TokenResolution:
     """Resolve the effective token source without returning or logging its value."""
+    if uses_session_token():
+        configured = bool(EnvironmentTokenProvider().get_token())
+        return TokenResolution(configured, "environment" if configured else "none", False)
     if EnvironmentTokenProvider().get_token():
         source: Literal["environment", "dotenv", "keyring", "none"] = "environment"
     elif DotEnvTokenProvider(dotenv_path or Path.cwd() / ".env").get_token():
@@ -436,7 +439,11 @@ class ChainedTokenProvider(TokenProvider):
 
 
 def default_token_provider(dotenv_path: Path | None = None) -> TokenProvider:
-    """Create the design-specified env > .env > keyring provider chain."""
+    """Use session credentials only, or the legacy env > .env > keyring chain."""
+    # The GUI passes its session token through the child's environment. Its
+    # session-only policy must also exclude saved credentials in profile CLIs.
+    if uses_session_token():
+        return EnvironmentTokenProvider()
     selected_dotenv = dotenv_path or Path.cwd() / ".env"
     return ChainedTokenProvider(
         [

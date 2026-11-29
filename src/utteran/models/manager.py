@@ -28,9 +28,14 @@ from utteran.errors import (
 from utteran.logging import structured_event
 from utteran.models.catalog import ModelEntry, get_model, list_models
 from utteran.types import CancelToken, ProgressCallback, ProgressEvent
-from utteran_paths import resolve_data_paths
+from utteran_paths import resolve_data_paths, uses_session_token
 
 _SAFE_COMPONENT = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _hub_token(token: str | None) -> str | bool | None:
+    # Hub interprets None as permission to read its persisted credential cache.
+    return False if token is None and uses_session_token() else token
 
 
 @dataclass(frozen=True)
@@ -111,7 +116,7 @@ class ModelManager:
             cached = Path(
                 snapshot_download(
                     repo_id=entry.repository_id,
-                    token=self._token_provider.get_token(),
+                    token=_hub_token(self._token_provider.get_token()),
                     local_files_only=True,
                 )
             )
@@ -272,7 +277,7 @@ class ModelManager:
             hf_hub_download(
                 repo_id=entry.repository_id,
                 filename=filename,
-                token=token,
+                token=_hub_token(token),
                 dry_run=True,
             )
         except Exception as exc:
@@ -564,12 +569,15 @@ def _download_hub_entry(
             hf_hub_download(
                 repo_id=entry.repository_id,
                 filename=entry.artifact_filename,
-                token=token,
+                token=_hub_token(token),
                 local_dir=local_dir,
             )
         else:
             snapshot_download(
-                repo_id=entry.repository_id, token=token, local_dir=local_dir, **snapshot_options
+                repo_id=entry.repository_id,
+                token=_hub_token(token),
+                local_dir=local_dir,
+                **snapshot_options,
             )
         return None
 
@@ -579,7 +587,7 @@ def _download_hub_entry(
             info = hf_hub_download(
                 repo_id=entry.repository_id,
                 filename=entry.artifact_filename,
-                token=token,
+                token=_hub_token(token),
                 local_dir=local_dir,
                 dry_run=True,
             )
@@ -587,7 +595,7 @@ def _download_hub_entry(
         else:
             infos = snapshot_download(
                 repo_id=entry.repository_id,
-                token=token,
+                token=_hub_token(token),
                 local_dir=local_dir,
                 dry_run=True,
                 **snapshot_options,
@@ -600,12 +608,15 @@ def _download_hub_entry(
             hf_hub_download(
                 repo_id=entry.repository_id,
                 filename=entry.artifact_filename,
-                token=token,
+                token=_hub_token(token),
                 local_dir=local_dir,
             )
         else:
             snapshot_download(
-                repo_id=entry.repository_id, token=token, local_dir=local_dir, **snapshot_options
+                repo_id=entry.repository_id,
+                token=_hub_token(token),
+                local_dir=local_dir,
+                **snapshot_options,
             )
         return None
 
@@ -665,7 +676,7 @@ def _download_hub_entry(
         hf_hub_download(
             repo_id=entry.repository_id,
             filename=filename,
-            token=token,
+            token=_hub_token(token),
             local_dir=local_dir,
             **({"revision": snapshot_options["revision"]} if snapshot_options else {}),
             tqdm_class=ProgressTqdm,

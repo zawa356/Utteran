@@ -60,7 +60,8 @@ def _portable_cmake_flags(flags: Sequence[str]) -> tuple[str, ...]:
 WHISPER_CPP_TAG = "v1.9.2"
 WHISPER_CPP_COMMIT = "306c88f4d1286aec1bf96e544632897886af5501"
 LEGACY_WHISPER_CPP_PATCH_LEVEL = "utteran-token-json-original-timeline-v1"
-WHISPER_CPP_PATCH_LEVEL = "utteran-token-json-original-timeline-private-cli-v2"
+PREVIOUS_PRIVATE_PATCH_LEVEL = "utteran-token-json-original-timeline-private-cli-v2"
+WHISPER_CPP_PATCH_LEVEL = "utteran-token-json-original-timeline-private-cli-v3"
 WHISPER_CPP_REPOSITORY = "https://github.com/ggml-org/whisper.cpp.git"
 
 _TOKEN_JSON_CURRENT_OLD = (
@@ -379,6 +380,18 @@ def _replace_source(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
 
 
+def _patch_whisper_cpp_build_layout(source_dir: Path) -> None:
+    # ExternalProject's default prefix nests the shader compiler's own MSVC
+    # try-compile under ggml/src/ggml-vulkan. FileTracker still has a path limit
+    # even when Python/CMake accept the managed data root's longer path.
+    anchor = "    ExternalProject_Add(\n        vulkan-shaders-gen\n"
+    _replace_source(
+        source_dir / "ggml" / "src" / "ggml-vulkan" / "CMakeLists.txt",
+        anchor,
+        anchor + "        PREFIX ${CMAKE_BINARY_DIR}/sg\n",
+    )
+
+
 def _patch_whisper_cpp_routes(source_dir: Path) -> None:
     # The selected backend can fail or leave heavy operations on the CPU.
     # Observe the graph output's scheduled backend after successful execution.
@@ -424,9 +437,7 @@ def _patch_whisper_cpp_routes(source_dir: Path) -> None:
         "    ov::InferRequest inferRequest;",
         "    ov::InferRequest inferRequest;\n    bool gpu = false;",
     )
-    _replace_source(
-        ov,
-        "        context->inferRequest = compiledModel.create_infer_request();",
+    previous_route_check = (
         '        if (const char * expected = getenv("UTTERAN_PRIVATE_NATIVE")) {\n'
         "            const auto routes = compiledModel.get_property(ov::execution_devices);\n"
         "            const auto devices = core.get_available_devices();\n"
@@ -440,7 +451,32 @@ def _patch_whisper_cpp_routes(source_dir: Path) -> None:
         '                (routes[0] == "GPU" || routes[0] == "GPU.0") &&\n'
         "                core.get_property(routes[0], ov::device::full_name) == expected;\n"
         "        }\n"
-        "        context->inferRequest = compiledModel.create_infer_request();",
+        "        context->inferRequest = compiledModel.create_infer_request();"
+    )
+    route_check = previous_route_check.replace(
+        "            context->gpu = gpu_count == 1 && routes.size() == 1 &&\n"
+        '                (routes[0] == "GPU" || routes[0] == "GPU.0") &&\n'
+        "                core.get_property(routes[0], ov::device::full_name) == expected;\n",
+        "            if (gpu_count == 1 && routes.size() == 1 &&\n"
+        '                (routes[0] == "GPU" || routes[0] == "GPU.0")) {\n'
+        '                const char * expected_luid = getenv("UTTERAN_PRIVATE_NATIVE_LUID");\n'
+        "                const auto luid = core.get_property(routes[0], ov::device::luid);\n"
+        "                std::string actual_luid;\n"
+        '                const char * hex = "0123456789abcdef";\n'
+        "                for (auto byte : luid.luid) {\n"
+        "                    actual_luid += hex[byte >> 4];\n"
+        "                    actual_luid += hex[byte & 15];\n"
+        "                }\n"
+        "                context->gpu = expected_luid && actual_luid == expected_luid &&\n"
+        "                    core.get_property(routes[0], ov::device::full_name) == expected;\n"
+        "            }\n",
+    )
+    _replace_source(
+        ov,
+        previous_route_check
+        if previous_route_check in ov.read_text(encoding="utf-8")
+        else "        context->inferRequest = compiledModel.create_infer_request();",
+        route_check,
     )
     _replace_source(
         ov,
@@ -484,7 +520,11 @@ class NativeBuilder:
             not isinstance(whisper_cpp, dict)
             or whisper_cpp.get("commit") != WHISPER_CPP_COMMIT
             or whisper_cpp.get("patch_level")
-            not in {LEGACY_WHISPER_CPP_PATCH_LEVEL, WHISPER_CPP_PATCH_LEVEL}
+            not in {
+                LEGACY_WHISPER_CPP_PATCH_LEVEL,
+                PREVIOUS_PRIVATE_PATCH_LEVEL,
+                WHISPER_CPP_PATCH_LEVEL,
+            }
         ):
             return {}
         return data
@@ -713,6 +753,7 @@ class NativeBuilder:
                 _patch_whisper_cpp_token_json(self.source_dir)
                 _patch_whisper_cpp_private_cli(self.source_dir)
                 _patch_whisper_cpp_routes(self.source_dir)
+                _patch_whisper_cpp_build_layout(self.source_dir)
                 return
             fetch = self.runner.run(
                 [
@@ -758,6 +799,7 @@ class NativeBuilder:
         _patch_whisper_cpp_token_json(self.source_dir)
         _patch_whisper_cpp_private_cli(self.source_dir)
         _patch_whisper_cpp_routes(self.source_dir)
+        _patch_whisper_cpp_build_layout(self.source_dir)
 
     def _build_variant(
         self,
@@ -896,7 +938,8 @@ class NativeBuilder:
         log_dir.mkdir(parents=True, exist_ok=True)
         path = log_dir / f"native-build-{variant}-{step}-{int(time.time())}.log"
         path.write_text(
-            "command: " + subprocess.list2cmdline(list(command)) + "\n\n"
+            "command: " + subprocess.list2cmdline(list(command)) + "\n"
+            f"exit_code: {result.returncode}\n\n"
             "stdout:\n" + result.stdout + "\n\nstderr:\n" + result.stderr + "\n",
             encoding="utf-8",
         )

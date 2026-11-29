@@ -20,6 +20,40 @@ from utteran.models.manager import ModelManager, _extend_windows_path, resolve_m
 from utteran.types import ProgressEvent
 
 
+@pytest.mark.parametrize("ref", ["whisper-cpp:base", "faster-whisper:tiny"])
+@pytest.mark.parametrize("with_progress", [False, True])
+def test_session_download_never_uses_sdk_cached_credentials(
+    tmp_path, monkeypatch, ref, with_progress
+):
+    from types import SimpleNamespace
+
+    from huggingface_hub.utils import _headers
+
+    from utteran.models.manager import _download_hub_entry
+
+    monkeypatch.setenv("UTTERAN_TOKEN_MODE", "session")
+
+    def forbidden():
+        pytest.fail("session-only download accessed the SDK credential cache")
+
+    monkeypatch.setattr(_headers, "get_token", forbidden)
+    entry = get_model(ref)
+    calls = []
+
+    def download(**kwargs):
+        assert _headers.get_token_to_send(kwargs["token"]) is None
+        calls.append(kwargs["token"])
+        if kwargs.get("dry_run"):
+            info = SimpleNamespace(filename="synthetic.bin", file_size=1, is_cached=True)
+            return info if entry.artifact_filename else [info]
+        return str(tmp_path)
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
+    monkeypatch.setattr("huggingface_hub.snapshot_download", download)
+    _download_hub_entry(entry, tmp_path, None, (lambda _: None) if with_progress else None, None)
+    assert calls and all(token is False for token in calls)
+
+
 def test_whisper_cpp_catalog_uses_verified_artifact_names() -> None:
     entries = list_models(backend="whisper-cpp")
 

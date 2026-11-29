@@ -630,6 +630,26 @@ def run_main(settings, environ, *, launcher=FakeLauncher, argv=None):
     return code, out.getvalue()
 
 
+@pytest.mark.parametrize(
+    "variant,recipe",
+    [("vulkan", "wc-vulkan"), ("openvino_vulkan", "wc-ov-vk"), ("openvino", "wc-ov")],
+)
+def test_launcher_accepts_implemented_native_recipes(settings, tmp_path, variant, recipe):
+    root = marked_root(tmp_path)
+    data = settings.to_wire()
+    data["asr"].update(backend="whisper-cpp", model="base", whisper_cpp={"variant": variant})
+    native = ProcessingSettings.model_validate(data)
+    code, output = run_main(
+        native,
+        {"UTTERAN_DATA_ROOT": str(root)},
+        argv=["--profile", "intel", "--recipe", recipe, "--model", "base"],
+    )
+    assert code == 0 and "[passed]" in output
+    call = FakeLauncher.instances[-1].calls[-1]
+    assert (call["profile"], call["recipe"], call["model"]) == ("intel", recipe, "base")
+    assert call["settings"] == native
+
+
 def no_distribution(env: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in env.items() if k != "UTTERAN_DISTRIBUTION"}
 
