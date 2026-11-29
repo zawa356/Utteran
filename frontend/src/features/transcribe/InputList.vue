@@ -100,6 +100,6 @@ defineProps<{ bare?: boolean }>();
       </v-list-item>
     </v-list>
     <p v-if="!bare" class="text-caption">{{ t("tx.list.removeNote") }}</p>
-    <p class="text-caption">{{ t("tx.list.duplicateNote") }}</p>
+    <p v-if="!bare" class="text-caption">{{ t("tx.list.duplicateNote") }}</p>
   </section>
 </template>

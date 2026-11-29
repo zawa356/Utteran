@@ -45,7 +45,8 @@ const currentTitle = computed(() => t(`section.${state.value.section}`));
       <div class="u-brand">
         <img v-if="apiMode === 'v1-dev'" :src="iconUrl" width="22" height="22" alt="" class="u-appicon" data-testid="app-icon" />
         <span class="u-subheading">{{ t("app.title") }}</span>
-        <v-chip size="x-small" label class="ml-2" color="warning" variant="outlined" data-testid="preview-chip">{{ t("app.preview") }}</v-chip>
+        <!-- v1 (#96): the development notice below the bar is the one place that says so. -->
+        <v-chip v-if="apiMode !== 'v1-dev'" size="x-small" label class="ml-2" color="warning" variant="outlined" data-testid="preview-chip">{{ t("app.preview") }}</v-chip>
         <AppMenu v-if="apiMode === 'v1-dev'" class="ml-2" />
       </div>
       <template v-if="state.mode === 'normal'">
