@@ -70,6 +70,45 @@
 
 ようこそ（標準/カスタム。Normal/Expertとは独立）→ 実行環境とモデル（診断の読取・再検出、推奨、標準/カスタムの切替、プロファイル・variant・複数モデル・主モデル）→ 使用する機能（話者分離ON時だけデバイス・話者数・トークン状態・利用条件の同意）→ 確認（B8 plan: 変更・容量・保持、手順は折りたたみ、トークン/同意の不足、「インストールを開始」）→ 実行（operationの状態・工程・キュー停止時の明示再開・取消/再開/再試行）→ 完了（既定値の作成結果・実行可否・再検証）。段階はcontrollerの状態から導出（operationがあれば実行/完了、planがある時だけ確認、unknownの開始中は確認に留まり編集不可）。#95のIntel base自動選択・local verified資産再利用・完了後の新計画レビューは保持。
 
+### 0.6 独立レビュー（後半）と対応
+
+| 指摘 | 対応 |
+|---|---|
+| P1: キュー注記の削除でE2Eが失敗／一時停止の影響説明は残すべき | 一時停止の影響（実行中ジョブは止まらない）を1行に短縮して操作の横に維持。並べ替え・運用の常設注記は削除し試験を不在確認に変更 |
+| P1: unknownの開始が破棄・再検証・戻るで失われ得る | `discardPlan`/`prepareVerification`/`dismissResult`を`startUnknown()`中は拒否、破棄・再検証ボタンも無効、戻る操作も拒否（Vitest追加） |
+| P1: 再検証のunknownが見えない | 再検証の計画も確認段階で表示（`current`=review）、完了画面からの再検証は確認へ進む |
+| P2: 話者数の3 leafが共通/ファイルに分かれ得る | 3 leafを1グループとして同じ層へ書込み（ファイルがどれかを持っていればファイル、なければ共通）。リセットもグループ単位 |
+| P2: 数値欄が打鍵ごとに確定 | 入力はバッファしEnter/フォーカス外れで確定。空欄は任意項目なら既定に戻す、必須項目はエラー表示で変更しない |
+| P2: エンジン変更後に別エンジンの設定が隠れたまま残る | エンジン変更時に同じ対象が持つ別エンジンのleafを削除 |
+| P2: 非互換の選択肢 | OpenVINO GenAIの最大トークン（宣言で非対応）を削除、前文脈はfaster-whisperのみ、単語時刻neverはfaster-whisperで非表示、モデル候補をエンジン別に |
+| P2: staleや期限切れで「開始」がない | stale・期限切れでは「文字起こしを開始」を再表示（stale送信は不可のまま） |
+| P2: unknownの影響文の削除 | 「この画面を閉じると再照合できなくなります」に短縮して維持 |
+| nit | Presetと同じ値の共通差分は保持しない、`/output/speaker_labels`（map leaf）の復元を受理、後処理の上限をB5に合わせて撤廃。行ロック時の通知・Aboutの版表示は残件 |
+
+### 0.7 後半の試験結果（Linux cloud・headless Chromium・合成store/runner、HEAD `51ba9a1`）
+
+| ゲート | 結果 |
+|---|---|
+| lint / typecheck / build | 合格 |
+| Vitest | 61 files / **695 passed** |
+| 製品E2E（legacy＋v1、最終build） | **180 passed・0 failed**・4 skipped（比較撮影spec） |
+| 試作E2E | 96 passed・4 skipped（試作は未変更。先行時の結果） |
+| pytest `-m "not requires_model"` | **2034 passed**・13 skipped・1 xfailed（既知のUI-1 D-08） |
+| ruff check / format・mypy・mypy win32・uv lock --check・B1 schema check | 合格 |
+| `e-b-worksets.schema.json`（再生成）・`test_eb_worksets.py` | 67 passed・1 skipped |
+| public history scan（worktree）/ delta（4d07f07..HEAD） | blocking 0 / new_blocking 0（12 commits） |
+| 代表viewportの実測（1280/900/640、Normal/Expert） | 横overflow 0。本文16/15/14px中心・補助12px、12px未満はアプリバーの試験版チップのみ→v1では削除（開発版表示の重複）。主要操作は大ボタン（44px）、最小は28pxのアイコン/テキスト補助操作 |
+
+比較画像: [owner専用の非公開Artifact](https://claude.ai/artifact/HPKuz4Z5kZFToAtSthS6SQ)（Design Freeze／先行前／後半の3列、Normal・Expert・Setup 14状態）。再現は§5.1（`UI3_RECOVERY_SHOTS=<folder>`）。
+**NOT_RUN:** 実WebView2、Windows DPI 125/150/200%（owner見送り済み）、IME実機、native D&D/任意resize、実モデル・CUDA/tiny、安全FS/installer/portable。推論経路の実機は#95の結果（総合CONDITIONAL）を引き継ぎ、新UIでの差分実機受入は未実施。
+
+### 0.8 残件
+
+- 新UIでの差分実機受入（WebView2、Intel/CPU/CUDA）、#55/#7/#8/#94。
+- 診断出力・修復・初期化（安全契約なし）、Aboutの版表示（版の取得APIなし）、行ロック時の「n件は変更されません」表示。
+- モデル候補は形式検査のみ（実行可否はB4/B7）。導入済みモデル一覧での絞り込みはB4公開APIが必要（G-01）。
+- Preset/Policy管理・根拠表示の「revision/profile/recipe」は管理・診断用として残置。
+
 ## 1. 差分表（承認設計・変更前・変更後）
 
 区分: **回復**＝今回Freezeに合わせた／**維持**＝製品の機能・安全のため意図的に残した差／**未対応**＝既存契約で表現できず明示表示にした／**後続**＝Intel受入後。
