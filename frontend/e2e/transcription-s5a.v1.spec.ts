@@ -76,20 +76,17 @@ async function useSaved(page: Page, presetName = "S5-A 合成"): Promise<void> {
 
 test("first start: empty store, nothing created implicitly; explicit Preset/Policy creation with the browser's same-origin fetch", async ({ app, request }) => {
   const seen = recordApi(app);
-  await expect(app.getByTestId("v1-mode-notice")).toBeVisible();
+  // #96: one development notice in the shell (no Normal-only explanation of v1).
+  await expect(app.getByTestId("v1-mode-notice")).toHaveCount(0);
   await expect(app.getByTestId("transcribe-not-migrated")).toHaveCount(0);
-  // Standing notices describe v1 as it is (Normal = one file, Expert = atomic batch, queue, history),
-  // in Normal and in Expert; the legacy wording is not shown in this mode.
   for (const mode of ["mode-normal", "mode-expert", "mode-normal"]) {
     await app.getByTestId(mode).click();
     const notice = app.getByTestId("preview-notice");
     await expect(notice).toHaveAttribute("data-notice", "app.previewNoticeV1");
     await expect(notice).toContainText("--next-ui-v1");
-    await expect(notice).toContainText("Expert");
-    for (const wrong of ["順次投入", "単一ファイル", "旧画面"]) await expect(notice).not.toContainText(wrong);
+    for (const wrong of ["順次投入", "単一ファイル", "旧画面", "話者分離"]) await expect(notice).not.toContainText(wrong);
   }
-  for (const wrong of ["順次投入", "単一ファイル", "旧画面"]) await expect(app.getByTestId("v1-mode-notice")).not.toContainText(wrong);
-  await expect(app.getByTestId("v1-mode-notice")).toContainText("Expert");
+  await revealLibrary(app);
   await expect(app.getByTestId("v1-presets-empty")).toBeVisible();
   await expect(app.getByTestId("v1-policies-empty")).toBeVisible();
   await openSingleJobTools(app);

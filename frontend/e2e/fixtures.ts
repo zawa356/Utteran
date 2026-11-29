@@ -132,7 +132,12 @@ export async function openRunRecords(page: Page): Promise<void> {
 /** UI-3 #96: Normal keeps Preset/Policy and the environment folded (open when a start needs them). */
 export async function openNormalDetails(page: Page): Promise<void> {
   const toggle = page.getByTestId("normal-library-toggle");
-  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const content = page.getByTestId("v1-settings");
+  // The fold may open by itself (once the lists answer): never click it closed again.
+  await expect(async () => {
+    if (!(await content.isVisible()) && (await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    await expect(content).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
 }
 
 /**

@@ -275,7 +275,7 @@ isolatedTest("D2A-01/03/05/06: real B7 data as a table + detail; B7 order, place
   for (const id of ids) await expect(rowOf(app, id).getByTestId("queue-row-stage")).toHaveText("未提供");
   // #96: no standing notes; the table and the controls carry the meaning.
   await expect(app.getByTestId("queue-stage-note")).toHaveCount(0);
-  await expect(app.getByTestId("queue-ops-note")).toBeVisible();
+  await expect(app.getByTestId("queue-ops-note")).toHaveCount(0);
   await expect(app.getByTestId("queue-detail-none")).toBeVisible();
   // History operations stay in ③; passive navigation sends no write.
   for (const testid of ["v1-board-cancel", "v1-board-retry", "v1-board-hide", "v1-queue-pause", "v1-queue-resume"]) await expect(page$(app).getByTestId(testid)).toHaveCount(0);
