@@ -226,7 +226,8 @@ export class SetupController {
       state.plan.plan === null &&
       state.choice.profile !== recommended
     ) {
-      this.store.patch({ choice: { ...state.choice, profile: recommended } });
+      const defaults = initialChoice(recommended);
+      this.store.patch({ choice: { ...state.choice, profile: recommended, models: defaults.models, primary: defaults.primary } });
     }
     if (data.phase === "running" && !this.disposed) {
       if (this.diagTimer) clearTimeout(this.diagTimer);
@@ -316,7 +317,7 @@ export class SetupController {
     this.store.patch({ plan: { phase: "pending", plan: null, error: null, unknown: false }, verifiedSettings: sent });
     try {
       const plan = await this.api.createPlan(this.planIntent);
-      this.store.patch({ plan: { phase: "done", plan, error: null, unknown: false } });
+      this.store.patch({ plan: { phase: "done", plan, error: null, unknown: false }, operation: null, operationError: null, action: idle, defaults: idle });
       return true;
     } catch (error) {
       const e = toApiError(error);

@@ -1,5 +1,11 @@
 # AI 作業状態
 
+## Intel Windows実機受入（2026-11-26〜28、0.1.72・CONDITIONAL）
+
+- #22のIntel実機指示、Draft #95 / `codex/windows-integration-acceptance`。開始HEAD `4d07f07`。専用領域のArc 140TでVulkan＋XPU、ASR単独、OpenVINO＋Vulkan、OpenVINO＋CPU decoder、Vulkan＋CPU話者分離、CPU＋CPU話者分離の実B4/B3を確認。GUI B7・5形式・重複発話・6分・running取消retry・IMEも確認した。
+- 主モデル追従、単一PCI＋仮想表示、保存資格情報への暗黙アクセス、Windowsビルドパス、Setup review、Torch cache、native smoke起動口、専用profile rootを修正。OpenVINOはDXGIの完全PCI identity＋実LUIDで照合し、native子もLUIDを確認するv3へ。旧v2 worker拒否と複数PCI/CPU fallback拒否は維持。
+- [実機受入記録](docs/architecture/ui3/intel-windows-acceptance.md)。関連500 passed/4 skipped＋root/GUI 73 passed、frontend684 passed。DPIはオーナーが見送り、native D&D・任意resizeと最終GUI一部はツール/desktop lockで未完。Windows native再出力は無効。最終HEAD/CIは#95で記録し、Draftのオーナーレビュー待ち。Ready/merge/tag/Release/既定切替なし。
+
 ## Windows統合受入（2026-11-26、0.1.72・未リリース）
 
 - #22の統合指示を正本に、#93（#91を含む）へ#88をmerge。別cloneの`codex/windows-integration-acceptance`、統合`587484a`、修正`e4b886a`。元PR/mainは変更していない。

@@ -515,7 +515,16 @@ def _run_process(
         adapter = windows_display_adapter()
         if adapter is None:
             raise BackendUnavailableError("native GPU identity unavailable")
-        environment["UTTERAN_PRIVATE_NATIVE"] = adapter[0]
+        expected = adapter[0]
+        environment.pop("UTTERAN_PRIVATE_NATIVE_LUID", None)
+        if variant in {"openvino", "openvino_vulkan"}:
+            from utteran.capabilities.windows_gpu import openvino_gpu_identity
+
+            identity = openvino_gpu_identity(adapter)
+            if identity is None:
+                raise BackendUnavailableError("OpenVINO GPU identity unavailable")
+            expected, environment["UTTERAN_PRIVATE_NATIVE_LUID"] = identity
+        environment["UTTERAN_PRIVATE_NATIVE"] = expected
         args = command[1:]
         if any("\0" in arg for arg in args):
             raise BackendUnavailableError("invalid private native arguments")

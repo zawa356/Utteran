@@ -309,6 +309,21 @@ def test_environment_preserves_os_runtime_and_data_roots():
     assert "SECRET" not in env.values() and env["UTTERAN_PROFILE"] == "cuda"
 
 
+def test_environment_uses_managed_torch_cache_without_ambient_username(tmp_path):
+    root = tmp_path / "managed"
+    env = bridge_environment(
+        "intel",
+        {
+            "UTTERAN_DATA_ROOT": str(root),
+            "TORCHINDUCTOR_CACHE_DIR": "ambient",
+            "USERNAME": "private",
+        },
+    )
+    assert env["TORCHINDUCTOR_CACHE_DIR"] == str(root / "cache" / "torch-inductor")
+    assert "USERNAME" not in env
+    assert not root.exists()  # environment construction remains read-only
+
+
 def test_limits_and_timeout_validated_before_spawning(tmp_path):
     for timeout in (0.0, -1.0, float("inf"), float("nan")):
         with pytest.raises(BridgeReadError, match="bridge_invalid"):

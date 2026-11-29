@@ -187,6 +187,19 @@ function make(selection: { preset: PresetV1 | null; policy: PolicyV1 | null } = 
 }
 
 describe("SetupController", () => {
+  it("plans a native model after cold detection recommends Intel, without starting setup", async () => {
+    const { api, controller } = make();
+    api.diag = { ...diagnostics(), recommendation: { profile: "intel", reasonCodes: ["intel_adapter_detected"], confident: false } };
+    await controller.redetect(false);
+    expect(controller.store.get().choice).toMatchObject({ profile: "intel", primary: "base", models: ["base"] });
+    expect(await controller.createPlan()).toBe(true);
+    const body = api.intents[0]!.body;
+    expect(body.model_refs).toEqual(["whisper-cpp:base", "whisper-cpp-vad:silero-v6.2.0"]);
+    expect((body.verification_settings as JsonObject).asr).toMatchObject({ backend: "whisper-cpp", model: "base", whisper_cpp: { variant: "vulkan" } });
+    expect(api.calls).not.toContain("start");
+    controller.dispose();
+  });
+
   it("opening reads only; an explicit check starts a pass and follows the recommended verifiable profile", async () => {
     const { api, controller } = make();
     api.diag = { ...diagnostics(), phase: "idle", recommendation: null, gpu: null };
@@ -281,6 +294,18 @@ describe("SetupController", () => {
     api.ops = [operation("succeeded")];
     await controller.poll();
     expect(api.calls.filter((c) => c === "applyDefaults")).toHaveLength(1);
+  });
+
+  it("a new plan after completion replaces the terminal result so its review is visible", async () => {
+    const { api, controller } = make();
+    await controller.createPlan();
+    await controller.confirmAndStart();
+    api.ops = [operation("succeeded")];
+    await controller.poll();
+    expect(controller.store.get().operation?.status).toBe("succeeded");
+    expect(await controller.createPlan()).toBe(true);
+    expect(controller.store.get().operation).toBeNull();
+    expect(controller.store.get().plan.plan).not.toBeNull();
   });
 
   it("existing settings (from any screen) are kept: the server answers kept and nothing is selected", async () => {

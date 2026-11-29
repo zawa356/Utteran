@@ -1,5 +1,7 @@
 # #88 / #91 / #93 Windows 統合受入（2026-11-26）
 
+追補: [Intel Windows 実機受入](intel-windows-acceptance.md)。以下の VM 実績とは環境・試験を区別する。
+
 正本: [#22 統合指示](https://github.com/zawa356/Utteran/issues/22#issuecomment-7181173597)。
 **総合判定は CONDITIONAL（未完了）。Windows native再出力は無効。GPU実機は未受入。**
 Ready化、main merge、tag、Release、既定GUI切替、既存PRの変更・閉鎖は行わない。

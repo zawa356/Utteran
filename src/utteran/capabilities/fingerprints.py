@@ -225,9 +225,26 @@ def windows_display_adapter() -> tuple[str, str, str] | None:
             timeout=8,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
         )
-        row = json.loads(result.stdout.decode("utf-8-sig"))
-        if not isinstance(row, dict):
+        payload = json.loads(result.stdout.decode("utf-8-sig"))
+        rows = [payload] if isinstance(payload, dict) else payload
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             return None
+        if any(
+            not isinstance(row.get("PNPDeviceID"), str) or not row["PNPDeviceID"].strip()
+            for row in rows
+        ):
+            return None
+        # Virtual/remote displays are not PCI inference devices. Keep the single
+        # physical adapter gate, even when Windows also exposes a ROOT display.
+        pci_rows = [
+            row
+            for row in rows
+            if isinstance(row.get("PNPDeviceID"), str)
+            and row["PNPDeviceID"].upper().startswith("PCI\\VEN_")
+        ]
+        if len(pci_rows) != 1:
+            return None
+        row = pci_rows[0]
         name, pnp, driver = (row.get(key) for key in ("Name", "PNPDeviceID", "DriverVersion"))
         if not (
             isinstance(name, str)
