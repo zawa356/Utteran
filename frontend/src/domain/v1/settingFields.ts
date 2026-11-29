@@ -24,23 +24,38 @@ export interface FieldDef {
   readonly max?: number;
   readonly step?: number;
   readonly integer?: boolean;
-  /** Shown only while the effective backend is this one (its own namespace). */
-  readonly backend?: Backend;
+  /** Shown only while the effective backend is one of these (engine namespaces, engine limits). */
+  readonly backends?: readonly Backend[];
+  /** The leaf may be absent (clearing the field follows the engine default again). */
+  readonly optional?: boolean;
   /** Grouped under a folded "detailed" section of its category. */
   readonly detail?: boolean;
 }
 
-export const MODEL_CHOICES: readonly string[] = [...new Set([...ASR_MODELS, ...NATIVE_MODELS])];
+/** Model candidates for the engine in use (whisper.cpp uses its native models). */
+export function modelChoices(backend: string | null): readonly string[] {
+  if (backend === "whisper-cpp") return NATIVE_MODELS;
+  if (backend === null || backend === "auto") return [...new Set([...ASR_MODELS, ...NATIVE_MODELS])];
+  return ASR_MODELS;
+}
+
+/** Choices a backend accepts (faster-whisper refuses word timestamps "never" in its declaration). */
+export function optionsFor(def: FieldDef, backend: string | null): readonly string[] {
+  const options = def.options ?? [];
+  if (def.path === "/asr/word_timestamps" && backend === "faster-whisper") return options.filter((o) => o !== "never");
+  return options;
+}
 
 export const FIELDS: readonly FieldDef[] = [
   { path: "/asr/backend", category: "asr", kind: "select", options: ["auto", "faster-whisper", "whisper-cpp", "openvino-genai"] },
   { path: "/asr/model", category: "asr", kind: "model" },
   { path: "/asr/language", category: "asr", kind: "select", options: V1_LANGUAGES },
-  { path: "/asr/faster_whisper/compute_type", category: "asr", kind: "select", options: ["auto", "int8", "int8_float32", "int8_float16", "float16", "float32"], backend: "faster-whisper" },
+  { path: "/asr/faster_whisper/compute_type", category: "asr", kind: "select", options: ["auto", "int8", "int8_float32", "int8_float16", "float16", "float32"], backends: ["faster-whisper"] },
   { path: "/asr/vad/enabled", category: "asr", kind: "switch" },
   { path: "/asr/beam_size", category: "asr", kind: "number", min: 1, max: 100, integer: true, detail: true },
   { path: "/asr/word_timestamps", category: "asr", kind: "select", options: ["auto", "always", "never"], detail: true },
-  { path: "/asr/condition_on_previous_text", category: "asr", kind: "switch", detail: true },
+  // Refused by the whisper.cpp and OpenVINO GenAI engine declarations (B5 engine contract).
+  { path: "/asr/condition_on_previous_text", category: "asr", kind: "switch", detail: true, backends: ["faster-whisper"] },
   { path: "/asr/initial_prompt", category: "prompt", kind: "text" },
   { path: "/diarization/enabled", category: "diarization", kind: "switch" },
   { path: "/diarization/num_speakers", category: "diarization", kind: "speakers" },
@@ -50,15 +65,14 @@ export const FIELDS: readonly FieldDef[] = [
   { path: "/output/show_speaker", category: "output", kind: "switch" },
   { path: "/output/newline", category: "output", kind: "select", options: ["lf", "crlf"] },
   { path: "/output/srt_bom", category: "output", kind: "switch" },
-  { path: "/asr/whisper_cpp/threads", category: "advanced", kind: "number", min: 0, max: 256, integer: true, backend: "whisper-cpp" },
-  { path: "/asr/whisper_cpp/temperature", category: "advanced", kind: "number", min: 0, max: 1, step: 0.1, backend: "whisper-cpp" },
-  { path: "/asr/whisper_cpp/temperature_increment", category: "advanced", kind: "number", min: 0, max: 1, step: 0.1, backend: "whisper-cpp" },
-  { path: "/asr/whisper_cpp/no_speech_threshold", category: "advanced", kind: "number", min: 0, max: 1, step: 0.05, backend: "whisper-cpp" },
-  { path: "/asr/whisper_cpp/entropy_threshold", category: "advanced", kind: "number", step: 0.1, backend: "whisper-cpp" },
-  { path: "/asr/whisper_cpp/logprob_threshold", category: "advanced", kind: "number", step: 0.1, backend: "whisper-cpp" },
-  { path: "/asr/openvino_genai/max_new_tokens", category: "advanced", kind: "number", min: 1, max: 4096, integer: true, backend: "openvino-genai" },
-  { path: "/postprocessing/merge_gap", category: "advanced", kind: "number", min: 0, max: 10, step: 0.05 },
-  { path: "/postprocessing/speaker_switch_penalty", category: "advanced", kind: "number", min: 0, max: 10, step: 0.05 },
+  { path: "/asr/whisper_cpp/threads", category: "advanced", kind: "number", min: 0, max: 256, integer: true, backends: ["whisper-cpp"], optional: true },
+  { path: "/asr/whisper_cpp/temperature", category: "advanced", kind: "number", min: 0, max: 1, step: 0.1, backends: ["whisper-cpp"], optional: true },
+  { path: "/asr/whisper_cpp/temperature_increment", category: "advanced", kind: "number", min: 0, max: 1, step: 0.1, backends: ["whisper-cpp"], optional: true },
+  { path: "/asr/whisper_cpp/no_speech_threshold", category: "advanced", kind: "number", min: 0, max: 1, step: 0.05, backends: ["whisper-cpp"], optional: true },
+  { path: "/asr/whisper_cpp/entropy_threshold", category: "advanced", kind: "number", step: 0.1, backends: ["whisper-cpp"], optional: true },
+  { path: "/asr/whisper_cpp/logprob_threshold", category: "advanced", kind: "number", step: 0.1, backends: ["whisper-cpp"], optional: true },
+  { path: "/postprocessing/merge_gap", category: "advanced", kind: "number", min: 0, step: 0.05 },
+  { path: "/postprocessing/speaker_switch_penalty", category: "advanced", kind: "number", min: 0, step: 0.05 },
   { path: "/postprocessing/boundary_snap_enabled", category: "advanced", kind: "switch" },
   { path: "/postprocessing/boundary_snap_unit", category: "advanced", kind: "select", options: ["A", "B"] },
 ];
@@ -135,7 +149,7 @@ export function speakerMode(settings: JsonObject): SpeakerMode {
 
 /** Whether a field applies to the effective backend ("auto" shows the engine-neutral fields only). */
 export function applies(def: FieldDef, backend: string | null): boolean {
-  return def.backend === undefined || def.backend === backend;
+  return def.backends === undefined || (backend !== null && (def.backends as readonly string[]).includes(backend));
 }
 
 /** A number typed into a field: a finite value inside the field's own bounds, else null. */

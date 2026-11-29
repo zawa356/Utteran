@@ -111,6 +111,7 @@ const openAction = computed(() => (s.value.action?.phase === "pending" || s.valu
       </v-btn>
       <p v-if="dispatchReason" class="text-caption">{{ t(`queue.disabled.${dispatchReason}` as MessageKey) }}</p>
     </div>
+    <p class="text-caption" data-testid="queue-pause-semantics">{{ t("queue.pauseSemantics") }}</p>
     <v-alert v-if="s.phase === 'done' && s.queueView?.dispatch === 'paused'" type="info" density="compact" data-testid="queue-dispatch-paused">{{ t("queue.paused") }}</v-alert>
 
     <div class="u-queue-toolbar" role="search">

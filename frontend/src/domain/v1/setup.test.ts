@@ -349,6 +349,10 @@ describe("SetupController", () => {
     controller.edit({ diarization: !before.diarization });
     expect(controller.store.get().choice).toEqual(before);
     expect(await controller.createPlan()).toBe(false);
+    await controller.discardPlan();
+    expect(controller.store.get().plan.plan).not.toBeNull();
+    expect(await controller.prepareVerification("cpu")).toBe(false);
+    expect(controller.store.get().start.unknown).toBe(true);
     expect(api.calls.filter((c) => c === "createPlan")).toHaveLength(1);
     expect(await controller.confirmAndStart()).toBe(true);
     const starts = api.intents.filter((i) => i.body.approval_id !== undefined);

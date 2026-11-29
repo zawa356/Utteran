@@ -653,7 +653,7 @@ export const en: Record<MessageKey, string> = {
   "v1.unknown.title": "The outcome of {stage} is unknown",
   "v1.unknown.submission": "No answer arrived, so it is unknown whether the job was accepted. Nothing different is sent. Re-checking with the same request returns the same job if it was accepted.",
   "v1.unknown.other": "No answer arrived. You can re-check with the same request.",
-  "v1.unknown.memory": "This is kept only on this screen. After closing it, check “Jobs on the server” below.",
+  "v1.unknown.memory": "Closing this screen loses the re-check.",
   "v1.unknown.recheck": "Re-check with the same request",
   "v1.unknown.acknowledge": "Checked — close",
   "v1.cancel.button": "Request cancellation (cooperative)",
@@ -937,7 +937,7 @@ export const en: Record<MessageKey, string> = {
   "queue.up": "Move up",
   "queue.down": "Move down",
   "queue.chooseBranch": "Choose the internal job to operate on",
-  "queue.pauseSemantics": "Currently running jobs will keep running. Pause only prevents new starts.",
+  "queue.pauseSemantics": "Pausing does not stop the running job.",
   "queue.holdSemantics": "Hold and blockers are independent. Releasing a hold does not clear blockers.",
   "queue.cancelSemantics": "Request cooperative cancellation. Cancelling does not mean the worker has stopped.",
   "queue.disabled.busy": "Another operation is pending or unknown. Reconcile it at its original entry.",
@@ -1581,4 +1581,5 @@ export const en: Record<MessageKey, string> = {
   "ui3.setup.readiness": "Can transcription run",
   "ui3.batch.start": "Start {count} selected",
   "ui3.run.recheck": "Check again",
+  "ui3.field.required": "Enter a value",
 };

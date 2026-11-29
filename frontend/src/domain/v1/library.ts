@@ -4,7 +4,7 @@ import type { CollectionKind, JsonObject, OutputFormatV1, PolicyV1, PresetV1, V1
 import { classifyStartFailure } from "../admission";
 import { toApiError } from "../operation";
 import { Store } from "../store";
-import { COMMON_DEDICATED, type LeafValue, type PresetDraft, presetBody, policyBody, type ScreenDifferences } from "./settings";
+import { canonical, COMMON_DEDICATED, leaf, type LeafValue, type PresetDraft, presetBody, policyBody, type ScreenDifferences } from "./settings";
 
 /**
  * S5-A: saved B5 Presets/Policies (id + revision) and the screen's differences from the Preset.
@@ -158,6 +158,9 @@ export class V1LibraryController {
     if (COMMON_DEDICATED.has(path)) return;
     const screen = this.store.get().screen;
     const leaves = { ...(screen.leaves ?? {}) };
+    // A value equal to the Preset's is no difference: keep inheriting (the workset stays clean).
+    const preset = this.store.get().preset.item;
+    if (value !== undefined && preset && canonical(value) === canonical(leaf(preset.settings, path) ?? null)) value = undefined;
     if (value === undefined) delete leaves[path];
     else leaves[path] = Array.isArray(value) ? [...value] : value;
     this.store.patch({ screen: { ...screen, leaves } });

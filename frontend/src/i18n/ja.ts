@@ -651,7 +651,7 @@ export const ja = {
   "v1.unknown.title": "{stage}の結果が不明です",
   "v1.unknown.submission": "応答がなかったため、ジョブが受け付けられたか分かりません。別の内容や新しい要求では送りません。同じ要求で再照合すると、受付済みなら同じジョブが返ります。",
   "v1.unknown.other": "応答がありませんでした。同じ要求で再照合できます。",
-  "v1.unknown.memory": "この情報は画面内だけに保持しています。画面を閉じたら、下の「サーバー上のジョブ」で確認してください。",
+  "v1.unknown.memory": "この画面を閉じると再照合できなくなります。",
   "v1.unknown.recheck": "同じ要求で再照合",
   "v1.unknown.acknowledge": "確認したので閉じる",
   "v1.cancel.button": "取消を要求（協調的）",
@@ -935,7 +935,7 @@ export const ja = {
   "queue.up": "上へ",
   "queue.down": "下へ",
   "queue.chooseBranch": "操作対象の内部ジョブを選択",
-  "queue.pauseSemantics": "現在実行中のジョブは止まりません。一時停止は新規開始だけを止めます。",
+  "queue.pauseSemantics": "一時停止しても、実行中のジョブは止まりません。",
   "queue.holdSemantics": "保留とブロッカーは別です。保留解除してもブロッカーは残り得ます。",
   "queue.cancelSemantics": "協調取消を要求します。「取消処理中」は停止完了ではありません。",
   "queue.disabled.busy": "別の操作が処理中、または結果不明です。元の操作で再照合してください。",
@@ -1579,6 +1579,7 @@ export const ja = {
   "ui3.setup.readiness": "文字起こしを実行できるか",
   "ui3.batch.start": "選択した{count}件を開始",
   "ui3.run.recheck": "もう一度確認",
+  "ui3.field.required": "値を入力してください",
 } as const;
 
 export type MessageKey = keyof typeof ja;

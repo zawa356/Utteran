@@ -138,9 +138,11 @@ function settingsOf(value: unknown, where: string): SettingWire[] {
   return list(value, where).map((item, i) => {
     const r = record(item, `${where}[${i}]`);
     const v = r.value;
-    const ok = v === null || typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (Array.isArray(v) && v.every((x) => typeof x === "string"));
+    // `/output/speaker_labels` is a map leaf (string → string); every other leaf is scalar or a string list.
+    const map = typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string");
+    const ok = map || v === null || typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (Array.isArray(v) && v.every((x) => typeof x === "string"));
     if (!ok) throw new ShapeError(`${where}[${i}].value`);
-    return { path: str(r.path, `${where}[${i}].path`), value: Array.isArray(v) ? [...(v as string[])] : (v as SettingWire["value"]) };
+    return { path: str(r.path, `${where}[${i}].path`), value: Array.isArray(v) ? [...(v as string[])] : map ? ({ ...(v as Record<string, string>) } as unknown as SettingWire["value"]) : (v as SettingWire["value"]) };
   });
 }
 

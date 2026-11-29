@@ -92,7 +92,7 @@ const uiStep = ref<"welcome" | "environment" | "features" | "review">("welcome")
 const current = computed<Step>(() => {
   const o = op.value;
   if (o) return o.status === "succeeded" ? "done" : "run";
-  if (uiStep.value === "review") return plan.value && state.value.mode !== "verify" ? "review" : "features";
+  if (uiStep.value === "review") return plan.value || state.value.start.unknown ? "review" : "features";
   return uiStep.value;
 });
 const index = computed(() => STEPS.indexOf(current.value));
@@ -103,7 +103,7 @@ watch(() => state.value.start.unknown, (unknown) => {
 function reachable(step: Step): boolean {
   if (op.value) return step === current.value;
   if (step === "run" || step === "done") return false;
-  if (step === "review") return plan.value !== null && state.value.mode !== "verify";
+  if (step === "review") return plan.value !== null;
   return !setup.startUnknown();
 }
 function go(step: Step) {
@@ -115,19 +115,29 @@ function next() {
   else if (current.value === "environment") uiStep.value = "features";
 }
 function back() {
+  if (setup.startUnknown()) return;
   if (current.value === "features") uiStep.value = "environment";
   else if (current.value === "environment") uiStep.value = "welcome";
+}
+/** Re-verification (from the readiness panel): its plan is reviewed in the review step. */
+async function verify(profile: ProfileKind) {
+  if (await setup.prepareVerification(profile)) uiStep.value = "review";
 }
 async function makePlan() {
   if (await setup.createPlan()) uiStep.value = "review";
 }
 async function discard() {
+  const verifying = state.value.mode === "verify";
   await setup.discardPlan();
-  uiStep.value = "features";
+  if (verifying) {
+    setup.setMode("standard");
+    uiStep.value = "welcome";
+  } else uiStep.value = "features";
 }
 watch(op, (now, before) => {
-  // After a finished result is dismissed the wizard starts again from the beginning.
-  if (before && !now) uiStep.value = "welcome";
+  // After a finished result is dismissed the wizard starts again from the beginning
+  // (a re-verification that replaced the result goes on to its own review).
+  if (before && !now && state.value.mode !== "verify") uiStep.value = "welcome";
 });
 
 onMounted(() => {
@@ -203,9 +213,9 @@ onMounted(() => {
                   <v-btn
                     v-if="verifiable && !running"
                     color="primary"
-                    :disabled="verifyBlocked !== null"
+                    :disabled="verifyBlocked !== null || setup.startUnknown()"
                     data-testid="fsetup-verify"
-                    @click="setup.prepareVerification(verifiable.profileId as ProfileKind)"
+                    @click="verify(verifiable.profileId as ProfileKind)"
                   >
                     {{ t("fs.ready.verify") }}
                   </v-btn>
@@ -444,7 +454,7 @@ onMounted(() => {
             <v-btn color="primary" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-start" @click="setup.confirmAndStart()">
               {{ t("fs.review.start") }}
             </v-btn>
-            <v-btn variant="text" :disabled="state.start.phase === 'pending'" data-testid="fsetup-discard" @click="discard()">{{ t("fs.review.discard") }}</v-btn>
+            <v-btn variant="text" :disabled="state.start.phase === 'pending' || state.start.unknown" data-testid="fsetup-discard" @click="discard()">{{ t("fs.review.discard") }}</v-btn>
           </div>
           <ErrorAlert v-if="state.start.phase === 'error' && state.start.error" :error="state.start.error" :title="t('fs.review.startFailed')" testid="fsetup-start-error" />
         </section>
@@ -527,9 +537,9 @@ onMounted(() => {
             <v-btn
               v-if="verifiable && !running"
               color="primary"
-              :disabled="verifyBlocked !== null"
+              :disabled="verifyBlocked !== null || setup.startUnknown()"
               data-testid="fsetup-verify"
-              @click="setup.prepareVerification(verifiable.profileId as ProfileKind)"
+              @click="verify(verifiable.profileId as ProfileKind)"
             >
               {{ t("fs.ready.verify") }}
             </v-btn>

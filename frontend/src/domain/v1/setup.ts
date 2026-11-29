@@ -341,6 +341,7 @@ export class SetupController {
   }
 
   async discardPlan(): Promise<void> {
+    if (this.startUnknown()) return;
     const plan = this.store.get().plan.plan;
     if (plan && plan.state === "proposed") {
       try {
@@ -566,7 +567,7 @@ export class SetupController {
 
   /** Start a re-verification of the selected Preset (still plan → review → confirm). */
   async prepareVerification(profile: ProfileKind): Promise<boolean> {
-    if (this.busy()) return false;
+    if (this.busy() || this.startUnknown()) return false;
     this.store.patch({ mode: "verify", choice: { ...this.store.get().choice, profile, diarization: false, agreementAccepted: false } });
     this.resetPlan();
     return this.createPlan();
@@ -579,7 +580,7 @@ export class SetupController {
   }
 
   dismissResult(): void {
-    if (!isTerminal(this.store.get().operation)) return;
+    if (!isTerminal(this.store.get().operation) || this.startUnknown()) return;
     this.store.patch({ operation: null, operationError: null, action: idle, defaults: idle, mode: this.store.get().mode === "verify" ? "standard" : this.store.get().mode });
     this.resetPlan();
   }

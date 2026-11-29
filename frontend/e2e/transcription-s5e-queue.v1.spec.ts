@@ -330,7 +330,8 @@ isolatedTest("D2A-01/03/05/06: real B7 data as a table + detail; B7 order, place
 
   // Select from the sort control's own menu after the filter closes.
   // Display sorting must leave B7's order and the queue revision untouched.
-  await expect(app.getByTestId("queue-order-note")).toBeVisible();
+  // #96: no standing note; sorting is a display control next to the table.
+  await expect(app.getByTestId("queue-order-note")).toHaveCount(0);
   const sort = app.getByTestId("queue-sort").locator("input[role=combobox]");
   const sortMenu = app.locator(`[id="${await sort.getAttribute("aria-controls")}"]`);
   await app.getByTestId("queue-sort").click();

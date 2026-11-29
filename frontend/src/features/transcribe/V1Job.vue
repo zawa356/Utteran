@@ -112,7 +112,7 @@ watch(needsRecords, (needed) => {
     <!-- Normal: one click starts (check → submit of the same request); it stops for anything the person must see. -->
     <div v-if="bare" class="u-run-actions" data-testid="v1-actions">
       <v-btn
-        v-if="!(s.step === 'resolved' && prepared)"
+        v-if="!(s.step === 'resolved' && prepared) || stale || expired"
         color="primary"
         size="large"
         :prepend-icon="mdiPlay"
@@ -123,7 +123,7 @@ watch(needsRecords, (needed) => {
       >
         {{ t("ui3.run.start") }}
       </v-btn>
-      <v-btn v-else color="primary" size="large" :prepend-icon="mdiPlay" :disabled="!canSubmit" data-testid="v1-submit" @click="v1.job.submit()">{{ t("ui3.run.startReviewed") }}</v-btn>
+      <v-btn v-if="s.step === 'resolved' && prepared && !stale && !expired" color="primary" size="large" :prepend-icon="mdiPlay" :disabled="!canSubmit" data-testid="v1-submit" @click="v1.job.submit()">{{ t("ui3.run.startReviewed") }}</v-btn>
       <v-btn variant="text" :disabled="!canCheck || busy" data-testid="v1-check" @click="v1.job.prepare()">{{ s.step === "resolved" && prepared ? t("ui3.run.recheck") : t("ui3.run.review") }}</v-btn>
       <v-btn v-if="prepared && !busy && s.step !== 'unknown' && s.step !== 'accepted'" variant="text" data-testid="v1-reset" @click="v1.job.reset()">{{ t("v1.job.reset") }}</v-btn>
     </div>
@@ -184,6 +184,7 @@ watch(needsRecords, (needed) => {
     <!-- Unknown outcome: the same key + frozen body only, on request -->
     <v-alert v-if="s.step === 'unknown'" type="warning" :title="t('v1.unknown.title', { stage: stageTitle })" data-testid="v1-unknown">
       <p>{{ s.failedAt === "submission" ? t("v1.unknown.submission") : t("v1.unknown.other") }}</p>
+      <p class="text-caption">{{ t("v1.unknown.memory") }}</p>
       <div class="u-row mt-2">
         <v-btn variant="outlined" size="small" data-testid="v1-recheck" @click="v1.job.recheck()">{{ t("v1.unknown.recheck") }}</v-btn>
         <v-btn variant="text" size="small" data-testid="v1-recent-open" @click="v1.job.loadRecent()">{{ t("v1.recent.reload") }}</v-btn>
