@@ -232,89 +232,89 @@ onMounted(() => {
 
       <!-- 2. environment and models -->
       <template v-if="current === 'environment'">
-      <!-- 1. diagnostics -->
-      <section class="u-stack" :aria-label="t('fs.diag.title')" data-testid="fsetup-diagnostics">
-        <div v-if="detecting" role="status" data-testid="fsetup-detecting">
-          <v-progress-linear indeterminate color="primary" />{{ t("fs.diag.running") }}
-        </div>
-        <ErrorAlert
-          v-if="state.diagnostics.phase === 'error' && state.diagnostics.error"
-          :error="state.diagnostics.error"
-          :title="t('fs.diag.failed')"
-          testid="fsetup-diag-error"
-          :on-retry="() => setup.loadDiagnostics()"
-        />
-        <template v-if="diag">
-          <v-alert v-if="!diag.os.venvBuildSupported" type="info" density="compact" data-testid="fsetup-os-limited">{{ t("fs.diag.osLimited") }}</v-alert>
-          <div data-testid="fsetup-gpu">
-            <strong>{{ t("fs.diag.gpu") }}:</strong>
-            <span v-if="!diag.gpu">{{ t("fs.unknown") }}</span>
-            <span v-else-if="diag.gpu.state === 'unknown'" data-testid="fsetup-gpu-unknown">{{ text("fs.reason", diag.gpu.reasonCode) }}</span>
-            <span v-else-if="diag.gpu.state === 'none'">{{ t("fs.diag.noGpu") }}</span>
-            <v-chip v-for="(a, i) in diag.gpu?.adapters ?? []" :key="i" size="small" class="ma-1" :data-testid="`fsetup-adapter-${i}`">
-              {{ a.name }}<template v-if="a.driverVersion"> ({{ t("fs.diag.driver", { version: a.driverVersion }) }})</template>
-            </v-chip>
+        <!-- 1. diagnostics -->
+        <section class="u-stack" :aria-label="t('fs.diag.title')" data-testid="fsetup-diagnostics">
+          <div v-if="detecting" role="status" data-testid="fsetup-detecting">
+            <v-progress-linear indeterminate color="primary" />{{ t("fs.diag.running") }}
           </div>
-          <v-alert
-            v-if="diag.recommendation?.reasonCodes.includes('nvidia_driver_unknown')"
-            type="warning"
-            density="compact"
-            data-testid="fsetup-driver-missing"
-          >
-            {{ t("fs.diag.driverMissing") }} <code>{{ diag.gpu?.driverDownloadUrl }}</code>
-          </v-alert>
-          <div data-testid="fsetup-vcredist">
-            <strong>{{ t("fs.diag.vcredist") }}:</strong> {{ text("fs.vc", diag.vcredist?.state ?? "unknown") }}
-            <span v-if="diag.vcredist?.version"> ({{ diag.vcredist.version }})</span>
+          <ErrorAlert
+            v-if="state.diagnostics.phase === 'error' && state.diagnostics.error"
+            :error="state.diagnostics.error"
+            :title="t('fs.diag.failed')"
+            testid="fsetup-diag-error"
+            :on-retry="() => setup.loadDiagnostics()"
+          />
+          <template v-if="diag">
+            <v-alert v-if="!diag.os.venvBuildSupported" type="info" density="compact" data-testid="fsetup-os-limited">{{ t("fs.diag.osLimited") }}</v-alert>
+            <div data-testid="fsetup-gpu">
+              <strong>{{ t("fs.diag.gpu") }}:</strong>
+              <span v-if="!diag.gpu">{{ t("fs.unknown") }}</span>
+              <span v-else-if="diag.gpu.state === 'unknown'" data-testid="fsetup-gpu-unknown">{{ text("fs.reason", diag.gpu.reasonCode) }}</span>
+              <span v-else-if="diag.gpu.state === 'none'">{{ t("fs.diag.noGpu") }}</span>
+              <v-chip v-for="(a, i) in diag.gpu?.adapters ?? []" :key="i" size="small" class="ma-1" :data-testid="`fsetup-adapter-${i}`">
+                {{ a.name }}<template v-if="a.driverVersion"> ({{ t("fs.diag.driver", { version: a.driverVersion }) }})</template>
+              </v-chip>
+            </div>
+            <v-alert
+              v-if="diag.recommendation?.reasonCodes.includes('nvidia_driver_unknown')"
+              type="warning"
+              density="compact"
+              data-testid="fsetup-driver-missing"
+            >
+              {{ t("fs.diag.driverMissing") }} <code>{{ diag.gpu?.driverDownloadUrl }}</code>
+            </v-alert>
+            <div data-testid="fsetup-vcredist">
+              <strong>{{ t("fs.diag.vcredist") }}:</strong> {{ text("fs.vc", diag.vcredist?.state ?? "unknown") }}
+              <span v-if="diag.vcredist?.version"> ({{ diag.vcredist.version }})</span>
+            </div>
+            <v-alert
+              v-if="diag.vcredist && ['missing', 'partial'].includes(diag.vcredist.state)"
+              type="warning"
+              density="compact"
+              data-testid="fsetup-vcredist-missing"
+            >
+              {{ t("fs.vc.fix") }} <code>{{ diag.vcredist.downloadUrl }}</code>
+            </v-alert>
+            <div data-testid="fsetup-runtime">
+              <strong>{{ t("fs.diag.runtime") }}:</strong>
+              <template v-if="diag.runtimePhase === 'running'">{{ t("fs.diag.runtimeRunning") }}</template>
+              <template v-else-if="!diag.runtime">{{ t("fs.diag.runtimeNotRun") }}</template>
+              <template v-else-if="diag.runtime.reasonCode && diag.runtime.ctranslate2Cuda === null">
+                <span data-testid="fsetup-runtime-reason">{{ text("fs.reason", diag.runtime.reasonCode) }}</span>
+              </template>
+              <template v-else-if="diag.runtime.profile === 'intel'">
+                {{ t("fs.diag.vulkan") }} {{ tri(diag.runtime.vulkan ?? null) }} ・
+                {{ t("fs.diag.xpu") }} {{ tri(diag.runtime.torchXpu ?? null) }} ・
+                {{ t("fs.diag.openvino") }} {{ tri(diag.runtime.openvinoGpu ?? null) }}
+              </template>
+              <template v-else>
+                {{ t("fs.diag.ct2", { value: tri(diag.runtime.ctranslate2Cuda) }) }} ・ {{ t("fs.diag.torch", { value: tri(diag.runtime.torchCuda) }) }}
+                <span v-if="diag.runtime.attempts > 1" data-testid="fsetup-runtime-retried"> ・ {{ t("fs.diag.retried") }}</span>
+              </template>
+            </div>
+            <div v-if="diag.recommendation" data-testid="fsetup-recommendation">
+              <strong>{{ t("fs.diag.recommended", { profile: t(`fs.profile.${diag.recommendation.profile}` as MessageKey) }) }}</strong>
+              <ul class="text-body-2">
+                <li v-for="code in diag.recommendation.reasonCodes" :key="code">{{ text("fs.reason", code) }}</li>
+              </ul>
+            </div>
+          </template>
+          <div class="u-row">
+            <v-btn
+              v-if="!diag || diag.phase === 'idle'"
+              color="primary"
+              :loading="detecting"
+              :disabled="detecting || running"
+              data-testid="fsetup-detect"
+              @click="setup.redetect(false)"
+            >
+              {{ t("fs.diag.detect") }}
+            </v-btn>
+            <v-btn v-else variant="outlined" :loading="detecting" :disabled="detecting || running" data-testid="fsetup-redetect" @click="setup.redetect(true)">
+              {{ t("fs.diag.redetect") }}
+            </v-btn>
           </div>
-          <v-alert
-            v-if="diag.vcredist && ['missing', 'partial'].includes(diag.vcredist.state)"
-            type="warning"
-            density="compact"
-            data-testid="fsetup-vcredist-missing"
-          >
-            {{ t("fs.vc.fix") }} <code>{{ diag.vcredist.downloadUrl }}</code>
-          </v-alert>
-          <div data-testid="fsetup-runtime">
-            <strong>{{ t("fs.diag.runtime") }}:</strong>
-            <template v-if="diag.runtimePhase === 'running'">{{ t("fs.diag.runtimeRunning") }}</template>
-            <template v-else-if="!diag.runtime">{{ t("fs.diag.runtimeNotRun") }}</template>
-            <template v-else-if="diag.runtime.reasonCode && diag.runtime.ctranslate2Cuda === null">
-              <span data-testid="fsetup-runtime-reason">{{ text("fs.reason", diag.runtime.reasonCode) }}</span>
-            </template>
-            <template v-else-if="diag.runtime.profile === 'intel'">
-              {{ t("fs.diag.vulkan") }} {{ tri(diag.runtime.vulkan ?? null) }} ・
-              {{ t("fs.diag.xpu") }} {{ tri(diag.runtime.torchXpu ?? null) }} ・
-              {{ t("fs.diag.openvino") }} {{ tri(diag.runtime.openvinoGpu ?? null) }}
-            </template>
-            <template v-else>
-              {{ t("fs.diag.ct2", { value: tri(diag.runtime.ctranslate2Cuda) }) }} ・ {{ t("fs.diag.torch", { value: tri(diag.runtime.torchCuda) }) }}
-              <span v-if="diag.runtime.attempts > 1" data-testid="fsetup-runtime-retried"> ・ {{ t("fs.diag.retried") }}</span>
-            </template>
-          </div>
-          <div v-if="diag.recommendation" data-testid="fsetup-recommendation">
-            <strong>{{ t("fs.diag.recommended", { profile: t(`fs.profile.${diag.recommendation.profile}` as MessageKey) }) }}</strong>
-            <ul class="text-body-2">
-              <li v-for="code in diag.recommendation.reasonCodes" :key="code">{{ text("fs.reason", code) }}</li>
-            </ul>
-          </div>
-        </template>
-        <div class="u-row">
-          <v-btn
-            v-if="!diag || diag.phase === 'idle'"
-            color="primary"
-            :loading="detecting"
-            :disabled="detecting || running"
-            data-testid="fsetup-detect"
-            @click="setup.redetect(false)"
-          >
-            {{ t("fs.diag.detect") }}
-          </v-btn>
-          <v-btn v-else variant="outlined" :loading="detecting" :disabled="detecting || running" data-testid="fsetup-redetect" @click="setup.redetect(true)">
-            {{ t("fs.diag.redetect") }}
-          </v-btn>
-        </div>
-      </section>
+        </section>
         <div class="u-stack" data-testid="fsetup-models-step">
           <div class="u-row">
             <h3 class="u-subheading">{{ t("ui3.setup.models") }}</h3>
@@ -409,146 +409,146 @@ onMounted(() => {
             />
           </v-alert>
         </div>
-      <ErrorAlert
-        v-if="state.plan.phase === 'error' && state.plan.error"
-        :error="state.plan.error"
-        :title="t('fs.plan.failed')"
-        testid="fsetup-plan-error"
-        :on-retry="() => setup.createPlan()"
-      />
+        <ErrorAlert
+          v-if="state.plan.phase === 'error' && state.plan.error"
+          :error="state.plan.error"
+          :title="t('fs.plan.failed')"
+          testid="fsetup-plan-error"
+          :on-retry="() => setup.createPlan()"
+        />
       </template>
 
       <!-- 4. review -->
       <template v-if="current === 'review'">
-      <!-- 3. review -->
-      <section v-if="plan" class="u-stack" :aria-label="t('fs.review.title')" data-testid="fsetup-review">
-        <ul class="text-body-2" data-testid="fsetup-changes">
-          <li v-for="(c, i) in plan.changes" :key="i">{{ t(`fs.change.${c.kind}.${c.action}` as MessageKey, { id: c.id }) }}</li>
-        </ul>
-        <p data-testid="fsetup-estimate">{{ t("fs.review.download", { size: bytes(plan.estimate.downloadBytes) }) }}</p>
-        <v-alert v-if="plan.steps.some((step) => step.kind === 'native_build')" type="info" density="compact">
-          {{ t("fs.review.nativeTools") }}
-        </v-alert>
-        <details class="u-more">
-          <summary>{{ t("ui3.setup.steps") }}</summary>
-          <ol class="text-body-2" data-testid="fsetup-steps">
-          <li v-for="s in plan.steps" :key="s.id">{{ t((known(`fs.step.${s.kind}`) ?? "fs.code.other") as MessageKey, { code: s.kind }) }}<template v-if="s.target"> — {{ s.target }}</template></li>
-          </ol>
-        </details>
-        <p v-if="plan.preserved.length" class="text-body-2" data-testid="fsetup-preserved">{{ t("fs.review.preserved", { list: plan.preserved.join(", ") }) }}</p>
-        <v-alert v-if="plan.missingCredentials.length" type="warning" density="compact" data-testid="fsetup-credential-missing">{{ t("fs.review.credentialMissing") }}</v-alert>
-        <v-alert v-if="plan.requiredAgreements.length && !choice.agreementAccepted" type="warning" density="compact" data-testid="fsetup-agreement-missing">
-          {{ t("fs.review.agreementMissing") }}
-        </v-alert>
-        <div class="u-row">
-          <v-btn color="primary" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-start" @click="setup.confirmAndStart()">
-            {{ t("fs.review.start") }}
-          </v-btn>
-          <v-btn variant="text" :disabled="state.start.phase === 'pending'" data-testid="fsetup-discard" @click="discard()">{{ t("fs.review.discard") }}</v-btn>
-        </div>
-        <ErrorAlert v-if="state.start.phase === 'error' && state.start.error" :error="state.start.error" :title="t('fs.review.startFailed')" testid="fsetup-start-error" />
-      </section>
+        <!-- 3. review -->
+        <section v-if="plan" class="u-stack" :aria-label="t('fs.review.title')" data-testid="fsetup-review">
+          <ul class="text-body-2" data-testid="fsetup-changes">
+            <li v-for="(c, i) in plan.changes" :key="i">{{ t(`fs.change.${c.kind}.${c.action}` as MessageKey, { id: c.id }) }}</li>
+          </ul>
+          <p data-testid="fsetup-estimate">{{ t("fs.review.download", { size: bytes(plan.estimate.downloadBytes) }) }}</p>
+          <v-alert v-if="plan.steps.some((step) => step.kind === 'native_build')" type="info" density="compact">
+            {{ t("fs.review.nativeTools") }}
+          </v-alert>
+          <details class="u-more">
+            <summary>{{ t("ui3.setup.steps") }}</summary>
+            <ol class="text-body-2" data-testid="fsetup-steps">
+              <li v-for="s in plan.steps" :key="s.id">{{ t((known(`fs.step.${s.kind}`) ?? "fs.code.other") as MessageKey, { code: s.kind }) }}<template v-if="s.target"> — {{ s.target }}</template></li>
+            </ol>
+          </details>
+          <p v-if="plan.preserved.length" class="text-body-2" data-testid="fsetup-preserved">{{ t("fs.review.preserved", { list: plan.preserved.join(", ") }) }}</p>
+          <v-alert v-if="plan.missingCredentials.length" type="warning" density="compact" data-testid="fsetup-credential-missing">{{ t("fs.review.credentialMissing") }}</v-alert>
+          <v-alert v-if="plan.requiredAgreements.length && !choice.agreementAccepted" type="warning" density="compact" data-testid="fsetup-agreement-missing">
+            {{ t("fs.review.agreementMissing") }}
+          </v-alert>
+          <div class="u-row">
+            <v-btn color="primary" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-start" @click="setup.confirmAndStart()">
+              {{ t("fs.review.start") }}
+            </v-btn>
+            <v-btn variant="text" :disabled="state.start.phase === 'pending'" data-testid="fsetup-discard" @click="discard()">{{ t("fs.review.discard") }}</v-btn>
+          </div>
+          <ErrorAlert v-if="state.start.phase === 'error' && state.start.error" :error="state.start.error" :title="t('fs.review.startFailed')" testid="fsetup-start-error" />
+        </section>
       </template>
 
       <!-- 5. run / 6. done -->
       <template v-if="current === 'run' || current === 'done'">
-      <!-- 4. operation -->
-      <section v-if="op" class="u-stack" :aria-label="t('fs.op.title')" data-testid="fsetup-operation" :data-status="op.status">
-        <p role="status" data-testid="fsetup-op-status">{{ text("fs.status", op.status) }}<template v-if="op.waitingReason"> — {{ text("fs.wait", op.waitingReason) }}</template></p>
-        <v-progress-linear v-if="running" indeterminate color="primary" />
-        <v-alert v-if="op.status === 'queued' && state.queue.dispatch === 'paused'" type="info" density="compact" data-testid="fsetup-queue-paused">
-          <p>{{ t("fs.op.queuePaused") }}</p>
-          <v-btn class="mt-1" color="primary" variant="outlined" :loading="state.queue.phase === 'pending'" data-testid="fsetup-queue-resume" @click="setup.resumeDispatch()">
-            {{ t("fs.op.queueResume") }}
-          </v-btn>
-        </v-alert>
-        <p v-else-if="op.status === 'queued' && state.queue.ahead > 0" class="text-body-2" data-testid="fsetup-queue-ahead">{{ t("fs.op.queueAhead", { n: state.queue.ahead }) }}</p>
-        <ErrorAlert v-if="state.queue.phase === 'error' && state.queue.error" :error="state.queue.error" :title="t('fs.op.queueFailed')" testid="fsetup-queue-error" />
-        <ul class="text-body-2" data-testid="fsetup-op-steps">
-          <li v-for="s in op.steps" :key="s.stepId" :data-step="s.kind" :data-status="s.status">
-            {{ stepText(s) }}: {{ text("fs.stepStatus", s.status) }}<template v-if="s.reasonCode"> ({{ text("fs.stepReason", s.reasonCode) }})</template>
-          </li>
-        </ul>
-        <v-alert v-if="op.error" type="error" density="compact" data-testid="fsetup-op-error">{{ text("fs.opError", op.error.code) }}</v-alert>
-        <v-alert v-if="op.recoveryRequired" type="warning" density="compact" data-testid="fsetup-op-recovery">{{ t("fs.op.recovery") }}</v-alert>
-        <div class="u-row">
-          <v-btn v-if="['queued', 'running', 'waiting_user', 'interrupted'].includes(op.status)" variant="outlined" :loading="state.action.phase === 'pending'" data-testid="fsetup-cancel" @click="setup.act('cancel')">
-            {{ t("fs.op.cancel") }}
-          </v-btn>
-          <v-btn v-if="['waiting_user', 'interrupted'].includes(op.status)" color="primary" :loading="state.action.phase === 'pending'" data-testid="fsetup-resume" @click="setup.act('resume')">
-            {{ t("fs.op.resume") }}
-          </v-btn>
-          <v-btn v-if="['failed', 'cancelled'].includes(op.status)" color="primary" :loading="state.action.phase === 'pending'" data-testid="fsetup-retry" @click="setup.act('retry')">
-            {{ t("fs.op.retry") }}
-          </v-btn>
-          <v-btn v-if="!running" variant="text" data-testid="fsetup-dismiss" @click="setup.dismissResult()">{{ t("fs.op.dismiss") }}</v-btn>
-        </div>
-        <ErrorAlert v-if="state.action.phase === 'error' && state.action.error" :error="state.action.error" :title="t('fs.op.actionFailed')" testid="fsetup-action-error" />
-        <p v-if="op.status === 'cancelling'" class="text-body-2">{{ t("fs.op.cancelling") }}</p>
-        <v-alert v-if="op.status === 'succeeded'" type="success" density="compact" data-testid="fsetup-succeeded">{{ t("fs.op.succeeded") }}</v-alert>
-        <p v-if="state.defaults.phase === 'created'" data-testid="fsetup-defaults-created">{{ t("fs.defaults.created") }}</p>
-        <p v-if="state.defaults.phase === 'kept'" data-testid="fsetup-defaults-kept">{{ t("fs.defaults.kept") }}</p>
-        <ErrorAlert
-          v-if="state.defaults.phase === 'error' && state.defaults.error"
-          :error="state.defaults.error"
-          :title="t('fs.defaults.failed')"
-          testid="fsetup-defaults-error"
-          :retry-label="t('fs.defaults.retry')"
-          :on-retry="() => setup.retryDefaults()"
-        />
-      </section>
+        <!-- 4. operation -->
+        <section v-if="op" class="u-stack" :aria-label="t('fs.op.title')" data-testid="fsetup-operation" :data-status="op.status">
+          <p role="status" data-testid="fsetup-op-status">{{ text("fs.status", op.status) }}<template v-if="op.waitingReason"> — {{ text("fs.wait", op.waitingReason) }}</template></p>
+          <v-progress-linear v-if="running" indeterminate color="primary" />
+          <v-alert v-if="op.status === 'queued' && state.queue.dispatch === 'paused'" type="info" density="compact" data-testid="fsetup-queue-paused">
+            <p>{{ t("fs.op.queuePaused") }}</p>
+            <v-btn class="mt-1" color="primary" variant="outlined" :loading="state.queue.phase === 'pending'" data-testid="fsetup-queue-resume" @click="setup.resumeDispatch()">
+              {{ t("fs.op.queueResume") }}
+            </v-btn>
+          </v-alert>
+          <p v-else-if="op.status === 'queued' && state.queue.ahead > 0" class="text-body-2" data-testid="fsetup-queue-ahead">{{ t("fs.op.queueAhead", { n: state.queue.ahead }) }}</p>
+          <ErrorAlert v-if="state.queue.phase === 'error' && state.queue.error" :error="state.queue.error" :title="t('fs.op.queueFailed')" testid="fsetup-queue-error" />
+          <ul class="text-body-2" data-testid="fsetup-op-steps">
+            <li v-for="s in op.steps" :key="s.stepId" :data-step="s.kind" :data-status="s.status">
+              {{ stepText(s) }}: {{ text("fs.stepStatus", s.status) }}<template v-if="s.reasonCode"> ({{ text("fs.stepReason", s.reasonCode) }})</template>
+            </li>
+          </ul>
+          <v-alert v-if="op.error" type="error" density="compact" data-testid="fsetup-op-error">{{ text("fs.opError", op.error.code) }}</v-alert>
+          <v-alert v-if="op.recoveryRequired" type="warning" density="compact" data-testid="fsetup-op-recovery">{{ t("fs.op.recovery") }}</v-alert>
+          <div class="u-row">
+            <v-btn v-if="['queued', 'running', 'waiting_user', 'interrupted'].includes(op.status)" variant="outlined" :loading="state.action.phase === 'pending'" data-testid="fsetup-cancel" @click="setup.act('cancel')">
+              {{ t("fs.op.cancel") }}
+            </v-btn>
+            <v-btn v-if="['waiting_user', 'interrupted'].includes(op.status)" color="primary" :loading="state.action.phase === 'pending'" data-testid="fsetup-resume" @click="setup.act('resume')">
+              {{ t("fs.op.resume") }}
+            </v-btn>
+            <v-btn v-if="['failed', 'cancelled'].includes(op.status)" color="primary" :loading="state.action.phase === 'pending'" data-testid="fsetup-retry" @click="setup.act('retry')">
+              {{ t("fs.op.retry") }}
+            </v-btn>
+            <v-btn v-if="!running" variant="text" data-testid="fsetup-dismiss" @click="setup.dismissResult()">{{ t("fs.op.dismiss") }}</v-btn>
+          </div>
+          <ErrorAlert v-if="state.action.phase === 'error' && state.action.error" :error="state.action.error" :title="t('fs.op.actionFailed')" testid="fsetup-action-error" />
+          <p v-if="op.status === 'cancelling'" class="text-body-2">{{ t("fs.op.cancelling") }}</p>
+          <v-alert v-if="op.status === 'succeeded'" type="success" density="compact" data-testid="fsetup-succeeded">{{ t("fs.op.succeeded") }}</v-alert>
+          <p v-if="state.defaults.phase === 'created'" data-testid="fsetup-defaults-created">{{ t("fs.defaults.created") }}</p>
+          <p v-if="state.defaults.phase === 'kept'" data-testid="fsetup-defaults-kept">{{ t("fs.defaults.kept") }}</p>
+          <ErrorAlert
+            v-if="state.defaults.phase === 'error' && state.defaults.error"
+            :error="state.defaults.error"
+            :title="t('fs.defaults.failed')"
+            testid="fsetup-defaults-error"
+            :retry-label="t('fs.defaults.retry')"
+            :on-retry="() => setup.retryDefaults()"
+          />
+        </section>
       </template>
       <template v-if="current === 'done'">
-      <!-- 5. readiness -->
-      <section class="u-stack" aria-labelledby="fsetup-ready" data-testid="fsetup-readiness">
-        <h3 id="fsetup-ready" class="u-subheading">{{ t("ui3.setup.readiness") }}</h3>
-        <p v-if="!library.preset.item || !library.policy.item" class="text-body-2" data-testid="fsetup-ready-noselection">{{ t("fs.ready.noSelection") }}</p>
-        <div v-if="state.readiness.phase === 'pending'" role="status"><v-progress-linear indeterminate color="primary" />{{ t("fs.ready.checking") }}</div>
-        <v-alert v-if="readiness?.state === 'ready'" type="success" density="compact" data-testid="fsetup-ready-yes">
-          {{ t("fs.ready.yes", { recipe: readiness.selected?.recipeId ?? "", device: readiness.selected?.device ?? "" }) }}
-        </v-alert>
-        <v-alert v-else-if="readiness" type="warning" density="compact" data-testid="fsetup-ready-no">
-          <p>{{ t("fs.ready.no") }}</p>
-          <ul>
-            <li v-for="c in readiness.candidates" :key="c.recipeId + c.profileId">
-              {{ c.recipeId }} / {{ c.profileId }}: {{ c.issues.map((i) => text("fs.issue", i.split(":")[1] ?? i)).join(t("common.listSeparator")) }}
-            </li>
-            <li v-for="code in readiness.reasonCodes" :key="code">{{ text("v1.reason", code, "fs.code.other") }}</li>
-          </ul>
-        </v-alert>
-        <v-alert v-if="readiness?.state === 'ready' && readiness.reasonCodes.includes('memory_unknown')" type="warning" density="compact" data-testid="gsetup-memory-warning">
-          {{ t("fs.ready.memoryWarning") }}
-        </v-alert>
-        <ErrorAlert v-if="state.readiness.phase === 'error' && state.readiness.error" :error="state.readiness.error" :title="t('fs.ready.failed')" testid="fsetup-ready-error" />
-        <div class="u-row">
-          <v-btn variant="outlined" :disabled="!library.preset.item || !library.policy.item || state.readiness.phase === 'pending'" data-testid="fsetup-ready-check" @click="setup.checkReadiness()">
-            {{ t("fs.ready.check") }}
-          </v-btn>
-          <v-btn
-            v-if="verifiable && !running"
-            color="primary"
-            :disabled="verifyBlocked !== null"
-            data-testid="fsetup-verify"
-            @click="setup.prepareVerification(verifiable.profileId as ProfileKind)"
-          >
-            {{ t("fs.ready.verify") }}
-          </v-btn>
-        </div>
-        <p v-if="verifiable && verifyBlocked" class="text-body-2" data-testid="fsetup-verify-blocked">{{ text("fs.verifyBlocked", verifyBlocked) }}</p>
-        <section v-if="state.mode === 'verify' && plan && !op" class="u-stack" data-testid="fsetup-verify-review">
-          <v-checkbox
-            v-if="plan.requiredAgreements.length"
-            :label="t('fs.choice.agreement')"
-            :model-value="choice.agreementAccepted"
-            @update:model-value="(on: boolean | null) => setup.acceptVerificationAgreement(on === true)"
-          />
-          <p>{{ t("fs.verify.review", { model: plan.verification?.modelRef ?? "", profile: plan.profileKind }) }}</p>
+        <!-- 5. readiness -->
+        <section class="u-stack" aria-labelledby="fsetup-ready" data-testid="fsetup-readiness">
+          <h3 id="fsetup-ready" class="u-subheading">{{ t("ui3.setup.readiness") }}</h3>
+          <p v-if="!library.preset.item || !library.policy.item" class="text-body-2" data-testid="fsetup-ready-noselection">{{ t("fs.ready.noSelection") }}</p>
+          <div v-if="state.readiness.phase === 'pending'" role="status"><v-progress-linear indeterminate color="primary" />{{ t("fs.ready.checking") }}</div>
+          <v-alert v-if="readiness?.state === 'ready'" type="success" density="compact" data-testid="fsetup-ready-yes">
+            {{ t("fs.ready.yes", { recipe: readiness.selected?.recipeId ?? "", device: readiness.selected?.device ?? "" }) }}
+          </v-alert>
+          <v-alert v-else-if="readiness" type="warning" density="compact" data-testid="fsetup-ready-no">
+            <p>{{ t("fs.ready.no") }}</p>
+            <ul>
+              <li v-for="c in readiness.candidates" :key="c.recipeId + c.profileId">
+                {{ c.recipeId }} / {{ c.profileId }}: {{ c.issues.map((i) => text("fs.issue", i.split(":")[1] ?? i)).join(t("common.listSeparator")) }}
+              </li>
+              <li v-for="code in readiness.reasonCodes" :key="code">{{ text("v1.reason", code, "fs.code.other") }}</li>
+            </ul>
+          </v-alert>
+          <v-alert v-if="readiness?.state === 'ready' && readiness.reasonCodes.includes('memory_unknown')" type="warning" density="compact" data-testid="gsetup-memory-warning">
+            {{ t("fs.ready.memoryWarning") }}
+          </v-alert>
+          <ErrorAlert v-if="state.readiness.phase === 'error' && state.readiness.error" :error="state.readiness.error" :title="t('fs.ready.failed')" testid="fsetup-ready-error" />
           <div class="u-row">
-            <v-btn color="primary" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-verify-start" @click="setup.confirmAndStart()">{{ t("fs.verify.start") }}</v-btn>
-            <v-btn variant="text" data-testid="fsetup-verify-cancel" @click="setup.setMode('standard')">{{ t("fs.review.discard") }}</v-btn>
+            <v-btn variant="outlined" :disabled="!library.preset.item || !library.policy.item || state.readiness.phase === 'pending'" data-testid="fsetup-ready-check" @click="setup.checkReadiness()">
+              {{ t("fs.ready.check") }}
+            </v-btn>
+            <v-btn
+              v-if="verifiable && !running"
+              color="primary"
+              :disabled="verifyBlocked !== null"
+              data-testid="fsetup-verify"
+              @click="setup.prepareVerification(verifiable.profileId as ProfileKind)"
+            >
+              {{ t("fs.ready.verify") }}
+            </v-btn>
           </div>
+          <p v-if="verifiable && verifyBlocked" class="text-body-2" data-testid="fsetup-verify-blocked">{{ text("fs.verifyBlocked", verifyBlocked) }}</p>
+          <section v-if="state.mode === 'verify' && plan && !op" class="u-stack" data-testid="fsetup-verify-review">
+            <v-checkbox
+              v-if="plan.requiredAgreements.length"
+              :label="t('fs.choice.agreement')"
+              :model-value="choice.agreementAccepted"
+              @update:model-value="(on: boolean | null) => setup.acceptVerificationAgreement(on === true)"
+            />
+            <p>{{ t("fs.verify.review", { model: plan.verification?.modelRef ?? "", profile: plan.profileKind }) }}</p>
+            <div class="u-row">
+              <v-btn color="primary" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-verify-start" @click="setup.confirmAndStart()">{{ t("fs.verify.start") }}</v-btn>
+              <v-btn variant="text" data-testid="fsetup-verify-cancel" @click="setup.setMode('standard')">{{ t("fs.review.discard") }}</v-btn>
+            </div>
+          </section>
         </section>
-      </section>
       </template>
     </div>
 

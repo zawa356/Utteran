@@ -67,7 +67,7 @@ test("Normal uses an adopted glossary revision, then duplicates and deletes the 
 
   await editor.getByTestId("ea-revise").click();
   await editor.getByTestId("ea-confirm").click();
-  await expect(editor.getByRole("status").filter({ hasText: "新revisionを保存しました" })).toBeVisible();
+  await expect(editor.getByRole("status").filter({ hasText: "新しい版を保存しました" })).toBeVisible();
   await editor.getByRole("button", { name: "閉じる", exact: true }).click();
   const frozen = app.getByTestId("v1-preset-frozen");
   const newRevision = app.getByTestId("v1-preset-newer");
