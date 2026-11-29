@@ -250,6 +250,28 @@ export class V1BatchController {
     await this.runValidation(new MutationIntent<JsonObject>(session, this.options.random));
   }
 
+  /**
+   * #96: one click = check then submit of the same frozen batch. It stops (prepared request left
+   * on screen) for a refusal, an unknown answer, any validation/resolution warning, an edit made
+   * meanwhile, an expired token or a busy gate. Nothing is resent and the queue is not resumed.
+   */
+  async start(): Promise<void> {
+    if (!this.canPrepare()) return;
+    await this.prepare();
+    const s = this.store.get();
+    if (this.disposed || s.step !== "resolved" || this.needsReview() || !this.canSubmit()) return;
+    await this.submit();
+  }
+
+  /** Warnings the person should see before this prepared batch is sent. */
+  needsReview(): boolean {
+    const p = this.store.get().prepared;
+    if (!p) return false;
+    const validation = p.validation?.files.some((f) => f.warnings.length > 0) ?? false;
+    const resolution = p.resolution?.files.some((f) => f.spec.warnings.length > 0) ?? false;
+    return validation || resolution;
+  }
+
   async submit(): Promise<void> {
     if (!this.canSubmit()) return;
     const prepared = this.store.get().prepared!;

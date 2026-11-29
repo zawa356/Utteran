@@ -258,7 +258,8 @@ isolatedTest("D2A-01/03/05/06: real B7 data as a table + detail; B7 order, place
   const mark = writes(seen).length;
   await expect(page$(app)).toHaveAttribute("data-phase", "done");
   await expect(app.getByTestId("not-migrated")).toHaveCount(0);
-  await expect(app.getByTestId("nav-queue")).toContainText("一部移行");
+  // #96: the v1 sidebar names destinations only (no development-stage label).
+  await expect(app.getByTestId("nav-queue")).not.toContainText("一部移行");
   // B7 order: the active job, then waiting by B7's position.
   await expect.poll(() => rowRoots(app)).toEqual(ids);
   await expect(rowOf(app, ids[0]!)).toHaveAttribute("data-place", "active");

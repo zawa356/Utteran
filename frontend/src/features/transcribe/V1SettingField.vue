@@ -138,7 +138,7 @@ const speakerModes = computed(() => (["auto", "fixed", "range"] as const).map((v
         :label="label"
         :items="items"
         :model-value="view.value ?? null"
-        :placeholder="mixedText"
+        :placeholder="mixedText ?? (view.value === null ? t('ui3.field.engineDefault') : undefined)"
         persistent-placeholder
         :disabled="disabled"
         density="compact"

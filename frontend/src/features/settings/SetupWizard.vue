@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
+import { mdiArrowLeft, mdiArrowRight } from "@mdi/js";
+import { computed, onMounted, ref, watch } from "vue";
 import type { ProfileKind, StepProgressView } from "../../api/setup";
 import ErrorAlert from "../../components/ErrorAlert.vue";
 import { useCore, useI18n } from "../../composables/core";
@@ -9,9 +10,11 @@ import type { MessageKey } from "../../i18n";
 import { ja } from "../../i18n/ja";
 
 /**
- * 束F: the new GUI setup (`--next-ui-v1` only). Diagnostics → standard/custom choice → plan
- * (read-only) → review → explicit start → progress (cancel/retry/resume) → result and readiness.
- * Nothing is downloaded, built or verified before the person starts the reviewed plan.
+ * 束F / #96: the new GUI setup (`--next-ui-v1` only) as the Design Freeze's six steps: welcome
+ * (standard/custom) → environment and models (diagnostics) → features (diarization: token and
+ * agreement) → review (the read-only B8 plan) → run (explicit start, cancel/retry/resume) → done
+ * (defaults and readiness). The step follows the controller: an operation shows run/done; a plan
+ * is reviewed only after it was created; nothing runs before the person starts the reviewed plan.
  */
 const core = useCore();
 if (!core.v1) throw new Error("v1 core is not active");
@@ -82,6 +85,51 @@ const readiness = computed(() =>
 );
 const verifiable = computed(() => readiness.value?.candidates.find((c) => c.verifiable) ?? null);
 
+// ---- steps
+const STEPS = ["welcome", "environment", "features", "review", "run", "done"] as const;
+type Step = (typeof STEPS)[number];
+const uiStep = ref<"welcome" | "environment" | "features" | "review">("welcome");
+const current = computed<Step>(() => {
+  const o = op.value;
+  if (o) return o.status === "succeeded" ? "done" : "run";
+  if (uiStep.value === "review") return plan.value && state.value.mode !== "verify" ? "review" : "features";
+  return uiStep.value;
+});
+const index = computed(() => STEPS.indexOf(current.value));
+// A start whose outcome is unknown stays on the review until it is re-checked (never dropped).
+watch(() => state.value.start.unknown, (unknown) => {
+  if (unknown) uiStep.value = "review";
+});
+function reachable(step: Step): boolean {
+  if (op.value) return step === current.value;
+  if (step === "run" || step === "done") return false;
+  if (step === "review") return plan.value !== null && state.value.mode !== "verify";
+  return !setup.startUnknown();
+}
+function go(step: Step) {
+  if (!reachable(step) || step === "run" || step === "done") return;
+  uiStep.value = step;
+}
+function next() {
+  if (current.value === "welcome") uiStep.value = "environment";
+  else if (current.value === "environment") uiStep.value = "features";
+}
+function back() {
+  if (current.value === "features") uiStep.value = "environment";
+  else if (current.value === "environment") uiStep.value = "welcome";
+}
+async function makePlan() {
+  if (await setup.createPlan()) uiStep.value = "review";
+}
+async function discard() {
+  await setup.discardPlan();
+  uiStep.value = "features";
+}
+watch(op, (now, before) => {
+  // After a finished result is dismissed the wizard starts again from the beginning.
+  if (before && !now) uiStep.value = "welcome";
+});
+
 onMounted(() => {
   void setup.loadDiagnostics();
   void setup.recover();
@@ -90,13 +138,102 @@ onMounted(() => {
 </script>
 
 <template>
-  <v-card :title="t('fs.title')" class="u-card" data-testid="fsetup">
-    <v-card-text class="u-stack">
-      <p class="text-body-2">{{ t("fs.body") }}</p>
+  <section class="u-wizard" data-testid="fsetup" :data-step="current">
+    <header class="u-wizard__head">
+      <h2 class="u-wizard__title">{{ t("ui3.setup.title") }}</h2>
+      <span class="text-body-2" data-testid="fsetup-step-label">{{ t("ui3.setup.stepOf", { n: index + 1, total: STEPS.length, name: t(`ui3.setup.step.${current}` as MessageKey) }) }}</span>
+    </header>
+    <nav class="u-wizard__steps" :aria-label="t('ui3.setup.stepsLabel')" data-testid="fsetup-steps-nav">
+      <v-btn
+        v-for="(id, i) in STEPS"
+        :key="id"
+        variant="text"
+        size="small"
+        :color="id === current ? 'primary' : undefined"
+        :class="{ 'u-step--current': id === current }"
+        :disabled="!reachable(id)"
+        :aria-current="id === current ? 'step' : undefined"
+        :data-testid="`fsetup-step-${id}`"
+        @click="go(id)"
+      >
+        <span class="u-step__n" aria-hidden="true">{{ i + 1 }}</span>{{ t(`ui3.setup.step.${id}` as MessageKey) }}
+      </v-btn>
+    </nav>
 
+    <div class="u-wizard__body u-stack">
+      <!-- 1. welcome: setup type (independent of Normal/Expert) -->
+      <template v-if="current === 'welcome'">
+        <p class="text-body-1">{{ t("ui3.setup.welcome") }}</p>
+        <div class="u-stack" data-testid="fsetup-choice">
+          <v-btn-toggle :model-value="state.mode" mandatory density="comfortable" @update:model-value="(m: unknown) => setup.setMode(m as 'standard' | 'custom')">
+            <v-btn value="standard" data-testid="fsetup-mode-standard">{{ t("fs.mode.standard") }}</v-btn>
+            <v-btn value="custom" data-testid="fsetup-mode-custom">{{ t("fs.mode.custom") }}</v-btn>
+          </v-btn-toggle>
+          <p class="text-body-2">{{ custom ? t("ui3.setup.customBody") : t("ui3.setup.standardBody") }}</p>
+        </div>
+        <v-expansion-panels v-if="library.preset.item && library.policy.item" variant="accordion" flat class="u-fold">
+          <v-expansion-panel data-testid="fsetup-readiness-panel">
+            <v-expansion-panel-title>{{ t("ui3.setup.readiness") }}</v-expansion-panel-title>
+            <v-expansion-panel-text>
+              <!-- 5. readiness -->
+              <section class="u-stack" aria-labelledby="fsetup-ready" data-testid="fsetup-readiness">
+                <h3 id="fsetup-ready" class="u-subheading">{{ t("ui3.setup.readiness") }}</h3>
+                <p v-if="!library.preset.item || !library.policy.item" class="text-body-2" data-testid="fsetup-ready-noselection">{{ t("fs.ready.noSelection") }}</p>
+                <div v-if="state.readiness.phase === 'pending'" role="status"><v-progress-linear indeterminate color="primary" />{{ t("fs.ready.checking") }}</div>
+                <v-alert v-if="readiness?.state === 'ready'" type="success" density="compact" data-testid="fsetup-ready-yes">
+                  {{ t("fs.ready.yes", { recipe: readiness.selected?.recipeId ?? "", device: readiness.selected?.device ?? "" }) }}
+                </v-alert>
+                <v-alert v-else-if="readiness" type="warning" density="compact" data-testid="fsetup-ready-no">
+                  <p>{{ t("fs.ready.no") }}</p>
+                  <ul>
+                    <li v-for="c in readiness.candidates" :key="c.recipeId + c.profileId">
+                      {{ c.recipeId }} / {{ c.profileId }}: {{ c.issues.map((i) => text("fs.issue", i.split(":")[1] ?? i)).join(t("common.listSeparator")) }}
+                    </li>
+                    <li v-for="code in readiness.reasonCodes" :key="code">{{ text("v1.reason", code, "fs.code.other") }}</li>
+                  </ul>
+                </v-alert>
+                <v-alert v-if="readiness?.state === 'ready' && readiness.reasonCodes.includes('memory_unknown')" type="warning" density="compact" data-testid="gsetup-memory-warning">
+                  {{ t("fs.ready.memoryWarning") }}
+                </v-alert>
+                <ErrorAlert v-if="state.readiness.phase === 'error' && state.readiness.error" :error="state.readiness.error" :title="t('fs.ready.failed')" testid="fsetup-ready-error" />
+                <div class="u-row">
+                  <v-btn variant="outlined" :disabled="!library.preset.item || !library.policy.item || state.readiness.phase === 'pending'" data-testid="fsetup-ready-check" @click="setup.checkReadiness()">
+                    {{ t("fs.ready.check") }}
+                  </v-btn>
+                  <v-btn
+                    v-if="verifiable && !running"
+                    color="primary"
+                    :disabled="verifyBlocked !== null"
+                    data-testid="fsetup-verify"
+                    @click="setup.prepareVerification(verifiable.profileId as ProfileKind)"
+                  >
+                    {{ t("fs.ready.verify") }}
+                  </v-btn>
+                </div>
+                <p v-if="verifiable && verifyBlocked" class="text-body-2" data-testid="fsetup-verify-blocked">{{ text("fs.verifyBlocked", verifyBlocked) }}</p>
+                <section v-if="state.mode === 'verify' && plan && !op" class="u-stack" data-testid="fsetup-verify-review">
+                  <v-checkbox
+                    v-if="plan.requiredAgreements.length"
+                    :label="t('fs.choice.agreement')"
+                    :model-value="choice.agreementAccepted"
+                    @update:model-value="(on: boolean | null) => setup.acceptVerificationAgreement(on === true)"
+                  />
+                  <p>{{ t("fs.verify.review", { model: plan.verification?.modelRef ?? "", profile: plan.profileKind }) }}</p>
+                  <div class="u-row">
+                    <v-btn color="primary" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-verify-start" @click="setup.confirmAndStart()">{{ t("fs.verify.start") }}</v-btn>
+                    <v-btn variant="text" data-testid="fsetup-verify-cancel" @click="setup.setMode('standard')">{{ t("fs.review.discard") }}</v-btn>
+                  </div>
+                </section>
+              </section>
+            </v-expansion-panel-text>
+          </v-expansion-panel>
+        </v-expansion-panels>
+      </template>
+
+      <!-- 2. environment and models -->
+      <template v-if="current === 'environment'">
       <!-- 1. diagnostics -->
-      <section class="u-stack" aria-labelledby="fsetup-diag" data-testid="fsetup-diagnostics">
-        <h2 id="fsetup-diag" class="text-subtitle-1">{{ t("fs.diag.title") }}</h2>
+      <section class="u-stack" :aria-label="t('fs.diag.title')" data-testid="fsetup-diagnostics">
         <div v-if="detecting" role="status" data-testid="fsetup-detecting">
           <v-progress-linear indeterminate color="primary" />{{ t("fs.diag.running") }}
         </div>
@@ -178,99 +315,100 @@ onMounted(() => {
           </v-btn>
         </div>
       </section>
+        <div class="u-stack" data-testid="fsetup-models-step">
+          <div class="u-row">
+            <h3 class="u-subheading">{{ t("ui3.setup.models") }}</h3>
+            <v-spacer />
+            <v-btn-toggle :model-value="state.mode" mandatory density="compact" variant="outlined" divided color="primary" data-testid="fsetup-mode-switch" @update:model-value="(m: unknown) => setup.setMode(m as 'standard' | 'custom')">
+              <v-btn value="standard" size="small" data-testid="fsetup-mode-switch-standard">{{ t("fs.mode.standard") }}</v-btn>
+              <v-btn value="custom" size="small" data-testid="fsetup-mode-switch-custom">{{ t("fs.mode.custom") }}</v-btn>
+            </v-btn-toggle>
+          </div>
+          <p v-if="!custom" data-testid="fsetup-standard-summary">
+            {{ t("fs.choice.standard", { profile: t(`fs.profile.${choice.profile}` as MessageKey), model: choice.primary }) }}
+          </p>
+          <template v-else>
+            <v-select
+              :label="t('fs.choice.profile')"
+              :items="profiles"
+              :model-value="choice.profile"
+              class="u-w-md"
+              data-testid="fsetup-profile"
+              @update:model-value="(p: ProfileKind) => setup.edit({ profile: p })"
+            />
+            <v-select
+              v-if="choice.profile === 'intel'"
+              :label="t('fs.choice.variant')"
+              :items="variants"
+              :model-value="choice.variant ?? 'vulkan'"
+              data-testid="gsetup-variant"
+              @update:model-value="(variant: NativeVariant) => setup.edit({ variant })"
+            />
+            <fieldset class="u-stack" data-testid="fsetup-models">
+              <legend>{{ t("fs.choice.models") }}</legend>
+              <v-checkbox
+                v-for="m in modelChoices"
+                :key="m"
+                :label="workerModels.includes(m) ? m : `${m} — ${t('fs.choice.downloadOnly')}`"
+                :model-value="choice.models.includes(m)"
+                density="compact"
+                hide-details
+                :data-testid="`fsetup-model-${m}`"
+                @update:model-value="(on: boolean | null) => toggleModel(m, on)"
+              />
+            </fieldset>
+            <v-radio-group
+              :label="t('fs.choice.primary')"
+              :model-value="choice.primary"
+              data-testid="fsetup-primary"
+              @update:model-value="(p: string | null) => p && setup.edit({ primary: p })"
+            >
+              <v-radio v-for="m in primaryChoices" :key="m" :label="m" :value="m" :data-testid="`fsetup-primary-${m}`" />
+            </v-radio-group>
+          </template>
+        </div>
+      </template>
 
-      <!-- 2. choice -->
-      <section v-if="!running && state.mode !== 'verify'" class="u-stack" aria-labelledby="fsetup-choice" data-testid="fsetup-choice">
-        <h2 id="fsetup-choice" class="text-subtitle-1">{{ t("fs.choice.title") }}</h2>
-        <v-btn-toggle :model-value="state.mode" mandatory density="comfortable" @update:model-value="(m: 'standard' | 'custom') => setup.setMode(m)">
-          <v-btn value="standard" data-testid="fsetup-mode-standard">{{ t("fs.mode.standard") }}</v-btn>
-          <v-btn value="custom" data-testid="fsetup-mode-custom">{{ t("fs.mode.custom") }}</v-btn>
-        </v-btn-toggle>
-        <p v-if="!custom" data-testid="fsetup-standard-summary">
-          {{ t("fs.choice.standard", { profile: t(`fs.profile.${choice.profile}` as MessageKey), model: choice.primary }) }}
-        </p>
-        <template v-else>
-          <v-select
-            :label="t('fs.choice.profile')"
-            :items="profiles"
-            :model-value="choice.profile"
-            class="u-w-md"
-            data-testid="fsetup-profile"
-            @update:model-value="(p: ProfileKind) => setup.edit({ profile: p })"
+      <!-- 3. features (diarization: token and agreement only when it is on) -->
+      <template v-if="current === 'features'">
+        <div class="u-stack" data-testid="fsetup-features">
+          <v-switch
+            :label="t('fs.choice.diarization')"
+            :model-value="choice.diarization"
+            color="primary"
+            hide-details
+            data-testid="fsetup-diarization"
+            @update:model-value="(on: boolean | null) => setup.edit({ diarization: on === true })"
           />
-          <v-select
-            v-if="choice.profile === 'intel'"
-            :label="t('fs.choice.variant')"
-            :items="variants"
-            :model-value="choice.variant ?? 'vulkan'"
-            data-testid="gsetup-variant"
-            @update:model-value="(variant: NativeVariant) => setup.edit({ variant })"
-          />
-          <fieldset class="u-stack" data-testid="fsetup-models">
-            <legend>{{ t("fs.choice.models") }}</legend>
+          <div v-if="choice.diarization" class="u-row">
+            <v-select
+              :label="t('fs.choice.diarizationDevice')"
+              :items="diarizationDevices"
+              :model-value="choice.diarizationDevice ?? 'auto'"
+              data-testid="gsetup-diarization-device"
+              @update:model-value="(diarizationDevice: DiarizationDevice) => setup.edit({ diarizationDevice })"
+            />
+            <v-text-field
+              :label="t('fs.choice.speakers')"
+              type="number" min="1" max="100"
+              :model-value="choice.numSpeakers ?? ''"
+              data-testid="gsetup-speaker-count"
+              @update:model-value="(value: string) => setup.edit({ numSpeakers: value ? Number(value) : null })"
+            />
+          </div>
+          <v-alert v-if="choice.diarization" type="info" density="compact" data-testid="fsetup-diarization-note">
+            <p>{{ t("fs.choice.diarizationNote") }}</p>
+            <p data-testid="fsetup-token-state">{{ tokenPresent ? t("fs.choice.tokenPresent") : t("fs.choice.tokenMissing") }}</p>
             <v-checkbox
-              v-for="m in modelChoices"
-              :key="m"
-              :label="workerModels.includes(m) ? m : `${m} — ${t('fs.choice.downloadOnly')}`"
-              :model-value="choice.models.includes(m)"
+              :label="t('fs.choice.agreement')"
+              :model-value="choice.agreementAccepted"
               density="compact"
               hide-details
-              :data-testid="`fsetup-model-${m}`"
-              @update:model-value="(on: boolean | null) => toggleModel(m, on)"
+              data-testid="fsetup-agreement"
+              @update:model-value="(on: boolean | null) => setup.edit({ agreementAccepted: on === true })"
             />
-          </fieldset>
-          <v-radio-group
-            :label="t('fs.choice.primary')"
-            :model-value="choice.primary"
-            data-testid="fsetup-primary"
-            @update:model-value="(p: string | null) => p && setup.edit({ primary: p })"
-          >
-            <v-radio v-for="m in primaryChoices" :key="m" :label="m" :value="m" :data-testid="`fsetup-primary-${m}`" />
-          </v-radio-group>
-        </template>
-        <v-switch
-          :label="t('fs.choice.diarization')"
-          :model-value="choice.diarization"
-          color="primary"
-          hide-details
-          data-testid="fsetup-diarization"
-          @update:model-value="(on: boolean | null) => setup.edit({ diarization: on === true })"
-        />
-        <div v-if="choice.diarization" class="u-row">
-          <v-select
-            :label="t('fs.choice.diarizationDevice')"
-            :items="diarizationDevices"
-            :model-value="choice.diarizationDevice ?? 'auto'"
-            data-testid="gsetup-diarization-device"
-            @update:model-value="(diarizationDevice: DiarizationDevice) => setup.edit({ diarizationDevice })"
-          />
-          <v-text-field
-            :label="t('fs.choice.speakers')"
-            type="number" min="1" max="100"
-            :model-value="choice.numSpeakers ?? ''"
-            data-testid="gsetup-speaker-count"
-            @update:model-value="(value: string) => setup.edit({ numSpeakers: value ? Number(value) : null })"
-          />
+          </v-alert>
         </div>
-        <v-alert v-if="choice.diarization" type="info" density="compact" data-testid="fsetup-diarization-note">
-          <p>{{ t("fs.choice.diarizationNote") }}</p>
-          <p data-testid="fsetup-token-state">{{ tokenPresent ? t("fs.choice.tokenPresent") : t("fs.choice.tokenMissing") }}</p>
-          <v-checkbox
-            :label="t('fs.choice.agreement')"
-            :model-value="choice.agreementAccepted"
-            density="compact"
-            hide-details
-            data-testid="fsetup-agreement"
-            @update:model-value="(on: boolean | null) => setup.edit({ agreementAccepted: on === true })"
-          />
-        </v-alert>
-        <div class="u-row">
-          <v-btn color="primary" :loading="state.plan.phase === 'pending'" :disabled="state.plan.phase === 'pending'" data-testid="fsetup-plan" @click="setup.createPlan()">
-            {{ t("fs.plan.create") }}
-          </v-btn>
-        </div>
-      </section>
-
       <ErrorAlert
         v-if="state.plan.phase === 'error' && state.plan.error"
         :error="state.plan.error"
@@ -278,10 +416,12 @@ onMounted(() => {
         testid="fsetup-plan-error"
         :on-retry="() => setup.createPlan()"
       />
+      </template>
 
+      <!-- 4. review -->
+      <template v-if="current === 'review'">
       <!-- 3. review -->
-      <section v-if="plan && !running && !op && state.mode !== 'verify'" class="u-stack" aria-labelledby="fsetup-review" data-testid="fsetup-review">
-        <h2 id="fsetup-review" class="text-subtitle-1">{{ t("fs.review.title") }}</h2>
+      <section v-if="plan" class="u-stack" :aria-label="t('fs.review.title')" data-testid="fsetup-review">
         <ul class="text-body-2" data-testid="fsetup-changes">
           <li v-for="(c, i) in plan.changes" :key="i">{{ t(`fs.change.${c.kind}.${c.action}` as MessageKey, { id: c.id }) }}</li>
         </ul>
@@ -289,27 +429,31 @@ onMounted(() => {
         <v-alert v-if="plan.steps.some((step) => step.kind === 'native_build')" type="info" density="compact">
           {{ t("fs.review.nativeTools") }}
         </v-alert>
-        <ol class="text-body-2" data-testid="fsetup-steps">
+        <details class="u-more">
+          <summary>{{ t("ui3.setup.steps") }}</summary>
+          <ol class="text-body-2" data-testid="fsetup-steps">
           <li v-for="s in plan.steps" :key="s.id">{{ t((known(`fs.step.${s.kind}`) ?? "fs.code.other") as MessageKey, { code: s.kind }) }}<template v-if="s.target"> — {{ s.target }}</template></li>
-        </ol>
+          </ol>
+        </details>
         <p v-if="plan.preserved.length" class="text-body-2" data-testid="fsetup-preserved">{{ t("fs.review.preserved", { list: plan.preserved.join(", ") }) }}</p>
         <v-alert v-if="plan.missingCredentials.length" type="warning" density="compact" data-testid="fsetup-credential-missing">{{ t("fs.review.credentialMissing") }}</v-alert>
         <v-alert v-if="plan.requiredAgreements.length && !choice.agreementAccepted" type="warning" density="compact" data-testid="fsetup-agreement-missing">
           {{ t("fs.review.agreementMissing") }}
         </v-alert>
-        <p class="text-body-2">{{ t("fs.review.confirm") }}</p>
         <div class="u-row">
           <v-btn color="primary" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-start" @click="setup.confirmAndStart()">
             {{ t("fs.review.start") }}
           </v-btn>
-          <v-btn variant="text" :disabled="state.start.phase === 'pending'" data-testid="fsetup-discard" @click="setup.discardPlan()">{{ t("fs.review.discard") }}</v-btn>
+          <v-btn variant="text" :disabled="state.start.phase === 'pending'" data-testid="fsetup-discard" @click="discard()">{{ t("fs.review.discard") }}</v-btn>
         </div>
         <ErrorAlert v-if="state.start.phase === 'error' && state.start.error" :error="state.start.error" :title="t('fs.review.startFailed')" testid="fsetup-start-error" />
       </section>
+      </template>
 
+      <!-- 5. run / 6. done -->
+      <template v-if="current === 'run' || current === 'done'">
       <!-- 4. operation -->
-      <section v-if="op" class="u-stack" aria-labelledby="fsetup-op" data-testid="fsetup-operation" :data-status="op.status">
-        <h2 id="fsetup-op" class="text-subtitle-1">{{ t("fs.op.title") }}</h2>
+      <section v-if="op" class="u-stack" :aria-label="t('fs.op.title')" data-testid="fsetup-operation" :data-status="op.status">
         <p role="status" data-testid="fsetup-op-status">{{ text("fs.status", op.status) }}<template v-if="op.waitingReason"> — {{ text("fs.wait", op.waitingReason) }}</template></p>
         <v-progress-linear v-if="running" indeterminate color="primary" />
         <v-alert v-if="op.status === 'queued' && state.queue.dispatch === 'paused'" type="info" density="compact" data-testid="fsetup-queue-paused">
@@ -353,11 +497,11 @@ onMounted(() => {
           :on-retry="() => setup.retryDefaults()"
         />
       </section>
-
+      </template>
+      <template v-if="current === 'done'">
       <!-- 5. readiness -->
       <section class="u-stack" aria-labelledby="fsetup-ready" data-testid="fsetup-readiness">
-        <h2 id="fsetup-ready" class="text-subtitle-1">{{ t("fs.ready.title") }}</h2>
-        <p class="text-body-2">{{ t("fs.ready.body") }}</p>
+        <h3 id="fsetup-ready" class="u-subheading">{{ t("ui3.setup.readiness") }}</h3>
         <p v-if="!library.preset.item || !library.policy.item" class="text-body-2" data-testid="fsetup-ready-noselection">{{ t("fs.ready.noSelection") }}</p>
         <div v-if="state.readiness.phase === 'pending'" role="status"><v-progress-linear indeterminate color="primary" />{{ t("fs.ready.checking") }}</div>
         <v-alert v-if="readiness?.state === 'ready'" type="success" density="compact" data-testid="fsetup-ready-yes">
@@ -405,6 +549,79 @@ onMounted(() => {
           </div>
         </section>
       </section>
-    </v-card-text>
-  </v-card>
+      </template>
+    </div>
+
+    <footer v-if="current === 'welcome' || current === 'environment' || current === 'features'" class="u-wizard__foot">
+      <v-btn v-if="current !== 'welcome'" variant="outlined" :prepend-icon="mdiArrowLeft" data-testid="fsetup-back" @click="back()">{{ t("ui3.setup.back") }}</v-btn>
+      <v-spacer />
+      <v-btn
+        v-if="current !== 'features'"
+        color="primary"
+        :append-icon="mdiArrowRight"
+        data-testid="fsetup-next"
+        @click="next()"
+      >
+        {{ t("ui3.setup.next") }}
+      </v-btn>
+      <v-btn v-else color="primary" :append-icon="mdiArrowRight" :loading="state.plan.phase === 'pending'" :disabled="state.plan.phase === 'pending' || setup.startUnknown()" data-testid="fsetup-plan" @click="makePlan()">
+        {{ t("ui3.setup.toReview") }}
+      </v-btn>
+    </footer>
+  </section>
 </template>
+
+<style scoped>
+.u-wizard {
+  max-width: 820px;
+}
+.u-wizard__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+.u-wizard__title {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+.u-wizard__steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 8px 0 12px;
+}
+.u-wizard__steps :deep(.v-btn) {
+  letter-spacing: normal;
+  padding-inline: 8px;
+}
+.u-step__n {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  font-size: 0.75rem;
+  border: 1px solid currentColor;
+}
+.u-step--current .u-step__n {
+  color: rgb(var(--v-theme-on-primary));
+  background: rgb(var(--v-theme-primary));
+  border-color: rgb(var(--v-theme-primary));
+}
+.u-wizard__body {
+  min-height: 12rem;
+}
+.u-wizard__foot {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+</style>

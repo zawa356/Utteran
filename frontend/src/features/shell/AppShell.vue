@@ -89,7 +89,7 @@ const currentTitle = computed(() => t(`section.${state.value.section}`));
       <ResultsPage v-else-if="state.section === 'results' && apiMode === 'v1-dev'" />
       <!-- 束F: the setup page exists only in the v1 shape; legacy keeps the notice. -->
       <section v-else-if="state.section === 'setup' && apiMode === 'v1-dev'" class="u-page u-stack" data-testid="section-setup">
-        <h1 class="u-heading">{{ currentTitle }}</h1>
+        <h1 class="u-sr-only">{{ currentTitle }}</h1>
         <SetupWizard />
       </section>
       <section v-else-if="state.section !== 'transcribe'" class="u-page u-stack" :data-testid="`section-${state.section}`">

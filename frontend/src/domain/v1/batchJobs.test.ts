@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FetchLike } from "../../api/http";
 import { createFakeHost } from "../../host/fake";
 import { json } from "../../test/fakeFetch";
-import { fakeV1Server, V1_POLICY, V1_PRESET } from "../../test/v1Server";
+import { fakeV1Server, SPEC, V1_POLICY, V1_PRESET } from "../../test/v1Server";
 import { createCore } from "../core";
 import { groupLogicalJobs } from "./logicalJobs";
 import { V1_MAX_BATCH } from "./batchJobs";
@@ -38,6 +38,30 @@ const writes = (v1: ReturnType<typeof fakeV1Server>, path: string) => v1.writes(
 const legacyWrites = (lines: string[]) => lines.filter((l) => /^(POST|PATCH|PUT|DELETE) \/api\/(?!v1\/)/.test(l));
 
 describe("S5-B v1 atomic batch (selected rows -> one B7 batch)", () => {
+  it("#96 one click: start = one validation, one resolution and one submission of the same batch", async () => {
+    const { batch, v1 } = await ready();
+    await batch.start();
+    expect(batch.store.get().step).toBe("accepted");
+    expect(writes(v1, "/api/v1/validations")).toHaveLength(1);
+    expect(writes(v1, "/api/v1/execution-resolutions")).toHaveLength(1);
+    expect(writes(v1, "/api/v1/jobs")).toHaveLength(1);
+    expect(JSON.parse(writes(v1, "/api/v1/jobs")[0]!.body!).editing_session).toEqual(JSON.parse(writes(v1, "/api/v1/validations")[0]!.body!));
+  });
+
+  it("#96 one click stops before submitting a batch whose resolution carries a warning", async () => {
+    const { batch, v1 } = await ready(["a.wav"]);
+    const warnings = SPEC.warnings as unknown[];
+    warnings.push({ path: "/asr/model", code: "model_unverified" });
+    try {
+      await batch.start();
+    } finally {
+      warnings.length = 0;
+    }
+    expect(batch.store.get().step).toBe("resolved");
+    expect(batch.needsReview()).toBe(true);
+    expect(writes(v1, "/api/v1/jobs")).toHaveLength(0);
+  });
+
   it("freezes one session with a file per selected row, in list order, and submits it once", async () => {
     const { batch, v1, lines, rows } = await ready();
     expect(batch.evaluate()).toMatchObject({ issues: [], count: 3 });

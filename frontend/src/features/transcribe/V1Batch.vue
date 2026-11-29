@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { mdiPlay } from "@mdi/js";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { fileName } from "../../api/legacyJobs";
 import ErrorAlert from "../../components/ErrorAlert.vue";
@@ -96,8 +97,10 @@ watch(
     </ul>
 
     <div class="u-row">
-      <v-btn color="primary" variant="outlined" :disabled="!canPrepare" :loading="s.step === 'validating' || s.step === 'resolving'" data-testid="v1-batch-check" @click="batch.prepare()">{{ t("v1.batch.check") }}</v-btn>
-      <v-btn color="primary" :disabled="!canSubmit" :loading="s.step === 'submitting'" data-testid="v1-batch-submit" @click="batch.submit()">{{ t("v1.batch.submit", { count }) }}</v-btn>
+      <!-- #96: one click starts the batch; it stops for anything the person must see first. -->
+      <v-btn v-if="s.step !== 'resolved'" color="primary" :prepend-icon="mdiPlay" :disabled="!canPrepare" :loading="busy" data-testid="v1-batch-start" @click="batch.start()">{{ t("ui3.batch.start", { count: evaluation.count }) }}</v-btn>
+      <v-btn v-else color="primary" :prepend-icon="mdiPlay" :disabled="!canSubmit" data-testid="v1-batch-submit" @click="batch.submit()">{{ t("v1.batch.submit", { count }) }}</v-btn>
+      <v-btn v-if="s.step !== 'resolved'" variant="text" :disabled="!canPrepare || busy" data-testid="v1-batch-check" @click="batch.prepare()">{{ t("ui3.run.review") }}</v-btn>
       <v-btn v-if="s.prepared && !busy && s.step !== 'unknown'" variant="text" size="small" data-testid="v1-batch-reset" @click="batch.reset()">{{ t("v1.batch.reset") }}</v-btn>
     </div>
     <p v-if="s.step === 'validating'" role="status" class="text-body-2">{{ t("v1.batch.validating", { count }) }}</p>

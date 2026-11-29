@@ -122,7 +122,22 @@ test("Expert: common, selection and narrow", async ({ app, backend, request }) =
   await capture(app, "expert-640");
 });
 
-test("Setup page", async ({ app }) => {
-  await app.getByTestId("nav-setup").click();
-  await capture(app, "setup");
+test.describe("Setup", () => {
+  test.use({ setupE2e: true });
+  test("Setup steps", async ({ app }) => {
+    await app.getByTestId("nav-setup").click();
+    await capture(app, "setup");
+    const steps = app.getByTestId("fsetup-step-environment");
+    if (!(await steps.count())) return; // before #96: one long page
+    await steps.click();
+    await app.getByTestId("fsetup-detect").click();
+    await expect(app.getByTestId("fsetup-recommendation")).toBeVisible();
+    await capture(app, "setup-environment");
+    await app.getByTestId("fsetup-step-features").click();
+    await app.getByTestId("fsetup-diarization").locator("input").check();
+    await capture(app, "setup-features");
+    await app.getByTestId("fsetup-plan").click();
+    await expect(app.getByTestId("fsetup-review")).toBeVisible();
+    await capture(app, "setup-review");
+  });
 });
