@@ -1578,6 +1578,7 @@ export const ja = {
   "ui3.setup.steps": "実行する手順",
   "ui3.setup.readiness": "文字起こしを実行できるか",
   "ui3.batch.start": "選択した{count}件を開始",
+  "ui3.run.recheck": "もう一度確認",
 } as const;
 
 export type MessageKey = keyof typeof ja;

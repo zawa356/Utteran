@@ -66,7 +66,9 @@ for (const [i, { width, height, dpr }] of modes.entries()) {
         await app.getByTestId("tx-input-path").locator("input").fill(file);
         await app.getByTestId("tx-input-add-typed").click();
         await expect(app.getByTestId("tx-input-current")).toHaveText(file);
-        await expect(app.getByTestId("v1-submit")).toBeDisabled();
+        // No Preset/Policy yet: the one-click start is not available (and nothing was sent).
+        await expect(app.getByTestId("v1-start")).toBeDisabled();
+        await expect(app.getByTestId("v1-submit")).toHaveCount(0);
         await noPageOverflow(app);
         await capture(app, `product-normal-${width}-${language}-${theme}-${accent}`);
         await app.getByTestId("mode-expert").click();

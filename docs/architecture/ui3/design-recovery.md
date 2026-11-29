@@ -9,6 +9,67 @@
 - **対象:** `--next-ui-v1`（`v1-dev`）の表示層だけ。旧`--next-ui`（legacy形）、既定GUI、CLI、Python、API schema/client、B4〜B9、domain/store、
   Setup（`SetupWizard.vue`/`SetupCard.vue`/`api/setup.ts`/`domain/v1/setup.ts`/Setupのi18nキー）は変更していない。
 
+## 0. 後半実装（2026-11-29、Intel受入後）
+
+- **同期:** #95最終HEAD `a56dcf3360d2c202fac27e5f6a22abf1ef027ce0` を通常merge（merge commit `4ef2c00`）。共通祖先`4d07f07`、重複は日英辞書のみで**競合なし**（自動merge、Vitest 685件で確認）。#95のIntel修正・Gの文言・SetupController/試験は保持。force pushなし。
+- **正本:** [Issue #96 指示 7252691838](https://github.com/zawa356/Utteran/issues/96#issuecomment-7252691838)。§1〜§7は先行実装時の記録（一部は本節で置換）。版は0.1.72据え置き。
+
+### 0.1 オーナーレビュー指摘の対応表
+
+| 指摘 | 対応 | 検証 |
+|---|---|---|
+| #97 P2-1 話者分離・初期プロンプトの「未対応」固定表示 | 固定文言を削除。Normal/Expertで話者分離ON/OFF・話者数・デバイス、Expertで初期プロンプトを**実際に編集**（B5 leaf `/diarization/*`・`/asr/initial_prompt`）。Presetの実値（話者分離ON/OFF・プロンプト有無・用語集語数）を詳細に表示 | Vitest `unifiedSettings.test.ts`、`singleJob.test.ts`（話者分離ONがsession/effectiveに入る） |
+| #97 P2-2 Expert個別の継承元がlegacy | v1専用の値参照（Preset→共通差分→ファイル差分）に統一。個別欄は`settingFields.rowsView`で**v1共通の実効値**を継承・混在表示し、書込みは`InputCollection.setRowLeaf`。legacyの`InputOverrides`はlegacy形だけで使用 | Vitest 共通→個別→B5 overrides→workset往復が一致 |
+| #97 P2-3 説明過多・内部仕様の常設 | §0.4の監査。開発版表示はアプリバーの1か所（「開発版（--next-ui-v1）」）に集約、Normalのv1説明・Preset差分説明・検証/プロファイル/recipe/根拠・受付≠開始・進捗率非表示・画面閉鎖・キュー注記・作業セット説明などを削除/状態表示/折りたたみへ | E2E（`queue-stage-note`は0件、shell試験で開発版文言を固定） |
+| #97 P2-4 Normalの個別設定と実投入の不一致 | Normalは**表示中ファイルの実効値**を表示・編集（個別値があれば個別、なければ共通既定値）。出力先も同じ規則。単件投入は個別差分を**B5 file overridesとして送信**（デバイス個別指定のみ従来どおり拒否）。「個別設定が使われます」等の断定文とExpert誘導を削除 | Vitest `singleJob.test.ts` #96 P2-4 |
+| #97 P2-5 設定・Setupの古い説明/機能不足 | 「セットアップは旧画面」等を削除。設定はNormal＝一般＋トークン＋ログの短い1ページ、Expert＝カテゴリ（一般/トークン/ログ）タブ。v1形のSetupカード（旧導線）を外し、メニュー/ナビへ。Setup文言（話者分離の注記、トークン未登録、取得のみ等）を短縮 | E2E settings（legacyは不変） |
+| #95 P2 新計画が旧承認/開始intentを引き継ぐ | 新しいplan generationで承認・承認intent・開始intentを破棄。開始結果がunknownの間は編集・新計画を拒否し、同じintentの再照合だけを許可 | Vitest A完了→B新計画→B新承認/新opのキー・plan_ref・approval_idがBに一致、unknown再照合で同一キー。E2E **F-07**（実backend） |
+
+### 0.2 設定基盤（Normal/Expert共通）
+
+- **値の正本:** Preset（版固定）→ 共通差分（`library.screen`: 言語・形式＋`leaves`）→ ファイル差分（行`overrides`＋`leaves`）。B5へは差分だけを送り（`commonOverrides`/`fileOverrides`）、B5 validationの実効設定と一致しない場合は従来どおり送信しない。
+- **編集できる項目（B5登録leaf、バックエンド対応済み）:** 音声認識＝エンジン・モデル・言語・計算精度（faster-whisper）・VAD・ビーム幅・単語時刻・前文脈／プロンプト・用語集＝初期プロンプト・用語集（共通はPresetの版、ファイル別はE-A）／話者分離＝ON/OFF・話者数（自動/人数/範囲）・デバイス・メモリ保護／出力＝形式・話者名・改行・SRT BOM・出力先／詳細＝whisper.cppのスレッド・温度・しきい値、OpenVINO GenAIの最大トークン（**そのエンジンの時だけ表示**）、後処理（結合間隔・話者切替・区切り）、Preset/Policy・実行環境。
+- **作業セット:** 共通/ファイルの追加leafを`settings`（任意・正規化・B5 overrideと同じ検証）として保存・復元（`worksets_model.py`、schema再生成）。既存の保存状態はそのまま読める。
+- **非互換構成:** 別エンジンの項目は表示しない。B5の意味検査（例: 非アクティブなエンジン設定、話者分離と単語時刻never）は投入前の確認で止まり理由を表示。モデルは候補＋手入力（形式検査のみ）で、実行可否はB4/B7が判定（readyを偽装しない）。
+
+### 0.3 開始（1クリック）
+
+- Normal「文字起こしを開始」/Expert「選択したn件を開始」は**同じ凍結リクエスト**に対し validate→resolve→submit を順に1回ずつ実行（`V1SingleJobController.start`/`V1BatchController.start`）。拒否・unknown・検証/解決の警告・途中の編集（stale）・期限切れ・ゲート使用中のいずれかで**投入前に停止**し、内容と「この内容で開始」を表示。自動再送・キューの無断再開なし（キュー停止時は「キューとサーバー上の記録」が自動で開き、再開は明示操作）。
+- 「実行内容を確認」で投入せずに実際のエンジン・モデル・デバイス（B7解決結果）を確認できる。選択の根拠（profile/recipe/確度/証拠）は折りたたみ。
+
+### 0.4 文言監査（v1形、正常/空/処理中/完了/エラー/unknown）
+
+判断: **削除**＝常設の説明・内部仕様・経緯／**状態**＝短い状態表示に置換／**詳細**＝折りたたみ・tooltip・ダイアログへ移動／**維持**＝警告・同意・失敗/unknownの対処・破壊的操作の影響。
+
+| 画面 | 対象（キー/要素） | 判断 |
+|---|---|---|
+| 共通 | `app.previewNoticeV1`（話者分離なし・結果履歴の案内） | 状態（「開発版（--next-ui-v1）」1か所） |
+| 共通 | サイドバーの「一部移行/未移行」 | 削除（v1形のみ。legacyは維持） |
+| Normal | `v1.mode.notice` | 削除 |
+| Normal ファイル | パスのhint、ドロップ案内（入力がある時）、「n件を追加しました」、入力元「手入力」 | 削除（ドロップ案内は空の時だけ） |
+| Normal 出力先 | 入力元hint、`v1.output.checked` | 削除（保存済み既定の時だけ「設定の既定」） |
+| Normal 設定 | `v1.diff.explain`、未対応表示 | 削除（実値を編集可能に） |
+| 文字起こし | `v1.job.explain`、`v1.job.validated`（長文）、`v1.job.resolved`、spec/recipe/根拠、`acceptedNote`、`followedNote`、`noProgress`、`leaveNote`、`rejectedNote`、`unknown.memory`、ジョブID/理由 | 削除／状態（「設定を確認しました」「受け付けました」）／詳細（根拠・ジョブの詳細） |
+| 記録 | `v1.queue.pausedNote`、`v1.recent.explain`、queue revision | 削除（件数だけ） |
+| Expert ① | 「外す」の説明、legacy評価の「設定に問題あり」、入力元 | 削除（v1の問題は投入前の確認で表示） |
+| Expert ② | 共通/個別の説明文 | 削除（切替ボタンと件数で表現） |
+| Expert ③ | `v1.batch.explain` | 削除 |
+| Preset/Policy | `v1.lib.explain`、Preset件数、「使用中…で固定」、作成時の説明・ready注意 | 削除／状態（名前・版・モデル・言語・形式・話者分離・プロンプト有無・用語集を1〜2行） |
+| Preset管理 | 「revision」「B5 JSON」 | 状態（「版」「JSON」） |
+| 実行環境 | `env.unverifiedBody` | 削除（v1形。バッジで表現） |
+| キュー | `queue.explain`、順序/工程/操作の注記 | 削除 |
+| 成果物 | `v1.artifacts.note`（今後対応） | 削除 |
+| 再出力 | `ec.explain` | 短縮（元ファイルを変更しない旨は維持） |
+| 設定 | `settings.slice`（旧画面でセットアップ）、各hint、v1のSetupカード | 削除（v1形） |
+| Setup | `fs.body`、`fs.review.confirm`、`fs.ready.body`、話者分離注記、トークン未登録、取得のみ、未対応プロファイル | 削除／短縮（同意・トークン要否・キュー再開の影響は維持） |
+| 維持 | 警告（ワーカー制限、検証/解決の警告、期限切れ、stale）、拒否理由、unknownの再照合/了承、取消の状態、削除/履歴の確認、同意、トークン、VC++/ドライバー案内、キュー停止 | 維持 |
+
+残る内部語: Preset/Policy管理と選択の根拠・ジョブの詳細（折りたたみ内）の「revision」「profile/recipe」は管理・診断用として残す（E2Eの照合対象を含む）。
+
+### 0.5 Setup 6段階
+
+ようこそ（標準/カスタム。Normal/Expertとは独立）→ 実行環境とモデル（診断の読取・再検出、推奨、標準/カスタムの切替、プロファイル・variant・複数モデル・主モデル）→ 使用する機能（話者分離ON時だけデバイス・話者数・トークン状態・利用条件の同意）→ 確認（B8 plan: 変更・容量・保持、手順は折りたたみ、トークン/同意の不足、「インストールを開始」）→ 実行（operationの状態・工程・キュー停止時の明示再開・取消/再開/再試行）→ 完了（既定値の作成結果・実行可否・再検証）。段階はcontrollerの状態から導出（operationがあれば実行/完了、planがある時だけ確認、unknownの開始中は確認に留まり編集不可）。#95のIntel base自動選択・local verified資産再利用・完了後の新計画レビューは保持。
+
 ## 1. 差分表（承認設計・変更前・変更後）
 
 区分: **回復**＝今回Freezeに合わせた／**維持**＝製品の機能・安全のため意図的に残した差／**未対応**＝既存契約で表現できず明示表示にした／**後続**＝Intel受入後。

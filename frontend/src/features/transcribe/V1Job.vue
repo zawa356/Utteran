@@ -124,7 +124,7 @@ watch(needsRecords, (needed) => {
         {{ t("ui3.run.start") }}
       </v-btn>
       <v-btn v-else color="primary" size="large" :prepend-icon="mdiPlay" :disabled="!canSubmit" data-testid="v1-submit" @click="v1.job.submit()">{{ t("ui3.run.startReviewed") }}</v-btn>
-      <v-btn v-if="!(s.step === 'resolved' && prepared)" variant="text" :disabled="!canCheck || busy" data-testid="v1-check" @click="v1.job.prepare()">{{ t("ui3.run.review") }}</v-btn>
+      <v-btn variant="text" :disabled="!canCheck || busy" data-testid="v1-check" @click="v1.job.prepare()">{{ s.step === "resolved" && prepared ? t("ui3.run.recheck") : t("ui3.run.review") }}</v-btn>
       <v-btn v-if="prepared && !busy && s.step !== 'unknown' && s.step !== 'accepted'" variant="text" data-testid="v1-reset" @click="v1.job.reset()">{{ t("v1.job.reset") }}</v-btn>
     </div>
     <div v-else class="u-row">

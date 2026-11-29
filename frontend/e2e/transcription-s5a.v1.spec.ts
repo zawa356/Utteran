@@ -188,7 +188,8 @@ test("refusals are shown with reasons and create no job: unready model (409), ba
   await app.getByTestId("v1-check").click();
   await expect(app.getByTestId("v1-rejected")).toBeVisible();
   await expect(app.getByTestId("v1-rejected-issues")).toBeVisible();
-  await expect(app.getByTestId("v1-submit")).toBeDisabled();
+  // A refusal leaves nothing to submit: only a new start/check is offered.
+  await expect(app.getByTestId("v1-submit")).toHaveCount(0);
 
   await useSaved(app);
   await fillOutput(app, `${ROOT}/absent-folder`);

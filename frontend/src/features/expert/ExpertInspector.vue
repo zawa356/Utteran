@@ -46,6 +46,11 @@ const backend = computed<string | null>(() => {
 const fields = computed(() => FIELDS.filter((f) => f.category === category.value && applies(f, backend.value)));
 const mainFields = computed(() => fields.value.filter((f) => !f.detail));
 const detailFields = computed(() => fields.value.filter((f) => f.detail));
+// Preset/Policy open by themselves while none is chosen; they never close on their own.
+const advancedOpen = ref<string[]>([]);
+watch(preset, (p) => {
+  if (!p && !advancedOpen.value.includes("library")) advancedOpen.value = [...advancedOpen.value, "library"];
+}, { immediate: true });
 const glossaryCount = computed(() => (preset.value ? summarize(preset.value.settings).glossary : 0));
 const showFields = computed(() => preset.value && (target.value === "common" || selected.value > 0));
 </script>
@@ -114,7 +119,7 @@ const showFields = computed(() => preset.value && (target.value === "common" || 
         <V1RowOutput v-else-if="selected > 0" :ids="ids" />
       </template>
       <template v-if="category === 'advanced' && target === 'common'">
-        <v-expansion-panels variant="accordion" flat class="u-fold" multiple :model-value="preset ? [] : ['library']">
+        <v-expansion-panels v-model="advancedOpen" variant="accordion" flat class="u-fold" multiple>
           <v-expansion-panel value="library" data-testid="inspector-library">
             <v-expansion-panel-title>{{ t("ui3.normal.library") }}</v-expansion-panel-title>
             <v-expansion-panel-text><V1LibrarySettings /></v-expansion-panel-text>

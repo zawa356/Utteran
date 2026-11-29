@@ -1580,4 +1580,5 @@ export const en: Record<MessageKey, string> = {
   "ui3.setup.steps": "Steps",
   "ui3.setup.readiness": "Can transcription run",
   "ui3.batch.start": "Start {count} selected",
+  "ui3.run.recheck": "Check again",
 };
