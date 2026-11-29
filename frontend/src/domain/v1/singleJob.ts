@@ -13,7 +13,7 @@ import {
 import { SingleFlightPoller } from "../../transport/poller";
 import { browserScheduler, type Scheduler } from "../../transport/scheduler";
 import { classifyStartFailure } from "../admission";
-import { type AvailabilityProblem, availabilityProblem, type CollectionState, type InputRow } from "../inputCollection";
+import { type AvailabilityProblem, availabilityProblem, type CollectionState } from "../inputCollection";
 import { toApiError } from "../operation";
 import { checkPath, type PathProblem } from "../paths";
 import { type ReadonlyStore, Store } from "../store";
@@ -318,6 +318,30 @@ export class V1SingleJobController {
     this.stopTracking(true);
     this.store.patch({ step: "validating", failedAt: null, error: null, mismatch: false, prepared, pending: null });
     await this.runValidation(new MutationIntent<JsonObject>(session as JsonObject, this.options.random));
+  }
+
+  /**
+   * #96: one click from the person = step 1 then step 2 for the same frozen request. It stops (and
+   * leaves the prepared request on screen) whenever the person has to look first: a refusal, an
+   * unknown answer, a validation/resolution warning, an edit made meanwhile, an expired token, a
+   * busy queue gate. Nothing is resent automatically and the queue is never resumed here.
+   */
+  async start(): Promise<void> {
+    if (this.disposed || this.blockFor() !== null) return;
+    await this.prepare();
+    const s = this.store.get();
+    if (this.disposed || s.step !== "resolved" || !s.prepared?.resolution) return;
+    if (this.needsReview() || !this.canSubmit()) return;
+    await this.submit();
+  }
+
+  /** Warnings the person should see before this prepared request is sent. */
+  needsReview(): boolean {
+    const p = this.store.get().prepared;
+    if (!p) return false;
+    const validation = p.validation?.files[0]?.warnings.length ?? 0;
+    const spec = p.resolution?.files[0]?.spec ?? null;
+    return validation > 0 || (spec?.warnings.length ?? 0) > 0;
   }
 
   /** Step 2: submit the frozen session with the token, once. */

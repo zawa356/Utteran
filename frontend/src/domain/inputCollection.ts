@@ -374,6 +374,19 @@ export class InputCollectionController {
     }
   }
 
+  /** #96 (v1): choose a folder with the host picker and use it for these unlocked rows. */
+  async pickRowOutput(rowIds: readonly string[], host: HostBridge): Promise<void> {
+    if (this.store.get().picking) return;
+    this.store.patch({ picking: true, pickError: null });
+    try {
+      const path = await host.pickPath("output_folder");
+      this.store.patch({ picking: false });
+      if (path !== null) this.setRowOutput(rowIds, { kind: "custom", path });
+    } catch (error) {
+      this.store.patch({ picking: false, pickError: error instanceof HostUnavailableError ? "host_unavailable" : "failed" });
+    }
+  }
+
   /** Stage one format for the whole selection (on = add to every row, off = remove from every row). */
   stageFormat(format: OutputFormat, on: boolean): void {
     const staged = this.store.get().staged;

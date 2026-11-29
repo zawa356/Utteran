@@ -2,42 +2,52 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "../../composables/core";
 import { useV1 } from "../../composables/v1";
+import { applies, CATEGORIES, type Category, commonEffective, FIELDS, rowEffective } from "../../domain/v1/settingFields";
 import { summarize } from "../../domain/v1/settings";
 import type { MessageKey } from "../../i18n";
 import EnvironmentPanel from "../environment/EnvironmentPanel.vue";
-import InputOverrides from "../transcribe/InputOverrides.vue";
 import PresetManager from "../transcribe/PresetManager.vue";
 import RowGlossary from "../transcribe/RowGlossary.vue";
-import V1BasicSettings from "../transcribe/V1BasicSettings.vue";
 import V1LibrarySettings from "../transcribe/V1LibrarySettings.vue";
 import V1OutputFolder from "../transcribe/V1OutputFolder.vue";
+import V1RowOutput from "../transcribe/V1RowOutput.vue";
+import V1SettingField, { type FieldTarget } from "../transcribe/V1SettingField.vue";
 
 /**
- * Expert ② processing settings in the Design Freeze shape (#96, iteration 4 memo #19 / iteration 5):
- * a switch between the common defaults and the files selected in ①, and five categories
- * (音声認識 / プロンプト・用語集 / 話者分離 / 出力 / 詳細). It only arranges the existing v1 parts:
- * common = the Preset/Policy revisions and the screen's B5 `common_overrides`; selection = the
- * per-file overrides (staged → Apply) and the per-file glossary. What the v1 path cannot express
- * (initial prompt, diarization) is stated as unsupported instead of offered as a control.
- * The target and the category are view state of this screen only (kept while Expert is cached).
+ * Expert ② processing settings (Design Freeze, iteration 4 memo #19 / iteration 5): the common
+ * defaults or the files selected in ①, in five categories. Common and per-file values are the
+ * same v1 settings B5/B7 receive (Preset → common → file); fields of another engine stay hidden.
  */
 type Target = "common" | "selection";
-const CATEGORIES = ["asr", "prompt", "diarization", "output", "advanced"] as const;
-type Category = (typeof CATEGORIES)[number];
-
 const { library, inputs } = useV1();
 const { t } = useI18n();
-const selected = computed(() => inputs.value.rows.filter((r) => r.selected).length);
+const selectedRows = computed(() => inputs.value.rows.filter((r) => r.selected));
+const selected = computed(() => selectedRows.value.length);
 const target = ref<Target>(selected.value > 0 ? "selection" : "common");
 const category = ref<Category>("asr");
-// Selecting files in ① shows their settings (the "selected n" target); nothing changes values.
+// Selecting files in ① shows their settings; nothing changes values.
 watch(selected, (now, before) => {
   if (now > 0 && before === 0) target.value = "selection";
   if (now === 0) target.value = "common";
 });
 const preset = computed(() => library.value.preset.item);
-const presetSummary = computed(() => (preset.value ? summarize(preset.value.settings) : null));
-const overrideCount = computed(() => inputs.value.rows.filter((r) => r.selected && (Object.values(r.overrides).some((v) => v !== undefined) || r.output.kind === "custom")).length);
+const fieldTarget = computed<FieldTarget>(() => (target.value === "common" ? { kind: "common" } : { kind: "rows", ids: selectedRows.value.map((r) => r.clientFileId) }));
+const ids = computed(() => selectedRows.value.map((r) => r.clientFileId));
+
+/** The engine every target file uses (null = mixed or unknown: only engine-neutral fields). */
+const backend = computed<string | null>(() => {
+  if (!preset.value) return null;
+  const common = commonEffective(preset.value, library.value.screen);
+  const of = (s: Record<string, unknown>) => String((s.asr as Record<string, unknown>).backend);
+  if (target.value === "common") return of(common);
+  const set = new Set(selectedRows.value.map((r) => of(rowEffective(common, r))));
+  return set.size === 1 ? [...set][0]! : null;
+});
+const fields = computed(() => FIELDS.filter((f) => f.category === category.value && applies(f, backend.value)));
+const mainFields = computed(() => fields.value.filter((f) => !f.detail));
+const detailFields = computed(() => fields.value.filter((f) => f.detail));
+const glossaryCount = computed(() => (preset.value ? summarize(preset.value.settings).glossary : 0));
+const showFields = computed(() => preset.value && (target.value === "common" || selected.value > 0));
 </script>
 
 <template>
@@ -57,9 +67,6 @@ const overrideCount = computed(() => inputs.value.rows.filter((r) => r.selected 
       <v-btn value="common" data-testid="inspector-tab-common">{{ t("ui3.inspector.common") }}</v-btn>
       <v-btn value="selection" data-testid="inspector-tab-selection">{{ t("ui3.inspector.selection", { count: selected }) }}</v-btn>
     </v-btn-toggle>
-    <p class="text-body-2 mt-2" data-testid="inspector-help">
-      {{ target === "common" ? t("ui3.inspector.commonHelp") : t("ui3.inspector.selectionHelp", { count: selected, overridden: overrideCount }) }}
-    </p>
 
     <!-- A wrapping row of buttons rather than scrolling tabs: every category stays visible in a narrow pane. -->
     <div class="u-cats" role="group" :aria-label="t('ui3.cat.label')" data-testid="category-tabs">
@@ -78,53 +85,45 @@ const overrideCount = computed(() => inputs.value.rows.filter((r) => r.selected 
     </div>
 
     <div class="u-cat-body u-stack" role="region" :aria-label="t(`ui3.cat.${category}` as MessageKey)" :data-testid="`category-panel-${category}`">
-      <!-- common defaults -->
-      <template v-if="target === 'common'">
-        <template v-if="category === 'asr'">
-          <V1BasicSettings :fields="['language', 'model']" />
-          <p class="text-caption" data-testid="inspector-engine-note">{{ t("ui3.inspector.engineCommon") }}</p>
-        </template>
-        <template v-else-if="category === 'prompt'">
-          <p class="text-body-2" data-testid="inspector-prompt-unsupported">{{ t("ui3.inspector.promptUnsupported") }}</p>
-          <template v-if="preset && presetSummary">
-            <p class="text-body-2" data-testid="inspector-common-glossary">{{ t("ui3.inspector.commonGlossary", { count: presetSummary.glossary, name: preset.name }) }}</p>
-            <PresetManager :preset="preset" />
-          </template>
-          <p v-else class="text-body-2">{{ t("ui3.settings.needPreset") }}</p>
-        </template>
-        <template v-else-if="category === 'diarization'">
-          <V1BasicSettings :fields="['diarization']" />
-        </template>
-        <template v-else-if="category === 'output'">
-          <V1BasicSettings :fields="['formats']" />
-          <V1OutputFolder />
-        </template>
-        <template v-else>
-          <V1LibrarySettings />
-          <EnvironmentPanel detail />
-        </template>
+      <p v-if="target === 'selection' && selected === 0" class="text-body-2" data-testid="inspector-no-selection">{{ t("ui3.inspector.noSelection") }}</p>
+      <p v-else-if="!preset && category !== 'advanced'" class="text-body-2" data-testid="inspector-no-preset">{{ t("ui3.settings.needPreset") }}</p>
+      <template v-if="showFields">
+        <V1SettingField v-for="def in mainFields" :key="def.path" :def="def" :target="fieldTarget" />
+        <v-expansion-panels v-if="detailFields.length > 0" variant="accordion" flat class="u-fold">
+          <v-expansion-panel :data-testid="`category-${category}-detail`">
+            <v-expansion-panel-title>{{ t("ui3.inspector.detail") }}</v-expansion-panel-title>
+            <v-expansion-panel-text>
+              <div class="u-stack">
+                <V1SettingField v-for="def in detailFields" :key="def.path" :def="def" :target="fieldTarget" />
+              </div>
+            </v-expansion-panel-text>
+          </v-expansion-panel>
+        </v-expansion-panels>
       </template>
 
-      <!-- the files selected in ① -->
-      <template v-else>
-        <p v-if="selected === 0" class="text-body-2" data-testid="inspector-no-selection">{{ t("ui3.inspector.noSelection") }}</p>
-        <template v-else-if="category === 'asr'">
-          <InputOverrides bare :fields="['engine', 'language']" />
-        </template>
-        <template v-else-if="category === 'prompt'">
-          <p class="text-body-2" data-testid="inspector-prompt-unsupported">{{ t("ui3.inspector.promptUnsupported") }}</p>
-          <RowGlossary />
-        </template>
-        <template v-else-if="category === 'diarization'">
-          <V1BasicSettings :fields="['diarization']" />
-        </template>
-        <template v-else-if="category === 'output'">
-          <InputOverrides bare :fields="['formats', 'output']" />
-        </template>
-        <template v-else>
-          <p class="text-body-2" data-testid="inspector-advanced-none">{{ t("ui3.inspector.advancedNone") }}</p>
-          <p class="text-caption" data-testid="v1-overrides-note">{{ t("v1.overrides.note") }}</p>
-        </template>
+      <!-- category extras: glossary, output folder, Preset/Policy and environment -->
+      <template v-if="category === 'prompt' && preset">
+        <div v-if="target === 'common'" class="u-row" data-testid="inspector-common-glossary">
+          <span class="text-body-2">{{ t("ui3.inspector.glossary", { count: glossaryCount }) }}</span>
+          <PresetManager :preset="preset" />
+        </div>
+        <RowGlossary v-else-if="selected > 0" />
+      </template>
+      <template v-if="category === 'output'">
+        <V1OutputFolder v-if="target === 'common'" />
+        <V1RowOutput v-else-if="selected > 0" :ids="ids" />
+      </template>
+      <template v-if="category === 'advanced' && target === 'common'">
+        <v-expansion-panels variant="accordion" flat class="u-fold" multiple :model-value="preset ? [] : ['library']">
+          <v-expansion-panel value="library" data-testid="inspector-library">
+            <v-expansion-panel-title>{{ t("ui3.normal.library") }}</v-expansion-panel-title>
+            <v-expansion-panel-text><V1LibrarySettings /></v-expansion-panel-text>
+          </v-expansion-panel>
+          <v-expansion-panel value="environment" data-testid="inspector-environment">
+            <v-expansion-panel-title>{{ t("ui3.inspector.environment") }}</v-expansion-panel-title>
+            <v-expansion-panel-text><EnvironmentPanel detail /></v-expansion-panel-text>
+          </v-expansion-panel>
+        </v-expansion-panels>
       </template>
     </div>
   </div>

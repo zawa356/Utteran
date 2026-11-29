@@ -176,9 +176,29 @@
 [data-api-mode="v1-dev"] .u-fold .v-expansion-panel-text__wrapper {
   padding: 8px 12px 12px;
 }
-[data-api-mode="v1-dev"] .u-run-actions > .v-btn {
-  flex: 1 1 12rem;
+[data-api-mode="v1-dev"] .u-run-actions > .v-btn.v-btn--size-large {
+  flex: 1 1 14rem;
 }
 [data-api-mode="v1-dev"] .u-field-btn {
   margin-top: 2px;
+}
+/* A small folded "details/basis" disclosure (native details: content stays in the DOM). */
+[data-api-mode="v1-dev"] .u-more > summary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  padding-block: 2px;
+}
+[data-api-mode="v1-dev"] .u-more > summary:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: 2px;
+}
+[data-api-mode="v1-dev"] .u-more > :not(summary) {
+  margin: 4px 0 0;
+}
+[data-api-mode="v1-dev"] .u-run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
 }

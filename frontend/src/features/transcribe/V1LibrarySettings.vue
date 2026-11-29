@@ -53,10 +53,7 @@ async function savePolicy() {
 
 <template>
   <section class="u-stack" :aria-label="t('v1.lib.title')" data-testid="v1-settings" :data-lists="`${library.presets.phase}/${library.policies.phase}`">
-    <p class="text-caption">{{ t("v1.lib.explain") }}</p>
     <!-- Preset -->
-    <p class="text-caption">{{ t("ea.presetCount", { count: presetItems.length }) }}</p>
-    <h3 class="u-subheading">{{ t("v1.lib.preset") }}</h3>
     <ErrorAlert v-if="library.presets.phase === 'error' && library.presets.error" :error="library.presets.error" testid="v1-presets-error" @retry="v1.library.loadList('preset')" />
     <v-alert v-if="library.presets.truncated" type="warning" density="compact" data-testid="v1-presets-truncated">{{ t("v1.lib.truncated") }}</v-alert>
     <p v-if="library.presets.phase === 'done' && library.presets.items.length === 0" class="text-body-2" data-testid="v1-presets-empty">{{ t("v1.lib.presetEmpty") }}</p>
@@ -76,13 +73,13 @@ async function savePolicy() {
     <v-alert v-if="library.preset.ref && !library.preset.item && library.preset.missing" type="error" density="compact" data-testid="v1-preset-ref-missing">{{ t("v1.lib.refMissing", { revision: library.preset.ref.revision }) }}</v-alert>
     <ErrorAlert v-else-if="library.preset.phase === 'error' && library.preset.error" :error="library.preset.error" :title="t('v1.lib.selectFailed')" testid="v1-preset-select-error" />
     <div v-if="preset && presetSummary" class="u-stack" data-testid="v1-preset-frozen">
-      <p class="text-body-2">{{ t("v1.lib.frozen", { name: preset.name, revision: preset.revision }) }}</p>
-      <p class="text-caption u-break" data-testid="v1-preset-summary">
-        {{ t("v1.lib.summary", { backend: presetSummary.backend, model: presetSummary.model, language: langText(presetSummary.language), formats: presetSummary.formats.join(", ") }) }}
+      <p class="text-body-2 u-break" data-testid="v1-preset-summary">
+        {{ t("v1.lib.itemTitle", { name: preset.name, revision: preset.revision }) }} · {{ presetSummary.model }} · {{ langText(presetSummary.language) }} · {{ presetSummary.formats.join(", ").toUpperCase() }}
       </p>
-      <p class="text-caption">{{ t("ea.savedTerms", { count: presetSummary.glossary }) }}</p>
+      <p class="text-caption u-break" data-testid="v1-preset-features">
+        {{ presetSummary.diarization ? t("v1.lib.diarizationOn") : t("v1.lib.diarizationOff") }} · {{ presetSummary.prompt ? t("ui3.lib.promptSet") : t("ui3.lib.promptNone") }} · {{ t("ea.savedTerms", { count: presetSummary.glossary }) }}
+      </p>
       <PresetManager :preset="preset" />
-      <p class="text-caption">{{ presetSummary.diarization ? t("v1.lib.diarizationOn") : t("v1.lib.diarizationOff") }}</p>
       <v-alert v-if="library.preset.newerRevision !== null" type="info" density="compact" data-testid="v1-preset-newer">
         {{ t("v1.lib.newer", { revision: library.preset.newerRevision }) }}
         <template #append>
@@ -95,7 +92,6 @@ async function savePolicy() {
       <v-btn variant="outlined" size="small" data-testid="v1-preset-create-open" :disabled="library.createPreset.phase === 'pending'" @click="toggleCreatePreset">{{ t("v1.create.presetOpen") }}</v-btn>
     </div>
     <v-card v-if="presetForm.open" variant="outlined" class="pa-3 u-stack" data-testid="v1-preset-create">
-      <p class="text-caption">{{ t("v1.create.presetExplain") }}</p>
       <v-text-field v-model="presetForm.name" :label="t('v1.create.name')" maxlength="120" :disabled="presetForm.confirm" autocomplete="off" hide-details="auto" data-testid="v1-preset-name" />
       <v-text-field v-model="presetForm.model" :label="t('v1.create.model')" maxlength="200" :disabled="presetForm.confirm" autocomplete="off" spellcheck="false" :hint="t('v1.create.modelHint')" persistent-hint data-testid="v1-preset-model" />
       <v-select v-model="presetForm.language" :label="t('tx.options.language')" :items="V1_LANGUAGES.map((l) => ({ title: langText(l), value: l }))" :disabled="presetForm.confirm" hide-details data-testid="v1-preset-language" />
@@ -133,7 +129,6 @@ async function savePolicy() {
           <ul class="u-notes text-caption">
             <li>{{ t("v1.create.fixedDiarization") }}</li>
             <li>{{ t("v1.create.fixedDefaults") }}</li>
-            <li>{{ t("v1.create.notReady") }}</li>
           </ul>
         </v-alert>
         <div class="u-row">
@@ -175,7 +170,7 @@ async function savePolicy() {
     <v-alert v-if="library.policy.ref && !library.policy.item && library.policy.missing" type="error" density="compact" data-testid="v1-policy-ref-missing">{{ t("v1.lib.refMissing", { revision: library.policy.ref.revision }) }}</v-alert>
     <ErrorAlert v-else-if="library.policy.phase === 'error' && library.policy.error" :error="library.policy.error" :title="t('v1.lib.selectFailed')" testid="v1-policy-select-error" />
     <div v-if="policy" data-testid="v1-policy-frozen">
-      <p class="text-body-2">{{ t("v1.lib.frozen", { name: policy.name, revision: policy.revision }) }}</p>
+      <p class="text-body-2 u-break">{{ t("v1.lib.itemTitle", { name: policy.name, revision: policy.revision }) }}</p>
       <p class="text-caption">{{ t("v1.lib.policySummary", { mode: policy.mode, profiles: policy.allowedProfileIds.join(", ") || t("v1.lib.anyProfile"), fallback: policy.fallback }) }}</p>
       <v-alert v-if="library.policy.newerRevision !== null" type="info" density="compact" data-testid="v1-policy-newer">
         {{ t("v1.lib.newer", { revision: library.policy.newerRevision }) }}

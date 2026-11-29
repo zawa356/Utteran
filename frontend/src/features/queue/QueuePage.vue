@@ -115,7 +115,6 @@ const openAction = computed(() => (s.value.action?.phase === "pending" || s.valu
       <v-btn variant="outlined" :disabled="dispatchReason !== null" data-testid="queue-dispatch" @click="board.setDispatch(s.queueView!.dispatch === 'paused' ? 'running' : 'paused')">
         {{ t(s.queueView?.dispatch === 'paused' ? "queue.resume" : "queue.pause") }}
       </v-btn>
-      <p class="text-caption" data-testid="queue-pause-semantics">{{ t("queue.pauseSemantics") }}</p>
       <p v-if="dispatchReason" class="text-caption">{{ t(`queue.disabled.${dispatchReason}` as MessageKey) }}</p>
     </div>
     <v-alert v-if="s.phase === 'done' && s.queueView?.dispatch === 'paused'" type="info" density="compact" data-testid="queue-dispatch-paused">{{ t("queue.paused") }}</v-alert>

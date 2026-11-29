@@ -53,16 +53,17 @@ const batchCounts = computed(() => (batchRun.value ? countItems(batchRun.value.i
       <div class="u-row">
         <RowStatusChip :status="primaryStatus" testid="tx-input-status" />
         <v-chip v-if="primary.availability === 'missing' || primary.availability === 'not_file'" size="small" color="error" variant="outlined" data-testid="tx-input-missing">{{ t(primary.availability === "missing" ? "eb.row.missing" : "eb.row.notFile") }}</v-chip>
-        <span class="text-caption" data-testid="tx-input-source">{{ t(`tx.input.source.${primary.source}` as MessageKey) }}</span>
+        <span v-if="!bare" class="text-caption" data-testid="tx-input-source">{{ t(`tx.input.source.${primary.source}` as MessageKey) }}</span>
         <v-btn variant="text" size="small" :disabled="isLocked(primaryStatus)" data-testid="tx-input-clear" @click="core.inputs.remove([primary.clientFileId])">
           {{ t("tx.input.clear") }}
         </v-btn>
       </div>
-      <p v-if="hasOverrides" class="text-caption" data-testid="tx-input-overrides">{{ t("tx.input.hasOverrides") }}</p>
+      <p v-if="hasOverrides && !bare" class="text-caption" data-testid="tx-input-overrides">{{ t("tx.input.hasOverrides") }}</p>
     </div>
     <p v-else class="text-body-2" data-testid="tx-input-none">{{ t("tx.input.none") }}</p>
 
-    <div v-if="rows.length > 1 || batchRun" class="u-stack" data-testid="tx-input-summary">
+    <p v-if="bare && batchRunning && batchCounts" class="text-body-2" role="status" data-testid="tx-input-batch">{{ t("tx.input.batchRunning", { accepted: batchCounts.accepted, total: batchRun!.items.length }) }}</p>
+    <div v-if="!bare && (rows.length > 1 || batchRun)" class="u-stack" data-testid="tx-input-summary">
       <p class="text-body-2">
         {{ t("tx.input.summary", { total: rows.length, open: counts.not_submitted + counts.queued, accepted: counts.accepted, rejected: counts.rejected, unknown: counts.unknown }) }}
       </p>

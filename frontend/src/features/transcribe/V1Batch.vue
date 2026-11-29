@@ -90,7 +90,6 @@ watch(
 <template>
   <section class="u-stack" aria-labelledby="v1-batch-heading" data-testid="v1-batch" :data-step="s.step">
     <h2 id="v1-batch-heading" class="u-subheading">{{ t("v1.batch.title") }}</h2>
-    <p class="text-caption">{{ t("v1.batch.explain") }}</p>
     <p class="text-body-2" data-testid="v1-batch-count">{{ t("v1.batch.count", { count: evaluation.count }) }}</p>
     <ul v-if="evaluation.issues.length > 0" class="text-body-2 u-notes" data-testid="v1-batch-issues">
       <li v-for="(i, index) in evaluation.issues" :key="index">{{ issueText(i) }}</li>

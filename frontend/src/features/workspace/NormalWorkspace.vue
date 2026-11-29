@@ -1,11 +1,14 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { useCore, useI18n } from "../../composables/core";
+import { useStore } from "../../composables/useStore";
 import EnvironmentPanel from "../environment/EnvironmentPanel.vue";
 import TranscribeInput from "../transcribe/TranscribeInput.vue";
 import TranscribeJob from "../transcribe/TranscribeJob.vue";
 import TranscribeOptions from "../transcribe/TranscribeOptions.vue";
 import V1Job from "../transcribe/V1Job.vue";
 import V1OutputFolder from "../transcribe/V1OutputFolder.vue";
+import V1RowOutput from "../transcribe/V1RowOutput.vue";
 import WorksetBar from "../transcribe/WorksetBar.vue";
 import NormalSettingsCard from "./NormalSettingsCard.vue";
 
@@ -16,20 +19,27 @@ import NormalSettingsCard from "./NormalSettingsCard.vue";
  * result. The settings and the run use the v1 path only; the legacy shape stays unchanged.
  */
 const { t } = useI18n();
-const v1 = useCore().apiMode === "v1-dev";
+const core = useCore();
+const v1 = core.apiMode === "v1-dev";
+const inputs = useStore(core.inputs.store);
+/** The file on screen with its own output folder (else the common folder is shown and edited). */
+const primaryCustom = computed(() => {
+  const row = inputs.value.rows.find((r) => r.clientFileId === inputs.value.primaryId);
+  return row && row.output.kind === "custom" ? row.clientFileId : null;
+});
 </script>
 
 <template>
   <section v-if="v1" class="u-page u-normal-layout" aria-labelledby="transcribe-heading" data-testid="normal-workspace">
     <h1 id="transcribe-heading" class="u-sr-only">{{ t("transcribe.title") }}</h1>
     <WorksetBar compact class="u-workset-strip" />
-    <p class="text-caption text-medium-emphasis u-mode-notice" data-testid="v1-mode-notice">{{ t("v1.mode.notice") }}</p>
     <div class="u-normal-grid">
       <div class="u-normal-col">
         <v-card class="u-fcard" tag="section" aria-labelledby="normal-file-heading" data-testid="normal-file">
           <div class="u-fcard__head"><h2 id="normal-file-heading" class="u-fcard__title">{{ t("ui3.normal.file") }}</h2></div>
           <TranscribeInput bare />
-          <V1OutputFolder />
+          <V1RowOutput v-if="primaryCustom" :ids="[primaryCustom]" />
+          <V1OutputFolder v-else />
         </v-card>
         <NormalSettingsCard />
       </div>
@@ -65,10 +75,7 @@ const v1 = useCore().apiMode === "v1-dev";
   margin-top: 16px;
 }
 .u-workset-strip {
-  margin-bottom: 4px;
-}
-.u-mode-notice {
-  margin: 0 0 12px;
+  margin-bottom: 12px;
 }
 @container (min-width: 880px) {
   .u-normal-grid {

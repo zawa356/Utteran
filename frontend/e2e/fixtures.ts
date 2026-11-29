@@ -129,9 +129,9 @@ export async function openRunRecords(page: Page): Promise<void> {
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
 }
 
-/** UI-3 #96: Normal keeps the model, Preset/Policy and the environment folded under "details". */
+/** UI-3 #96: Normal keeps Preset/Policy and the environment folded (open when a start needs them). */
 export async function openNormalDetails(page: Page): Promise<void> {
-  const toggle = page.getByTestId("normal-details-toggle");
+  const toggle = page.getByTestId("normal-library-toggle");
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
 }
 

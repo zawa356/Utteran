@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "../../api/http";
 import { createFakeHost } from "../../host/fake";
 import { json } from "../../test/fakeFetch";
-import { fakeV1Server, presetWire, V1_POLICY, V1_PRESET } from "../../test/v1Server";
+import { fakeV1Server, presetWire, SPEC, V1_POLICY, V1_PRESET } from "../../test/v1Server";
 import { createCore } from "../core";
 
 const OUT = ["", "synthetic", "out"].join("/");
@@ -256,6 +256,41 @@ describe("S5-A v1 single job (AppCore in v1-dev mode)", () => {
     expect(core.inputs.setGlossary(ids, null)).toBe(true);
     expect(job.isStale()).toBe(true);
     expect(job.evaluate().session?.files).toMatchObject([{ overrides: [] }]);
+  });
+
+  it("#96 one click: start = validate → resolve → submit of one frozen request, each once; the queue is not resumed", async () => {
+    const { job, v1 } = await ready();
+    await job.start();
+    expect(v1.writes().map((w) => w.line)).toEqual(["POST /api/v1/validations", "POST /api/v1/execution-resolutions", "POST /api/v1/jobs"]);
+    const [, resolution, submit] = v1.writes();
+    expect(JSON.parse(submit!.body!).editing_session).toEqual(JSON.parse(resolution!.body!));
+    expect(job.store.get()).toMatchObject({ step: "accepted", origin: "submitted" });
+    expect(v1.writes().some((w) => w.line.includes("/queue"))).toBe(false);
+    // A second click while the job is tracked does nothing (no second admission).
+    await job.start();
+    expect(v1.writes().filter((w) => w.line === "POST /api/v1/jobs")).toHaveLength(1);
+  });
+
+  it("#96 one click stops before the submission when the resolution has a warning (the person decides)", async () => {
+    const { job, v1 } = await ready();
+    const warnings = SPEC.warnings as unknown[];
+    warnings.push({ path: "/asr/model", code: "model_unverified" });
+    try {
+      await job.start();
+    } finally {
+      warnings.length = 0;
+    }
+    expect(job.store.get().step).toBe("resolved");
+    expect(job.needsReview()).toBe(true);
+    expect(v1.writes().map((w) => w.line)).not.toContain("POST /api/v1/jobs");
+  });
+
+  it("#96 one click stops on a refusal and never resends", async () => {
+    const { job, v1 } = await ready();
+    v1.resolveError = { status: 409, code: "execution_unavailable", issues: [] };
+    await job.start();
+    expect(job.store.get().step).toBe("rejected");
+    expect(v1.writes().map((w) => w.line)).toEqual(["POST /api/v1/validations", "POST /api/v1/execution-resolutions"]);
   });
 
   it("#96 P2-4: the file's own settings are sent as its B5 overrides (the same rule as Expert); a device override still blocks", async () => {

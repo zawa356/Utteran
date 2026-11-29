@@ -18,7 +18,7 @@ import { MutationIntent, type RandomSource } from "../../api/idempotency";
 import type { JobV1, JsonObject, ResolutionV1, V1ResourcesApi, ValidationV1 } from "../../api/v1Resources";
 import type { ApiError } from "../../api/errors";
 import { classifyStartFailure } from "../admission";
-import { type AvailabilityProblem, availabilityProblem, type CollectionState, type InputRow } from "../inputCollection";
+import { type AvailabilityProblem, availabilityProblem, type CollectionState } from "../inputCollection";
 import { toApiError } from "../operation";
 import { checkPath, type PathProblem } from "../paths";
 import { type ReadonlyStore, Store } from "../store";

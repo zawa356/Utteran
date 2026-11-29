@@ -3,7 +3,6 @@ import { computed } from "vue";
 import { useV1 } from "../../composables/v1";
 import { useI18n } from "../../composables/core";
 import { MAX_JOB_PATH_LENGTH } from "../../domain/paths";
-import type { MessageKey } from "../../i18n";
 
 /**
  * The output folder of the screen (the S1 saved default or an explicit choice), split out of the
@@ -24,8 +23,9 @@ const draft = computed(() => form.value.draft);
         :model-value="draft.outputDir"
         :readonly="form.picking === 'output_folder'"
         :maxlength="MAX_JOB_PATH_LENGTH + 1"
-        :hint="draft.outputSource ? t(`tx.output.source.${draft.outputSource}` as MessageKey) : t('v1.output.checked')"
-        persistent-hint
+        :hint="draft.outputSource === 'saved_default' ? t('tx.output.source.saved_default') : undefined"
+        :persistent-hint="draft.outputSource === 'saved_default'"
+        hide-details="auto"
         density="compact"
         autocomplete="off"
         spellcheck="false"
@@ -34,7 +34,6 @@ const draft = computed(() => form.value.draft);
       />
       <v-btn variant="outlined" class="u-field-btn" :loading="form.picking === 'output_folder'" :disabled="form.picking !== null" data-testid="v1-output-pick" @click="core.transcription.pick('output_folder', core.host)">{{ t("tx.output.pick") }}</v-btn>
     </div>
-    <p v-if="draft.outputSource" class="text-caption">{{ t("v1.output.checked") }}</p>
     <v-alert v-if="form.pickError" type="info" role="status">{{ form.pickError.reason === "host_unavailable" ? t("tx.pick.hostUnavailable") : t("tx.pick.failed") }}</v-alert>
   </section>
 </template>
