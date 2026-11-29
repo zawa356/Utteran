@@ -19,7 +19,7 @@ import { checkPath, type PathProblem } from "../paths";
 import { type ReadonlyStore, Store } from "../store";
 import type { FormState } from "../transcription";
 import type { LibraryState } from "./library";
-import { canonical, clone, commonOverrides, effectiveSettings, knownWorkerLimits } from "./settings";
+import { canonical, clone, commonOverrides, effectiveSettings, fileOverrides, knownWorkerLimits } from "./settings";
 
 /**
  * UI-3 S5-A: one input → B5/B7 two-step admission → durable job status (`--next-ui-v1` only).
@@ -168,7 +168,6 @@ function listError(code: "job_list_inconsistent" | "job_list_too_long"): ApiErro
   return new ApiError({ kind: "malformed", code, retryable: true });
 }
 
-const hasRowOverrides = (row: InputRow) => Object.entries(row.overrides).some(([field, value]) => field !== "glossary" && value !== undefined);
 
 export interface V1JobOptions {
   gate?: QueueMutationGate;
@@ -240,7 +239,8 @@ export class V1SingleJobController {
     else {
       const input = checkPath(row.inputPath, "input_file") ?? availabilityProblem(row);
       if (input) issues.push({ field: "input", problem: input });
-      if (hasRowOverrides(row)) issues.push({ field: "row_overrides", problem: "unsupported" });
+      // The execution device is decided by the Policy and B4 evidence; there is no per-file leaf.
+      if (row.overrides.asrDevice !== undefined) issues.push({ field: "row_overrides", problem: "unsupported" });
     }
     const output = checkPath(outputDir, "output_folder");
     if (output) issues.push({ field: "output", problem: output });
@@ -250,15 +250,16 @@ export class V1SingleJobController {
     const base = { workerLimits, inputPath: row?.inputPath ?? null, outputDir: outputDir === "" ? null : outputDir, selectedCount };
     if (issues.length > 0 || !preset || !lib.policy.item || !row) return { ...base, issues, session: null, effective: null };
     const overrides = commonOverrides(preset, lib.screen);
-    const fileOverrides = row.overrides.glossary === undefined ? [] : [{ path: "/asr/glossary" as const, value: [...row.overrides.glossary] }];
+    // #96 (P2-4): the file's own settings are part of its snapshot, exactly as in the Expert batch.
+    const rowOverrides = fileOverrides(effectiveSettings(preset.settings, overrides), row);
     const session: JsonObject = {
       schema_version: 1,
       preset_ref: { id: preset.id, revision: preset.revision },
       policy_ref: { id: lib.policy.item.id, revision: lib.policy.item.revision },
       common_overrides: overrides.map((o) => ({ path: o.path, value: clone(o.value) })),
-      files: [{ client_file_id: this.fileIdFor(row.clientFileId), input_path: row.inputPath, output_dir: outputDir, overrides: fileOverrides }],
+      files: [{ client_file_id: this.fileIdFor(row.clientFileId), input_path: row.inputPath, output_dir: outputDir, overrides: rowOverrides.map((o) => ({ path: o.path, value: clone(o.value) })) }],
     };
-    return { ...base, issues, session, effective: effectiveSettings(preset.settings, overrides, fileOverrides) };
+    return { ...base, issues, session, effective: effectiveSettings(preset.settings, overrides, rowOverrides) };
   }
 
   /** Why a new `prepare()` is refused now (null = allowed). */

@@ -251,7 +251,7 @@ export class SetupController {
   // ---------------------------------------------------------------- choice
 
   setMode(mode: SetupMode): void {
-    if (this.busy()) return;
+    if (this.busy() || this.startUnknown()) return;
     const recommended = this.store.get().diagnostics.data?.recommendation?.profile;
     const profile = recommended && VERIFIABLE_PROFILES.includes(recommended) ? recommended : "cpu";
     if (mode === "standard") this.profileTouched = false; // the standard setup follows detection
@@ -260,7 +260,7 @@ export class SetupController {
   }
 
   edit(partial: Partial<SetupChoice>): void {
-    if (this.busy()) return;
+    if (this.busy() || this.startUnknown()) return;
     if (partial.profile !== undefined) this.profileTouched = true;
     const current = this.store.get().choice;
     const next = { ...current, ...partial };
@@ -282,6 +282,14 @@ export class SetupController {
     return s.plan.phase === "pending" || s.start.phase === "pending" || (s.operation !== null && !isTerminal(s.operation));
   }
 
+  /**
+   * A start whose outcome is unknown is never dropped by a later edit or a new plan: only the
+   * same approval/start intent may be replayed to learn what happened (#95 review P2).
+   */
+  startUnknown(): boolean {
+    return this.store.get().start.unknown;
+  }
+
   private resetPlan(): void {
     this.planIntent = null;
     this.approvalIntent = null;
@@ -295,7 +303,7 @@ export class SetupController {
   /** Build the plan (read-only on the server). For "verify" the selected Preset is verified. */
   async createPlan(): Promise<boolean> {
     const state = this.store.get();
-    if (this.busy()) return false;
+    if (this.busy() || this.startUnknown()) return false;
     let settings: JsonObject;
     let choice = state.choice;
     if (state.mode === "verify") {
@@ -311,6 +319,12 @@ export class SetupController {
       // First setup / additional setup: ask the server to create defaults if (and only if)
       // the settings store is empty. A re-verification never does.
       this.planIntent = new MutationIntent(planRequest(choice, settings, state.mode !== "verify"));
+      // A new plan generation is approved and started from the beginning: never with the
+      // approval, approval intent or start intent of an earlier plan (#95 review P2).
+      this.approvalIntent = null;
+      this.approval = null;
+      this.startIntent = null;
+      this.store.patch({ start: { phase: "idle", error: null, unknown: false } });
     }
     // A replayed (unknown-outcome) intent keeps its own body: remember exactly what it verifies.
     const sent = this.planIntent.body.verification_settings as JsonObject;

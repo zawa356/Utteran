@@ -258,10 +258,17 @@ describe("S5-A v1 single job (AppCore in v1-dev mode)", () => {
     expect(job.evaluate().session?.files).toMatchObject([{ overrides: [] }]);
   });
 
-  it("per-file legacy overrides block the v1 start (not silently dropped)", async () => {
+  it("#96 P2-4: the file's own settings are sent as its B5 overrides (the same rule as Expert); a device override still blocks", async () => {
     const { job, core } = await ready();
     const row = core.inputs.primary()!;
-    core.inputs.store.patch({ rows: core.inputs.store.get().rows.map((r) => (r.clientFileId === row.clientFileId ? { ...r, overrides: { language: "en" } } : r)) });
+    core.inputs.setRowLeaf([row.clientFileId], "/asr/language", "en");
+    core.inputs.setRowLeaf([row.clientFileId], "/diarization/enabled", true);
+    const evaluation = job.evaluate();
+    expect(evaluation.issues).toEqual([]);
+    const files = (evaluation.session!.files as { overrides: { path: string; value: unknown }[] }[])[0]!;
+    expect(files.overrides).toEqual([{ path: "/asr/language", value: "en" }, { path: "/diarization/enabled", value: true }]);
+    expect((evaluation.effective!.diarization as { enabled: boolean }).enabled).toBe(true);
+    core.inputs.store.patch({ rows: core.inputs.store.get().rows.map((r) => (r.clientFileId === row.clientFileId ? { ...r, overrides: { ...r.overrides, asrDevice: "cpu" } } : r)) });
     expect(job.evaluate().issues).toContainEqual({ field: "row_overrides", problem: "unsupported" });
     expect(job.evaluate().session).toBeNull();
   });

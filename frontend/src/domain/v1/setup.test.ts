@@ -113,15 +113,21 @@ class FakeSetup implements SetupApi {
   async discardPlan() {
     this.calls.push("discard");
   }
-  async approve(_p: SetupPlan, intent: MutationIntent<JsonObject>) {
+  approvals = 0;
+  startFails: ApiError[] = [];
+  async approve(p: SetupPlan, intent: MutationIntent<JsonObject>) {
     this.calls.push("approve");
     this.intents.push(intent);
-    return { id: "apr_" + "1".repeat(32), planId: PLAN, planRevision: 2 };
+    this.approvals += 1;
+    return { id: "apr_" + String(this.approvals).repeat(32), planId: p.id, planRevision: p.revision + 1 };
   }
   async start(intent: MutationIntent<JsonObject>) {
     this.calls.push("start");
     this.intents.push(intent);
-    return operation("queued");
+    const failure = this.startFails.shift();
+    if (failure) throw failure;
+    const ref = intent.body.plan_ref as { id: string };
+    return operation("queued", { id: ref.id === PLAN ? OP : "sop_" + "b".repeat(32), planId: ref.id });
   }
   async getOperation() {
     this.calls.push("getOperation");
@@ -306,6 +312,49 @@ describe("SetupController", () => {
     expect(await controller.createPlan()).toBe(true);
     expect(controller.store.get().operation).toBeNull();
     expect(controller.store.get().plan.plan).not.toBeNull();
+  });
+
+  it("#95 review P2: plan B after a finished plan A is approved and started with B's own approval and keys", async () => {
+    const { api, controller } = make();
+    await controller.createPlan();
+    await controller.confirmAndStart();
+    api.ops = [operation("succeeded")];
+    await controller.poll();
+    const aApproval = api.intents.find((i) => i.body.plan_hash !== undefined)!;
+    const aStart = api.intents.find((i) => i.body.approval_id !== undefined)!;
+    // Without changing the choice, a new plan B (another id and hash) is reviewed and confirmed.
+    const planB = "spl_" + "b".repeat(32);
+    api.planResult = plan({ id: planB, planHash: "f".repeat(64) });
+    expect(await controller.createPlan()).toBe(true);
+    expect(await controller.confirmAndStart()).toBe(true);
+    const approvals = api.intents.filter((i) => i.body.plan_hash !== undefined);
+    const starts = api.intents.filter((i) => i.body.approval_id !== undefined);
+    expect(approvals).toHaveLength(2);
+    expect(approvals[1]!.body.plan_hash).toBe("f".repeat(64));
+    expect(approvals[1]!.key).not.toBe(aApproval.key);
+    expect(starts).toHaveLength(2);
+    expect(starts[1]!.key).not.toBe(aStart.key);
+    expect(starts[1]!.body.plan_ref).toEqual({ id: planB, revision: 2 });
+    expect(starts[1]!.body.approval_id).toBe("apr_" + "2".repeat(32));
+    expect(controller.store.get().operation?.planId).toBe(planB);
+  });
+
+  it("#95 review P2: an unknown start of plan B is re-checked with the same keys and is never replaced by a new plan or an edit", async () => {
+    const { api, controller } = make();
+    await controller.createPlan();
+    api.startFails = [new ApiError({ kind: "timeout", outcomeUnknown: true })];
+    expect(await controller.confirmAndStart()).toBe(false);
+    expect(controller.store.get().start.unknown).toBe(true);
+    const before = controller.store.get().choice;
+    controller.edit({ diarization: !before.diarization });
+    expect(controller.store.get().choice).toEqual(before);
+    expect(await controller.createPlan()).toBe(false);
+    expect(api.calls.filter((c) => c === "createPlan")).toHaveLength(1);
+    expect(await controller.confirmAndStart()).toBe(true);
+    const starts = api.intents.filter((i) => i.body.approval_id !== undefined);
+    expect(starts).toHaveLength(2);
+    expect(starts[1]!.key).toBe(starts[0]!.key);
+    expect(api.calls.filter((c) => c === "approve")).toHaveLength(1);
   });
 
   it("existing settings (from any screen) are kept: the server answers kept and nothing is selected", async () => {

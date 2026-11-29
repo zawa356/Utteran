@@ -32,6 +32,14 @@ export interface OverridesWire {
   language?: string;
   formats?: OutputFormatV1[];
   glossary?: number;
+  /** #96: further registered leaves (sorted by path; absent = none). */
+  settings?: SettingWire[];
+}
+
+/** #96: one further registered B5 leaf; the server validates it like a B5 override. */
+export interface SettingWire {
+  path: string;
+  value: string | number | boolean | null | string[];
 }
 
 export interface InputWire {
@@ -46,7 +54,7 @@ export interface WorksetStateWire {
   schema_version: 1;
   preset_ref: Ref | null;
   policy_ref: Ref | null;
-  common: { language: string | null; formats: OutputFormatV1[] | null; output_dir: string; output_source: OutputSourceWire | null };
+  common: { language: string | null; formats: OutputFormatV1[] | null; output_dir: string; output_source: OutputSourceWire | null; settings?: SettingWire[] };
   inputs: InputWire[];
   primary_index: number | null;
   glossaries: string[][];
@@ -126,6 +134,16 @@ function refOf(value: unknown, where: string): Ref {
   return { id: str(r.id, `${where}.id`), revision: positive(r.revision, `${where}.revision`) };
 }
 
+function settingsOf(value: unknown, where: string): SettingWire[] {
+  return list(value, where).map((item, i) => {
+    const r = record(item, `${where}[${i}]`);
+    const v = r.value;
+    const ok = v === null || typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (Array.isArray(v) && v.every((x) => typeof x === "string"));
+    if (!ok) throw new ShapeError(`${where}[${i}].value`);
+    return { path: str(r.path, `${where}[${i}].path`), value: Array.isArray(v) ? [...(v as string[])] : (v as SettingWire["value"]) };
+  });
+}
+
 /** Shape check of a stored state (the server validated the full contract when it was saved). */
 export function parseState(raw: unknown): WorksetStateWire {
   const r = record(raw, "state");
@@ -143,6 +161,7 @@ export function parseState(raw: unknown): WorksetStateWire {
     }
     if ("formats" in o) overrides.formats = formats(o.formats, `${where}.overrides.formats`);
     if ("glossary" in o) overrides.glossary = int(o.glossary, `${where}.overrides.glossary`);
+    if ("settings" in o) overrides.settings = settingsOf(o.settings, `${where}.overrides.settings`);
     return {
       input_path: str(row.input_path, `${where}.input_path`),
       source: oneOf(row.source, ["picker", "drop", "typed"] as const, `${where}.source`),
@@ -164,6 +183,7 @@ export function parseState(raw: unknown): WorksetStateWire {
       formats: nullable(common.formats, (v) => formats(v, "state.common.formats")),
       output_dir: str(common.output_dir, "state.common.output_dir"),
       output_source: nullable(common.output_source, (v) => oneOf(v, ["saved_default", "picker", "typed"] as const, "state.common.output_source")),
+      ...("settings" in common ? { settings: settingsOf(common.settings, "state.common.settings") } : {}),
     },
     inputs,
     primary_index: primary,
