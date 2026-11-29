@@ -125,7 +125,7 @@ test("single job: check (validation + resolution) → submit → accepted ≠ st
   await useSaved(app);
   await addInput(app, input("meeting.wav"));
   await setOutput(app);
-  await choose(app, "v1-diff-language", /英語|English/);
+  await choose(app, "field-asr.language", /英語|English/);
   await app.getByTestId("v1-check").click();
   await expect(app.getByTestId("v1-resolution")).toContainText(/fw-cpu/);
   await expect(app.getByTestId("v1-resolution-evidence")).toContainText("smoke");
@@ -164,9 +164,11 @@ test("an edit after the check makes it stale: submit is disabled until a new che
   await setOutput(app);
   await app.getByTestId("v1-check").click();
   await expect(app.getByTestId("v1-resolution")).toBeVisible();
-  await app.getByTestId("v1-diff-format-vtt").click();
+  await app.getByTestId("format-vtt").click();
   await expect(app.getByTestId("v1-stale")).toBeVisible();
-  await expect(app.getByTestId("v1-submit")).toBeDisabled();
+  // #96: a stale request cannot be sent; only a new start/check is offered.
+  await expect(app.getByTestId("v1-submit")).toHaveCount(0);
+  await expect(app.getByTestId("v1-start")).toBeEnabled();
   const before = (await serverJobs(request)).length;
   await app.getByTestId("v1-check").click();
   await expect(app.getByTestId("v1-stale")).toHaveCount(0);
@@ -256,7 +258,8 @@ test("Expert uses the same v1 controller; the batch panel cannot submit before i
   // Nothing is selected and nothing was checked, so neither step can be pressed.
   await expect(app.getByTestId("v1-batch")).toBeVisible();
   await expect(app.getByTestId("v1-batch-check")).toBeDisabled();
-  await expect(app.getByTestId("v1-batch-submit")).toBeDisabled();
+  await expect(app.getByTestId("v1-batch-start")).toBeDisabled();
+  await expect(app.getByTestId("v1-batch-submit")).toHaveCount(0);
   await expect(app.getByTestId("tx-batch-start")).toHaveCount(0);
   await expect(app.getByTestId("tx-start")).toHaveCount(0);
   // One v1 job panel (the shared controller), in the third pane.
