@@ -37,6 +37,7 @@ from typing import Any, BinaryIO, TextIO
 from pydantic import ValidationError
 
 from utteran_contracts import ProcessingSettings
+from utteran_contracts.setup import NATIVE_VERIFICATION_RECIPES
 from utteran_gui.capability_inventory import Runner
 from utteran_gui.capability_transport import BridgeReadError, bridge_environment, read_bridge
 from utteran_gui.cli import CliAdapter, CliError
@@ -59,7 +60,7 @@ TIMEOUT_DEFAULT = 900.0
 TIMEOUT_MAX = 3600.0
 SETTINGS_LIMIT = 1024 * 1024
 PROFILES = ("cpu", "cuda", "intel", "vulkan")
-RECIPES = ("fw-cpu", "fw-cuda")
+RECIPES = ("fw-cpu", "fw-cuda", *NATIVE_VERIFICATION_RECIPES.values())
 
 # Child outcomes we are prepared to show (utteran.capabilities.smoke.SmokeOutcome).
 # Anything else is reported as smoke_invalid, never echoed.

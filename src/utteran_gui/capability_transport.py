@@ -84,6 +84,13 @@ def bridge_environment(profile: str, source: Mapping[str, str] | None = None) ->
         TRANSFORMERS_OFFLINE="1",
         HF_HUB_DISABLE_TELEMETRY="1",
     )
+    # PyTorch's default cache calls getpass.getuser(), which falls through to
+    # POSIX-only pwd on Windows without a username in this private environment.
+    # Keep its cache in the managed root rather than forwarding account identity
+    # or an arbitrary ambient cache override. The child creates it when needed.
+    root = environment.get("UTTERAN_DATA_ROOT")
+    if root and Path(root).is_absolute():
+        environment["TORCHINDUCTOR_CACHE_DIR"] = str(Path(root) / "cache" / "torch-inductor")
     return environment
 
 
