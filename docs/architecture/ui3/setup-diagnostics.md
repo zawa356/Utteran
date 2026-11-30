@@ -6,6 +6,10 @@
 （AGENTS.md の「作業単位ごとの patch 版上げ」より本件指示を優先。`pyproject.toml`／`uv.lock`／`変更履歴.md`／
 `AISTATE.md` は競合回避のため変更しない。記録は本書に集約）。
 
+> **#102 最終レビュー修正（2026-11-30、[指示](https://github.com/zawa356/Utteran/pull/102#issuecomment-7271167691)・[レビュー](https://github.com/zawa356/Utteran/pull/102#pullrequestreview-6107961249)）**:
+> P1-1 実機反映手順（§6 を全面改訂、`tools/check_runtime_origin.py` を追加）、P2-1 診断と本体の分離（§2.6）、
+> P2-2 読出時の再検証・再秘匿化（§2.4・§2.6）、P2-3 ファイルシステム境界（§2.5）。各指摘の対応と試験は §8。
+
 > **本件は観測性の改善であり、#101 の Intel 実機 Setup 失敗の原因は未特定のまま。** 修正済みとは判断しない。
 > Cloud の合成試験・E2E は実機合格ではない。Windows／Intel GPU／WebView2 での確認はすべて **NOT_RUN**。
 
@@ -79,6 +83,11 @@ work dir、prompt／glossary の文字列）を `<private>` → URL の user-inf
 40 文字以上の不透明な連続値 `<long>` → 上限で `…[truncated]`。GUI 側では登録済み秘密（`security.register_secret`）を
 行結合前に適用し、**改行やチャンク境界で分断された token** を隣接行の組で検出して両行を伏せる。
 
+切断の扱い（#102 P2-2）: 正規表現の前に入力を上限で切るとき、切断位置の連続した非空白列（token の先頭の可能性）と、
+末尾に残った private 値の先頭部分は捨てる（半分だけ秘匿された値を残さない）。出力 tail は、上限を超えて先頭が切れた
+行を**必ず捨てる**（切れた 1 行だけの長大出力は全体を捨て、`<earlier output omitted>` だけを残す）。
+**読出時にも**、保存済みの自由文（`detail`・`lines`）を登録済み秘密の適用・分断検出・`redact_text` に再度通す（§2.6）。
+
 残余リスク（文書化）: 秘匿化は技術メッセージ用の best effort で、任意文字列の完全な安全性は保証しない。そのため
 文字起こし・prompt を含み得る出力はそもそも保持しない（2.3）。`hf_`＋3 文字未満で改行され、残りが 12 文字未満の
 数字を含まない断片になる等、ヒューリスティクスで拾えない分断はあり得る。
@@ -88,14 +97,33 @@ work dir、prompt／glossary の文字列）を `<private>` → URL の user-inf
 | 項目 | 値 |
 |---|---|
 | 場所 | `<data root>/logs/setup/setup_<operation id>.jsonl`（＋ローテーション 1 世代 `.1.jsonl`）。`--next-ui-v1` では `UTTERAN_DATA_ROOT` の専用 root 配下。root 未指定の既定レイアウトでは `platformdirs.user_log_dir("utteran")/setup`（Windows 実機での実パスは未確認） |
-| 上限 | 1 行 16 KiB（超過は ID と固定項目だけの `truncated` record）、1 file 256 KiB、合計 16 MiB／400 file、30 日 |
-| 削除 | 起動時（最初の書込時）と 64 書込ごと。対象は `setup_<32hex>(.1).jsonl` の通常 file だけ（他の名前・symlink は触らない） |
-| 権限 | POSIX: dir 0700、file 0600（`O_NOFOLLOW`）。**Windows: 明示 ACL は設定せず data root の継承 ACL に従う**（追加保証なし、実機未確認） |
-| 境界 | root または親が symlink／reparse point なら書込・読出とも拒否（`unavailable`）。読み出す名前は operation ID から固定生成（任意パス参照なし） |
+| 上限 | 1 行 16 KiB（超過は ID と固定項目だけの `truncated` record）、1 file 256 KiB（超えるとき `.1` へ 1 世代ローテーション）。合計 16 MiB／400 file・30 日は**整理基準**: 最初の書込時と 64 書込ごとの定期 prune で古い順に削除するため、prune と prune の間は一時的に超え得る（厳密な瞬間上限ではない） |
+| 削除 | 上記 prune のみ。対象は `setup_<32hex>(.1).jsonl` の名前で、lstat が通常 file のものだけ（他の名前・symlink・reparse point・FIFO 等の特殊 file・ディレクトリは触らない） |
+| 権限 | POSIX: dir 0700、file 0600（新規作成時）。**Windows: 明示 ACL は設定せず data root の継承 ACL に従う**（追加保証なし、実機未確認） |
+| 境界（#102 P2-3） | 書込・読出・prune・ローテーションの**毎回**、log dir 自身とその**全祖先**（存在するもの）を lstat し、どれかが symlink／Windows reparse point（`FILE_ATTRIBUTE_REPARSE_POINT`）またはディレクトリでなければ拒否（書込は失敗件数に計上、読出は `unavailable`）。既存の B7 入力検査（`job_admission`）・作業セット検査と同じ方式。初回準備後に dir を symlink へ置換しても次の操作で拒否される |
+| file | 開く前に lstat で通常 file（link・reparse・特殊 file でない）を確認し、`O_NOFOLLOW`（POSIX）・`O_NONBLOCK`（FIFO で待たない）で開いた後、`fstat` で通常 file かつ同一 inode（既存 file の場合）を再確認。新規作成は `O_CREAT|O_EXCL`。ローテーション先 `.1.jsonl` が link・特殊 file なら置換しない。読出は file ごと最大 528 KiB、1 行 16 KiB を超える行は捨てる。名前は operation ID から固定生成（任意パス参照なし） |
+| 保証範囲 | 同じアカウントの別プロセスとの競合（検査と open の間の置換）を**狭めるが完全には防がない**。Windows には `O_NOFOLLOW` 相当がなく、reparse 判定は lstat 属性による。Windows ACL・junction の実挙動は実機未確認。data root が reparse 属性を持つフォルダー（例: OneDrive 同期フォルダー）配下にある場合は、ログは `unavailable` になる（Setup 本体には影響しない。B7 入力検査と同じ制限） |
 | 失敗時 | 書込失敗は件数を数え `app.log` に 1 回だけ固定文で警告。Setup の結果・ready 判定・再試行には影響しない |
 | 既存設定 | `general.log_dir`／`log_retention_days`／`log_max_mib` は GUI `app.log` 用。本ログは data root 側の独立上限（上記）で、既存設定は変更しない |
 
 DB schema・control store layout は変更しない（journal は既存列のまま、読取専用 method `attempt_journal` を追加しただけ）。
+
+### 2.6 診断は best effort、保存済み記録は非信頼（#102 P2-1・P2-2）
+
+- **本体の判定は従来どおり**: 成功は「stdout の厳密な status が `passed`・exit 0・B4 evidence」、失敗の公開コードも従来の
+  対応表のまま。private trace・診断ログは判定に**一切使わない**。
+- Executor の診断処理（ログ書込、出力要約、子 trace の読取・整形、例外整形、長時間監視）は `_best_effort` で包み、
+  どの例外も Setup の結果・work dir の削除・journal・fence・取消・reap に伝播しない（失敗件数にだけ計上）。
+  `ChildUnconfirmed`（子の終了を確認できない）では従来どおり work dir に**触れない**（recovery が判断）。
+- 子 trace（`read_child_trace`／`parse_child_trace`）: 32 KiB 以下の通常 file だけを読む（§2.5 と同じ file 検査）。
+  全 field を型・語彙・範囲で検査し、不正な任意 field は**その field だけ**捨てる（list 内の不正要素は要素単位で除外し、
+  正当な issue・例外型は残す）。JSON として不正・最上位が object でない・深すぎる（`RecursionError`）・UTF-8 不正・過大は
+  「trace なし」。決して例外を出さない。
+- 保存済み JSONL（`SetupLog.read`）: event 名・level・時刻・operation/attempt/step ID・step 種別・StepReason・
+  StepStatus・SetupErrorCode・cause・outcome・B4 outcome・stage・evidence・例外型・整数範囲・list 件数を共通 schema で
+  再検証し、不正な既知 field を 1 つでも含む record は丸ごと捨てて `partial`。未知 field は返さない。自由文は再秘匿化（§2.4）。
+- `build_report`: 記録由来の値がそれでも DTO に合わなければ、**journal だけ**で組み直して `log.state = "partial"` を返す
+  （fallback には記録由来の値が残らない）。未知の operation/attempt の 404 は従来どおり。
 
 ## 3. API 差分
 
@@ -131,67 +159,159 @@ DB schema・control store layout は変更しない（journal は既存列のま
 | その他 | ruff／format、mypy（Linux・win32）、schema 8 種 `--check`、`uv lock --check`、PowerShell BOM、`public_history_scan --worktree`（blocking 0）、`npm run audit:prod` |
 
 合成 fixture（`tools/ui2/synthetic_setup.py` の `fail-verify` trace・`fail-venv` 子）は実際の Intel 失敗を再現したものではない。
+#102 レビュー修正後の結果は §8 を参照。
 
-## 6. Windows 実機での再現・診断情報取得手順（未実施、実機担当向け）
+## 6. Windows 実機への反映・再試行・診断情報取得手順（#102 P1-1 で改訂、未実施）
 
-前提: GUI・CLI・smoke を**すべて終了**してから作業する。既存の失敗 root を**初期化・削除・再取得しない**。キューの dispatch を
-無断で再開しない（Setup の確認画面で明示的に再開するのは手順どおりの操作だけ）。生ログ・画面・パスを公開 GitHub に貼らない。
+> **旧版 §6 の訂正**: 「別 clone を作れば既存 profile venv は再構築不要で新しい B4 コードを使う」は**誤り**。profile venv は
+> `uv sync` が作る editable install で、`site-packages` の `.pth` が**同期を実行した clone の `src`** を指す。別 clone を作るだけでは、
+> GUI だけが新しく B4 smoke 子（`<root>\.venvs\win-<profile>\Scripts\python.exe -I -B -m utteran.capabilities.smoke run`）は旧 clone の
+> コードのまま動き、新しい trace が出ない。また新 clone には GUI 用 venv がないため `uv run --no-sync` では起動できない場合がある。
 
-1. **既存証拠の保全**（新コードで開く前）。失敗した専用 root を丸ごと別ドライブ／別フォルダーへ複製する（元は変更しない）。
+**Cloud での確認（Linux、2026-11-30）**: 旧 checkout（`247ca02`）から同期した venv は、新 checkout を作った後も
+`-I -B` で旧 checkout の `utteran`（`DIAGNOSTICS_REVISION` なし）を import した（`check_runtime_origin.py` が exit 1）。
+同じ `uv.lock` のまま新 checkout から `uv sync --locked` すると、変更は `utteran` 1 パッケージの参照先だけで（`Uninstalled 1 /
+Installed 1`）、`.pth` は新 checkout を指し exit 0 になった。extras を付けずに `uv sync` すると、その profile の追加パッケージが
+**削除対象になる**（`--dry-run` で確認）。このため手順は extras を正しく渡す `setup.ps1 -Profile <name>` を使い、事前に
+同じ extras の `--dry-run` で「`utteran` 以外は変わらない」ことを確かめる。**Windows では未確認**（PowerShell 5.1・
+`Scripts\` 配置・junction の実挙動を含む）。
 
-   ```powershell
-   $FailedRoot = "D:\utteran-dev-root"          # 失敗時に使った UTTERAN_DATA_ROOT（実際の値に置換）
-   $Backup     = "D:\utteran-evidence\$(Get-Date -Format yyyyMMdd-HHmmss)"
-   New-Item -ItemType Directory -Path $Backup | Out-Null
-   robocopy $FailedRoot "$Backup\root" /E /COPY:DAT /R:1 /W:1 /XJ /NFL /NDL
-   git -C C:\src\Utteran rev-parse HEAD | Out-File "$Backup\old-head.txt"
-   ```
+### 6.0 前提と禁止事項
 
-2. **新コードの取得**（別 clone 推奨。既存作業ツリーの未 push 差分を上書きしない）。
+- 対象: 失敗した専用 root（`--next-ui-v1` の `UTTERAN_DATA_ROOT`）と、Setup が使う profile（#101 の構成では `intel`）。
+  GUI・CLI・開発 smoke を**すべて終了**してから始める。
+- しないこと: root・旧 clone・旧 venv の削除／初期化、モデル・native 資産（`<root>\models`、`<root>\native`）の再取得、
+  全 profile の再構築、無断のキュー再開。下記の「止まる条件」に当たったら作業を止めて報告する。
+- 公開 GitHub に生ログ・画面・パスを貼らない（§6.6）。
 
-   ```powershell
-   git clone https://github.com/zawa356/Utteran.git C:\src\Utteran-diag
-   git -C C:\src\Utteran-diag checkout claude/setup-diagnostics
-   git -C C:\src\Utteran-diag rev-parse HEAD     # PR に記録された最終 SHA と一致すること
-   ```
+```powershell
+# 実際の値に置き換える（以降の手順はこの変数を使う）
+$Root    = "D:\utteran-dev-root"                 # 失敗時の UTTERAN_DATA_ROOT
+$New     = "C:\src\Utteran-diag"                 # 新しい clone（既存作業ツリーとは別の場所）
+$Profile = "intel"                               # Setup の profile
+$Pr      = "<#102 の最終 SHA>"                   # PR #102 に記録された最終 HEAD
+$Backup  = "D:\utteran-evidence\$(Get-Date -Format yyyyMMdd-HHmmss)"
+$ProfilePython = Join-Path $Root ".venvs\win-$Profile\Scripts\python.exe"
+Remove-Item Env:PYTHONPATH, Env:UV_PROJECT_ENVIRONMENT, Env:UTTERAN_VENV_DIR -ErrorAction SilentlyContinue
+```
 
-   profile venv は `uv sync --locked`（既定 editable）で作られるため、通常は再構築不要で新しい B4 子のコードが使われる
-   （`uv.lock` は不変）。実機でこの前提は未確認。
+### 6.1 失敗記録の保全（変更の前に必ず）
 
-3. **既存失敗 root で再試行**（推奨、再取得なし）。debug を有効にするなら起動前に設定する。
+モデル・native・venv 本体は手順で変更しない（profile venv では `utteran` の参照先と manifest だけが変わる）ため、
+既定では**それ以外**を複製する。容量に余裕があれば `/XD` を外して root 全体を複製してよい。
 
-   ```powershell
-   $env:UTTERAN_DATA_ROOT = $FailedRoot
-   $env:UTTERAN_SETUP_DEBUG = "1"                # 任意: 出力末尾も記録（秘匿化済み）
-   cd C:\src\Utteran-diag
-   uv run --no-sync utteran-gui --next-ui-v1
-   ```
+```powershell
+New-Item -ItemType Directory -Path $Backup | Out-Null
+robocopy $Root "$Backup\root" /E /COPY:DAT /R:1 /W:1 /XJ /NFL /NDL /XD (Join-Path $Root "models") (Join-Path $Root "native") (Join-Path $Root ".venvs")
+if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE): stop here, nothing was changed" }
+# profile venv で変わり得る小さな file だけ別途複製（元へ戻すときの照合用）
+$Site = Join-Path $Root ".venvs\win-$Profile\Lib\site-packages"
+New-Item -ItemType Directory -Path "$Backup\venv-$Profile" | Out-Null
+Copy-Item (Join-Path $Root ".venvs\win-$Profile\.utteran-profile.json") "$Backup\venv-$Profile\"
+Get-ChildItem $Site -Filter "*utteran*" | Where-Object { $_.Name -match '\.pth$|dist-info$' } |
+    Copy-Item -Destination "$Backup\venv-$Profile\" -Recurse
+Get-ChildItem -Recurse "$Backup\root" | Measure-Object -Property Length -Sum | Out-File "$Backup\backup-size.txt"
+```
 
-   Setup 画面で失敗した操作の［再試行］を押す（承認済み計画の新 operation。検証済みの工程は再利用され再取得しない）。
-   旧版で失敗した既存 operation には診断ログがない（「ログファイルはありません」と表示されるのが正しい）。
-   新規の**空の専用 root**での再現は、既存 root と混ぜずに別フォルダーで G-09 の手順どおり行う（モデル再取得を伴う）。
+robocopy の終了コードは 0〜7 が成功、8 以上が失敗（その場合は何も変更せず止まる）。
 
-4. **確認・取得するもの**（失敗後）。
-   - 画面: Setup の「詳細」→ 判明している原因・失敗した処理段階・検証子プロセスの結果コード・終了コード・メッセージ・実行対象。
-   - ［診断情報をコピー］→ メモ帳に貼り付けて `$Backup\copied-diagnostics.txt` に保存。
-   - ファイル: `"$FailedRoot\logs\setup\setup_<operation id>.jsonl"`（あれば `.1.jsonl` も）と、GUI の `app.log`
-     （開発起動では `C:\src\Utteran-diag\logs\app.log`）。
+### 6.2 新しい clone の取得
 
-   ```powershell
-   Copy-Item "$FailedRoot\logs\setup\setup_*.jsonl" $Backup
-   Copy-Item "C:\src\Utteran-diag\logs\app.log*" $Backup
-   ```
+```powershell
+git clone https://github.com/zawa356/Utteran.git $New
+git -C $New checkout claude/setup-diagnostics
+git -C $New rev-parse HEAD        # $Pr と一致しなければ止まる
+```
 
-5. **任意: 開発入口で B4 子だけを再実行**（GUI を終了してから。同じ root の lock を取る）。設定 JSON は Setup に使った実効設定
-   （prompt を含む場合は共有しない）。
+### 6.3 現状の確認（読取専用）と止まる条件
 
-   ```powershell
-   Get-Content .\verify-settings.json -Raw | uv run --no-sync python -m utteran_gui.capability_smoke `
-     --profile intel --recipe wc-vulkan --model base --diagnostics
-   ```
+```powershell
+# 旧 venv が今どの tree を import しているか（B4 子と同じ -I -B）。ここでは ok=false が正常。
+& $ProfilePython -I -B "$New\tools\check_runtime_origin.py" --role profile --expect-root $New |
+    Tee-Object "$Backup\origin-profile-before.json"
+# lock の一致: 旧 tree（上の "trees" に出る path）・新 clone・profile manifest の 3 つ
+$Old = "<上の出力の trees の path>"
+(Get-FileHash "$Old\uv.lock").Hash.ToLowerInvariant()
+(Get-FileHash "$New\uv.lock").Hash.ToLowerInvariant()
+(Get-Content (Join-Path $Root ".venvs\win-$Profile\.utteran-profile.json") | ConvertFrom-Json).lock_sha256
+```
 
-6. **共有**: 上記ファイルは秘匿化済みだが、共有前に内容を目視確認し、オーナーへ非公開の経路で渡す。公開 Issue には
-   結果コード・段階・exit code など固定値の要約だけを書く。
+- 3 つの lock hash が一致しない → **止まる**（依存の追加取得・削除が起きる。オーナー判断）。
+- 予行（実際には変えない）: その profile の extras（`setup.ps1` の `$ProfileExtras` と同じ。intel は
+  `xpu whisper-cpp openvino openvino-genai japanese`）で dry-run し、`utteran` 以外が出たら**止まる**。
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = Join-Path $Root ".venvs\win-$Profile"
+uv sync --locked --dry-run --project $New --extra xpu --extra whisper-cpp --extra openvino --extra openvino-genai --extra japanese
+Remove-Item Env:UV_PROJECT_ENVIRONMENT
+```
+
+### 6.4 profile と GUI 環境を新コードへ同期（正規手順）
+
+```powershell
+Set-Location $New
+$env:UTTERAN_DATA_ROOT = $Root
+# 対象 profile だけ: <root>\.venvs\win-<profile> を新 clone から locked 同期（venv は削除しない。ffmpeg は触らない）
+.\setup.ps1 -Profile $Profile -Yes -SkipFfmpeg
+if ($LASTEXITCODE -ne 0) { throw "profile sync failed ($LASTEXITCODE)" }
+# GUI 用 venv は新 clone の .venvs\win-gui に作る（-VenvDir は UTTERAN_DATA_ROOT より優先）
+.\setup.ps1 -Profile gui -VenvDir "$New\.venvs" -Yes -SkipFfmpeg
+if ($LASTEXITCODE -ne 0) { throw "GUI environment sync failed ($LASTEXITCODE)" }
+```
+
+- profile 側は `utteran` の参照先と `.utteran-profile.json`（同じ lock hash で再生成）が変わり、最後に既存の device 確認
+  （`utteran devices --json`）が走る。モデル・native・`<root>` の他のデータには触れない。新 clone に `.env` がなければ
+  `.env.example` から作られる（token は含まない）。
+- GUI 側は `fastapi`・`uvicorn`・`pywebview` 等の軽量パッケージを入れる（uv cache にあれば再取得なし、なければ取得が発生）。
+- 他の profile（cpu／cuda／vulkan）は変更しない（その profile で Setup するときに同じ手順を行う）。
+
+### 6.5 実行コードの確認（起動前、必須）
+
+```powershell
+& "$New\.venvs\win-gui\Scripts\python.exe" -I -B "$New\tools\check_runtime_origin.py" --role gui --expect-root $New |
+    Tee-Object "$Backup\origin-gui.json"
+& $ProfilePython -I -B "$New\tools\check_runtime_origin.py" --role profile --expect-root $New |
+    Tee-Object "$Backup\origin-profile-after.json"
+```
+
+両方が `"ok": true`、`"trees"` の SHA ＝ `expected_head` ＝ `$Pr`、`diagnostics_revision` が 2 であること。
+どちらかが false なら**再試行せず止まり**、出力を報告する（旧コードのまま再試行しても新しい診断は出ない）。
+
+### 6.6 起動・再試行・取得
+
+```powershell
+$env:UTTERAN_DATA_ROOT    = $Root
+$env:UTTERAN_PROJECT_ROOT = $New
+$env:UTTERAN_SETUP_DEBUG  = "1"                  # 任意: 秘匿化済みの出力末尾も記録
+& "$New\.venvs\win-gui\Scripts\utteran-gui.exe" --next-ui-v1
+```
+
+1. Setup 画面で失敗済みの操作の［再試行］を押す（承認済み計画の新 operation。検証済み工程は再利用され再取得しない）。
+   共有キューが停止中なら、画面の［キューの実行を再開］を**明示的に**押す（待機中のジョブも動き出す点に注意）。
+2. 失敗したら「詳細」を開き、判明している原因・失敗した処理段階・結果コード・終了コード・メッセージ・実行対象を確認する。
+   ［診断情報をコピー］→ メモ帳に貼り付けて `"$Backup\copied-diagnostics.txt"` に保存。
+3. GUI を終了してからファイルを集める（旧版で失敗した operation には診断ログがなく「ログファイルはありません」となるのが正しい）。
+
+```powershell
+Copy-Item "$Root\logs\setup\setup_*.jsonl" $Backup -ErrorAction SilentlyContinue
+Copy-Item "$New\logs\app.log*" $Backup -ErrorAction SilentlyContinue   # 開発起動の app.log
+```
+
+4. 任意（GUI 終了後、同じ root の lock を取る）: B4 子だけを開発入口で再実行し、検証済み trace を表示する。
+   設定 JSON は Setup に使った実効設定（prompt を含む場合は共有しない）。
+
+```powershell
+Get-Content .\verify-settings.json -Raw | & "$New\.venvs\win-gui\Scripts\python.exe" -m utteran_gui.capability_smoke `
+    --profile $Profile --recipe wc-vulkan --model base --diagnostics
+```
+
+5. 共有: 上記ファイルは秘匿化済みだが、共有前に目視確認し、オーナーへ非公開の経路で渡す。公開 Issue には結果コード・
+   段階・exit code など固定値の要約だけを書く。
+
+### 6.7 元へ戻す場合
+
+profile を旧 clone のコードへ戻すときは、旧 clone で同じく `.\setup.ps1 -Profile $Profile -Yes -SkipFfmpeg`
+（`UTTERAN_DATA_ROOT=$Root`）を実行し、6.5 の確認を `--expect-root $Old` で行う。`$Backup` は削除しない。
 
 実機で読むときの観点（**仮説であり未確認**）: `stage=native_inference` と `Vulkan device identity unverified (gpu_count=…,
 vulkan_devices=…, …)` の組合せなら、[Intel 受入](intel-windows-acceptance.md) の「同一 UUID の Vulkan 列挙が 2 件」との関係を確認する。
@@ -200,6 +320,22 @@ vulkan_devices=…, …)` の組合せなら、[Intel 受入](intel-windows-acce
 ## 7. 未確認・残件
 
 - Windows／Intel 実機、WebView2、実モデル・実 GPU での動作、Windows ACL、Windows の symlink/junction 実挙動: **NOT_RUN**。
+- #102 で追加した §6 の反映手順（`setup.ps1` による profile／GUI の同期、`check_runtime_origin.py` の Windows 出力、robocopy の除外指定）: **実機未実施**。Cloud で確認したのは Linux の editable 参照先の挙動だけ。
+- POSIX 専用の symlink／FIFO 境界試験は Windows では skip。Windows の reparse 判定は lstat 属性の stub 試験のみで、実 junction／mount point は未確認。
 - #101 の根本原因・Setup 合格: **未解決**（本件で推測修正はしていない）。
 - 追加の timeout／子の停止は導入していない（長時間は警告のみ）。Setup 子の hang 対策は別判断。
 - 診断エクスポート全般・修復・初期化、#100 の他 UX 課題は対象外。
+
+## 8. #102 最終レビュー修正の記録（開始 `728fe49`、0.1.72 据え置き）
+
+| 指摘 | 修正 | 回帰試験（`tests/test_setup_diagnostics_101.py`） |
+|---|---|---|
+| P1-1 実機反映で旧 B4 コードを再利用し得る | §6 を全面改訂（失敗記録の保全と robocopy 終了コード確認 → lock hash 3 点照合・extras 付き `--dry-run` で止まる条件 → `setup.ps1 -Profile <name>` で対象 profile だけ locked 同期、GUI 用 venv を新 clone に作成 → 起動前に GUI／profile 双方の import 元・commit・診断版を確認）。`tools/check_runtime_origin.py`（標準ライブラリのみ・読取専用、`-I -B` で実行）と `DIAGNOSTICS_REVISION = 2`（`smoke.py`／`setup_trace.py`）を追加 | `test_origin_check_reports_this_tree_and_revision`（gui／profile）、`test_origin_check_fails_for_another_tree`、`test_origin_check_reads_git_heads_of_worktrees`。加えて Cloud で旧 checkout 同期の venv → 新 checkout 作成後も旧 tree（exit 1）→ 新 checkout から `uv sync --locked` で新 tree（exit 0、変更は `utteran` 1 件のみ）、extras なしの sync は追加パッケージを削除対象にすることを確認（§6 冒頭） |
+| P2-1 壊れた trace で Setup 結果が変わり得る | `parse_child_trace`／`read_child_trace` は全 field を型・語彙・範囲で検査し、決して例外を出さない。Executor の診断処理を `_best_effort` で分離。cleanup・未 reap 時の保全は従来どおり | `test_parse_child_trace_never_raises`（10 種: 不正型・list/dict・深い JSON・不正 UTF-8・過大）、`test_broken_trace_keeps_the_protocol_result_and_cleanup`（7 種×成功/失敗）、`test_diagnostics_exceptions_never_reach_the_setup`（trace 読取・要約・outcome 整形・ログ書込が例外）、`test_unreaped_smoke_child_files_are_kept`、`test_real_child_with_a_broken_trace`（実子・実 pipe・stdin） |
+| P2-2 保存済み診断の読取時の再検証・再秘匿化 | `SetupLog.read` で全 record を event 共通 schema で再検証（不正 record は除外して `partial`）、自由文を再秘匿化。`build_report` は journal のみの fallback。redaction の事前切断で切断位置の非空白列と private 値の先頭部分を捨てる。出力 tail の切れた先頭行・切れた単一長大行は保持しない | `test_tampered_log_is_revalidated_and_redacted_on_read`（HTTP。秘密形状・制御文字・bidi・不正型・不正 status/cause/evidence・深い JSON・不正 UTF-8・長大行。正当な exit code と秘匿化済み行は残る）、`test_report_falls_back_to_the_journal_when_a_record_slips_through`、`test_redaction_cut_never_keeps_half_a_secret`、既存の tail 試験を新方針へ更新 |
+| P2-3 ログパスのリンク／特殊 file 境界 | 毎回の全祖先 lstat（symlink・reparse・非ディレクトリを拒否）、通常 file のみ `O_NOFOLLOW|O_NONBLOCK` で開き `fstat` 再確認、新規は `O_EXCL`、ローテーション先・prune 対象も通常 file のみ。§2.5 の保証範囲を実装に合わせて記述（競合の完全防止・Windows ACL は主張しない、prune 基準は瞬間上限ではない） | `test_symlinked_parent_or_ancestor_is_refused`、`test_directory_swapped_after_first_use_is_refused`、`test_special_files_are_never_opened_or_followed`（FIFO・ディレクトリ、10 秒の hang 検知付き）、`test_rotation_target_link_is_refused`、`test_windows_reparse_attribute_is_refused`（reparse 属性の stub、全 OS で実行） |
+
+結果（Cloud、Linux）: 本ファイル 73 passed、全 pytest 2107 passed / 13 skipped / 1 xfailed、Vitest 710 passed、
+Setup 系 E2E 3 spec 17 passed、ruff・format・mypy（Linux／win32）・schema 8 種・`uv lock --check`・PowerShell BOM 合格。
+POSIX 専用の symlink／FIFO 試験は Windows CI では skip（Windows の reparse 判定は stub 試験で全 OS 実行）。
+最終 HEAD の CI は PR #102 に記録する。**Windows／Intel 実機は NOT_RUN、#101 の根本原因は未特定、総合 CONDITIONAL**。

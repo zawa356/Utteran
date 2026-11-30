@@ -23,6 +23,7 @@ and the B4 smoke never keep output. A diagnostics failure never changes the setu
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -61,6 +62,24 @@ from utteran_gui.setup_trace import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _best_effort(method: Callable[..., None]) -> Callable[..., None]:
+    """#101 P2-1: a diagnostics helper never changes the setup (result, cleanup, journal,
+    fence, cancel, reap): any exception is swallowed and counted in the log's failures."""
+
+    @functools.wraps(method)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> None:
+        try:
+            method(self, *args, **kwargs)
+        except Exception:
+            with contextlib.suppress(Exception):
+                if self.diagnostics is not None:
+                    self.diagnostics.write_failures += 1
+
+    return wrapper
+
+
 MAX_STATUS_LINE = 64 * 1024
 
 
@@ -1057,16 +1076,19 @@ class SetupExecutor:
             reaped = False  # the child may still run: never touch its files (recovery decides)
             raise
         finally:
-            if reaped and not traced and read_child_trace(workdir) is not None:
-                # Pipe failure after a reaped child: keep what the child recorded.
+            if reaped and not traced:
+                # Pipe failure after a reaped child: keep what the child recorded (best
+                # effort; nothing here can raise past this point or skip the cleanup).
                 with contextlib.suppress(Exception):
-                    self._log_smoke(run, step, workdir, None, None, None, passed=False)
+                    if read_child_trace(workdir) is not None:
+                        self._log_smoke(run, step, workdir, None, None, None, passed=False)
             if reaped:
                 shutil.rmtree(workdir, ignore_errors=True)
                 self._remove_evidence_temporaries()
 
     # ------------------------------------------------------------------ diagnostics
 
+    @_best_effort
     def _log(self, run: _Run, level: str, event: str, **fields: Any) -> None:
         if self.diagnostics is None:
             return
@@ -1084,17 +1106,22 @@ class SetupExecutor:
         return values
 
     def _exception_fields(self, exc: BaseException) -> dict[str, Any]:
-        fields: dict[str, Any] = {"exception_type": type(exc).__name__}
-        if isinstance(exc, OSError):
-            fields["errno"] = exc.errno if isinstance(exc.errno, int) else None
-            winerror = getattr(exc, "winerror", None)
-            fields["winerror"] = winerror if isinstance(winerror, int) else None
-        if not isinstance(exc, (ControlError, ChildOutputError)):
-            fields["detail"] = (
-                redact_text(exc, private_values=self._private_values(), limit=600) or None
-            )
-        return fields
+        """Type, errno/winerror and a redacted message; never raises (``{}`` on failure)."""
+        try:
+            fields: dict[str, Any] = {"exception_type": type(exc).__name__}
+            if isinstance(exc, OSError):
+                fields["errno"] = exc.errno if isinstance(exc.errno, int) else None
+                winerror = getattr(exc, "winerror", None)
+                fields["winerror"] = winerror if isinstance(winerror, int) else None
+            if not isinstance(exc, (ControlError, ChildOutputError)):
+                fields["detail"] = (
+                    redact_text(exc, private_values=self._private_values(), limit=600) or None
+                )
+            return fields
+        except Exception:
+            return {}
 
+    @_best_effort
     def _watch_child(
         self, run: _Run, step: SetupStep, clock: Stopwatch, done: threading.Event
     ) -> None:
@@ -1109,6 +1136,7 @@ class SetupExecutor:
                 elapsed_ms=clock.ms(),
             )
 
+    @_best_effort
     def _log_child_exit(
         self, run: _Run, step: SetupStep, result: ChildResult, clock: Stopwatch
     ) -> None:
@@ -1131,6 +1159,7 @@ class SetupExecutor:
             **counts,
         )
 
+    @_best_effort
     def _log_output(self, run: _Run, step: SetupStep) -> None:
         """The failing step's last child output: redacted error-marker lines (always) and
         the redacted tail (``UTTERAN_SETUP_DEBUG`` only)."""
@@ -1151,6 +1180,7 @@ class SetupExecutor:
         )
         self._log(run, "debug", "output_tail", step_id=step.id, step_kind=step.kind, lines=debug)
 
+    @_best_effort
     def _log_smoke(
         self,
         run: _Run,
@@ -1180,6 +1210,7 @@ class SetupExecutor:
             fields["trace_outcome"] = trace["child_outcome"]
         self._log(run, "info" if passed else "error", "smoke_result", **fields)
 
+    @_best_effort
     def _log_attempt_started(self, run: _Run, content: PlanContent) -> None:
         verification = content.verification
         model = SETUP_MODELS.get(verification.model_ref) if verification else None
@@ -1196,6 +1227,7 @@ class SetupExecutor:
             debug=bool(self.diagnostics and self.diagnostics.debug),
         )
 
+    @_best_effort
     def _log_attempt_finished(
         self,
         run: _Run,

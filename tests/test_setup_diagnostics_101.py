@@ -90,7 +90,9 @@ def test_redaction_removes_tokens_paths_urls_and_forged_lines() -> None:
         assert leaked not in out
     assert "https://<redacted>example.com/a/b?<redacted>" in out
     assert out.count("<path>") >= 2
-    assert redact_text("x" * 5000) == "<long>"  # an opaque run is masked, not kept
+    # An opaque run is never kept: cut before the regexes, the cut run is dropped entirely.
+    assert "x" * 40 not in redact_text("x" * 5000)
+    assert redact_text("x" * 100) == "<long>"
     assert redact_text("word " * 500, limit=100).endswith("…[truncated]")
     assert len(redact_text("y " * 5000, limit=100)) <= 100
     assert redact_text(b"\xff\xfe ok") == "�� ok"
@@ -119,8 +121,8 @@ def test_output_tail_is_bounded_and_secrets_survive_chunk_and_line_splits() -> N
         big.feed(b"x" * 999 + b"\n")
     assert big.total == 1_000_000 and len(big._buffer) == 1024 and big.truncated
     one = OutputTail(limit=64)
-    one.feed(b"e" * 10_000)  # one very long line: its bounded end is kept
-    assert one.lines() == ["e" * 64]
+    one.feed(b"e" * 10_000)  # one cut, over-long line is not kept at all (P2-2)
+    assert one.lines() == ["<earlier output omitted>"]
 
 
 # --------------------------------------------------------------------------- 2. runner
@@ -359,7 +361,7 @@ def test_rotation_retention_and_total_bound(tmp_path: Path) -> None:
     log = SetupLog(root, max_file_bytes=4096, max_total_bytes=20_000, max_files=6)
     op = "setup_" + "b" * 32
     for i in range(200):
-        log.write(op, "info", "step_started", step_id="venv", n=i, filler="z" * 100)
+        log.write(op, "info", "step_started", step_id="venv", n=i, target="z" * 100)
     assert (root / f"{op}.jsonl").stat().st_size <= 4096
     assert (root / f"{op}.1.jsonl").exists()
     assert not any(p.name.endswith(".2.jsonl") for p in root.iterdir())
@@ -371,13 +373,13 @@ def test_rotation_retention_and_total_bound(tmp_path: Path) -> None:
     unrelated.write_text("kept", encoding="utf-8")
     for i in range(10):
         other = "setup_" + f"{i:032x}"
-        log.write(other, "info", "x", filler="y" * 3000)
+        log.write(other, "info", "child_exited", detail="y " * 1500)
     log._prune(root)
     files = [p for p in root.iterdir() if p.name.endswith(".jsonl")]
     assert not old.exists() and unrelated.exists()  # only our own names are touched
     assert len(files) <= 6 and sum(p.stat().st_size for p in files) <= 20_000
     # A record over the line limit is stored as a bounded, truncated marker.
-    log.write(op, "error", "huge", lines=["e " * 199] * 64, other=["f " * 199] * 64)
+    log.write(op, "error", "output_summary", lines=["e " * 199] * 64, other=["f " * 199] * 64)
     assert records(log, op)[-1].get("truncated") is True
 
 
@@ -839,7 +841,7 @@ def test_executor_still_concurrent_safe_with_shared_log(tmp_path: Path) -> None:
 
     def writer(n: int) -> None:
         for i in range(200):
-            log.write(op, "info", "x", attempt_id="att_" + f"{n:032x}", i=i)
+            log.write(op, "info", "child_exited", attempt_id="att_" + f"{n:032x}", exit_code=i)
 
     threads = [threading.Thread(target=writer, args=(n,)) for n in range(4)]
     for thread in threads:
@@ -865,3 +867,437 @@ def test_successful_setup_has_no_error_records_even_with_expected_nonzero_exits(
     exits = [r["exit_code"] for r in records(log, op) if r["event"] == "child_exited"]
     assert 1 in exits  # the expected "not verified yet" exit was recorded, as info
     assert report(store, log, op)["failure"] is None
+
+
+# =========================================================================== #102 review
+# P2-1: diagnostics never change the setup ------------------------------------------------
+
+HOSTILE_TRACES: list[Any] = [
+    {"schema_version": 1, "evidence": []},
+    {"schema_version": 1, "outcome": [], "stage": {}, "stages": "x"},
+    {"schema_version": 1, "stages": [{"name": [], "status": {}, "ms": "1"}, 7, None]},
+    {"schema_version": 1, "exception": [], "execution": [1, 2], "issues": {"a": 1}},
+    {"schema_version": 1, "exception": {"types": {"x": 1}, "detail": ["a"]}},
+    {"schema_version": 1, "elapsed_ms": 10**30, "execution": {"device_index": True}},
+    [1, 2, 3],
+    b"[" * 3000 + b"]" * 3000,  # deep JSON
+    b"\xff\xfe not utf8",
+    b"{" + b'"k":1,' * 6000 + b'"schema_version":1}',  # over the size limit
+]
+
+
+@pytest.mark.parametrize("hostile", HOSTILE_TRACES)
+def test_parse_child_trace_never_raises(hostile: Any) -> None:
+    data = hostile if isinstance(hostile, bytes) else json.dumps(hostile).encode()
+    result = parse_child_trace(data)
+    assert result is None or isinstance(result, dict)
+    if isinstance(result, dict):
+        for key in ("evidence", "stage"):
+            assert result.get(key) is None or isinstance(result[key], str)
+        assert isinstance(result["stages"], list) and isinstance(result["issues"], list)
+
+
+def _verify_dirs(world: World) -> list[Path]:
+    return sorted(world.tmp.glob("utteran-setup-verify-*"))
+
+
+@pytest.mark.parametrize("hostile", HOSTILE_TRACES[:7])
+@pytest.mark.parametrize("passed", [True, False])
+def test_broken_trace_keeps_the_protocol_result_and_cleanup(tmp_path, hostile, passed) -> None:
+    data = hostile if isinstance(hostile, bytes) else json.dumps(hostile).encode()
+    status = _status("passed", "recorded") if passed else _status("out_of_memory")
+    world = TracingSmokeWorld(tmp_path, status, data)
+    store, log, op = _smoke(tmp_path, world)
+    view = store.get_setup(op)
+    step = next(s for s in view.steps if s.kind == "capability_smoke")
+    if passed:
+        assert view.status == "succeeded" and step.status == "succeeded"
+    else:
+        assert view.status == "failed" and step.reason_code == "smoke_out_of_memory"
+    assert _verify_dirs(world) == []  # the work dir was removed as before
+    SetupFailureReport.model_validate(report(store, log, op))
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_diagnostics_exceptions_never_reach_the_setup(tmp_path, monkeypatch, passed) -> None:
+    import utteran_gui.setup_executor as executor_module
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("diagnostics broke")
+
+    monkeypatch.setattr(executor_module, "read_child_trace", boom)
+    monkeypatch.setattr(executor_module, "summarize_output", boom)
+    monkeypatch.setattr(executor_module, "outcome_code", boom)
+    monkeypatch.setattr(SetupLog, "_write", boom)
+    status = _status("passed", "recorded") if passed else _status("model_load_failed")
+    world = TracingSmokeWorld(tmp_path, status, _trace())
+    store, log, op = _smoke(tmp_path, world)
+    view = store.get_setup(op)
+    assert view.status == ("succeeded" if passed else "failed")
+    if not passed:
+        assert view.error is not None and view.error.code == "smoke_failed"
+    assert _verify_dirs(world) == [] and store.active_job() is None
+    assert log.write_failures > 0
+
+
+def test_unreaped_smoke_child_files_are_kept(tmp_path: Path) -> None:
+    from utteran_gui.setup_executor import ChildUnconfirmed
+
+    class Hanging(TracingSmokeWorld):
+        def run(self, argv, *, cwd, env, on_spawn, capture_status, stdin=None, **kw):
+            if argv[-2:] != ["utteran.capabilities.smoke", "run"]:
+                return super().run(
+                    argv,
+                    cwd=cwd,
+                    env=env,
+                    on_spawn=on_spawn,
+                    capture_status=capture_status,
+                    stdin=stdin,
+                    **kw,
+                )
+            on_spawn(FakeProcess(alive=True))
+            (Path(json.loads(stdin)["work_dir"]) / CHILD_TRACE_NAME).write_bytes(b"[[[")
+            raise ChildUnconfirmed
+
+    world = Hanging(tmp_path, None)
+    store, _log, op = _smoke(tmp_path, world)
+    assert store.get_setup(op).recovery_required == "termination_failed"
+    kept = _verify_dirs(world)
+    assert len(kept) == 1 and (kept[0] / CHILD_TRACE_NAME).exists()  # recovery decides
+
+
+REAL_SMOKE_CHILD = r"""
+import json, pathlib, sys
+request = json.loads(sys.stdin.buffer.read())
+work = pathlib.Path(request["work_dir"])
+(work / "smoke-diagnostic.json").write_text(sys.argv[2])
+sys.stdout.write(sys.argv[1] + "\n")
+"""
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_real_child_with_a_broken_trace(tmp_path: Path, passed: bool) -> None:
+    """A real process with real pipes and stdin writes a malformed trace."""
+    status = _status("passed", "recorded") if passed else _status("backend_unavailable")
+    broken = json.dumps({"schema_version": 1, "evidence": [], "stages": {"a": 1}})
+
+    class Real(TracingSmokeWorld):
+        def run(self, argv, *, cwd, env, on_spawn, capture_status, stdin=None, **kw):
+            if argv[-2:] != ["utteran.capabilities.smoke", "run"]:
+                return super().run(
+                    argv,
+                    cwd=cwd,
+                    env=env,
+                    on_spawn=on_spawn,
+                    capture_status=capture_status,
+                    stdin=stdin,
+                    **kw,
+                )
+            return ProcessChildRunner().run(
+                [*_python(REAL_SMOKE_CHILD), status, broken],
+                cwd=cwd,
+                env=dict(os.environ),
+                on_spawn=on_spawn,
+                capture_status=capture_status,
+                stdin=stdin,
+            )
+
+    world = Real(tmp_path, None)
+    store, log, op = _smoke(tmp_path, world)
+    view = store.get_setup(op)
+    assert view.status == ("succeeded" if passed else "failed")
+    assert _verify_dirs(world) == []
+    failure = report(store, log, op)["failure"]
+    if not passed:
+        assert failure["child_outcome"] == "backend_unavailable"
+
+
+# P2-2: stored records are untrusted --------------------------------------------------------
+
+
+def _tamper(log: SetupLog, op: str, attempt: str, lines: list[Any]) -> None:
+    with open(log.root / f"{op}.jsonl", "ab") as handle:
+        for line in lines:
+            if isinstance(line, bytes):
+                handle.write(line + b"\n")
+            else:
+                handle.write(json.dumps(line).encode() + b"\n")
+
+
+def test_tampered_log_is_revalidated_and_redacted_on_read(report_client) -> None:
+    c, runtime, world, log = report_client
+    store = runtime.store
+    world.fail["download"] = 4
+    op = queued_setup(store, world, request("cpu", FW)).body["id"]
+    if store.queue().dispatch == "paused":
+        store.set_dispatch(store.queue().revision, "running")
+    runtime.setup_executor.dispatch(*store.next_dispatchable(), current_owner())
+    attempt = store.get_setup(op).attempts[-1].id
+    failing = store.get_setup(op).error.step_id
+    base = {"v": 1, "ts": "2026-11-30T00:00:00+00:00", "operation_id": op, "attempt_id": attempt}
+    secret_detail = f"failed at {USER_PATH} with {TOKEN} \x1b[2J‮" + "q" * 3000
+    _tamper(
+        log,
+        op,
+        attempt,
+        [
+            # a valid shape with secret-shaped, control and over-long text: redacted on read
+            {
+                **base,
+                "level": "error",
+                "event": "child_failed",
+                "step_id": failing,
+                "cause": "launch_failed",
+                "detail": secret_detail,
+                "exception_type": "OSError",
+            },
+            {
+                **base,
+                "level": "error",
+                "event": "output_summary",
+                "step_id": failing,
+                "lines": [
+                    f"error token={TOKEN}",
+                    "plain error at " + POSIX_PATH,
+                    "hf_ab",
+                    "cdEF12345678xyz",
+                ],
+            },
+            # invalid types / vocabulary: dropped whole
+            {**base, "level": "error", "event": "attempt_finished", "cause": ["launch_failed"]},
+            {**base, "level": "error", "event": "attempt_finished", "cause": "pwned"},
+            {**base, "level": "error", "event": "step_finished", "status": "succeeded!!"},
+            {**base, "level": "error", "event": "smoke_result", "evidence": {"x": 1}},
+            {**base, "level": "error", "event": "child_exited", "exit_code": "4"},
+            {**base, "level": "nope", "event": "child_exited"},
+            {**base, "level": "error", "event": "unknown_event"},
+            {**base, "level": "error", "event": "child_exited", "ts": ["x"]},
+            b"[" * 2000 + b"]" * 2000,
+            b'{"v":1,"operation_id":"' + op.encode() + b'","detail":"\xff\xfe',
+            b"x" * 20000,
+        ],
+    )
+    read = log.read(op)
+    assert read.state == "partial" and read.invalid >= 11
+    response = c.get(f"/api/v1/setup-operations/{op}/report")
+    assert response.status_code == 200
+    body = response.json()
+    SetupFailureReport.model_validate(body)
+    text = response.text
+    for leaked in (TOKEN, TOKEN[3:], "alice", "\\u001b", "\\u202e", "pwned", "succeeded!!"):
+        assert leaked not in text, leaked
+    assert body["log"]["state"] == "partial"
+    # Legitimate technical facts survive: the journal exit code and the redacted lines.
+    assert body["failure"]["exit_code"] == 4
+    summary = body["failure"]["output_summary"]
+    assert any("plain error at <path>" in line for line in summary)
+    assert not any("cdEF12345678xyz" in line for line in summary)  # wrapped token rest
+
+
+def test_report_falls_back_to_the_journal_when_a_record_slips_through(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from utteran_gui import setup_trace
+
+    world = World(tmp_path)
+    world.fail["powershell.exe"] = 3
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(tmp_path / "logs" / "setup")
+    op = queued_setup(store, world, request("cpu", FW)).body["id"]
+    dispatch(_executor(store, world, log), store)
+    attempt = store.get_setup(op).attempts[-1].id
+    original = setup_trace.SetupLog.read
+
+    def poisoned(self: SetupLog, operation_id: str) -> setup_trace.ReadResult:
+        result = original(self, operation_id)
+        bad = {
+            "v": 1,
+            "ts": "2026-11-30T00:00:00+00:00",
+            "level": "error",
+            "event": "child_failed",
+            "operation_id": operation_id,
+            "attempt_id": attempt,
+            "step_id": "venv",
+            "detail": "x" * 5000,
+            "exception_type": "Bad type!",
+        }
+        return setup_trace.ReadResult([*result.records, bad], result.state, result.invalid)
+
+    monkeypatch.setattr(setup_trace.SetupLog, "read", poisoned)
+    body = report(store, log, op)
+    assert body["log"]["state"] == "partial"
+    assert body["failure"]["exit_code"] == 3 and body["failure"]["detail"] is None
+    assert body["failure"]["exception_types"] == []
+
+
+def test_redaction_cut_never_keeps_half_a_secret() -> None:
+    prompt = "confidential meeting prompt about project zeta"
+    for offset in range(0, 40, 3):
+        text = "w " * (628 + offset) + prompt + " tail"
+        out = redact_text(text, private_values=[prompt], limit=300)
+        assert "confidential" not in out and "zeta" not in out
+        token_text = "w " * (628 + offset) + TOKEN
+        assert TOKEN[3:12] not in redact_text(token_text, limit=300)
+
+
+# P2-3: file-system boundary ----------------------------------------------------------------
+
+OP = "setup_" + "f" * 32
+
+
+def _posix_only() -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX symlink/FIFO semantics; Windows reparse is covered by the stub test")
+
+
+def test_symlinked_parent_or_ancestor_is_refused(tmp_path: Path) -> None:
+    _posix_only()
+    outside = tmp_path / "outside"
+    (outside / "setup").mkdir(parents=True)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "logs").symlink_to(outside, target_is_directory=True)  # parent link
+    log = SetupLog(data / "logs" / "setup")
+    log.write(OP, "error", "child_exited", exit_code=1)
+    assert log.write_failures == 1 and list((outside / "setup").iterdir()) == []
+    assert log.read(OP).state == "unavailable"
+    real = tmp_path / "real"
+    (real / "logs" / "setup").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(real, target_is_directory=True)  # ancestor link
+    log = SetupLog(tmp_path / "alias" / "logs" / "setup")
+    log.write(OP, "error", "child_exited", exit_code=1)
+    assert log.write_failures == 1 and list((real / "logs" / "setup").iterdir()) == []
+
+
+def test_directory_swapped_after_first_use_is_refused(tmp_path: Path) -> None:
+    _posix_only()
+    root = tmp_path / "logs" / "setup"
+    log = SetupLog(root)
+    log.write(OP, "info", "child_exited", exit_code=0)
+    assert log.write_failures == 0
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.rename(root, tmp_path / "logs" / "moved")
+    root.symlink_to(elsewhere, target_is_directory=True)
+    log.write(OP, "info", "child_exited", exit_code=0)
+    assert log.write_failures == 1 and list(elsewhere.iterdir()) == []
+    assert log.read(OP).state == "unavailable"
+
+
+def test_special_files_are_never_opened_or_followed(tmp_path: Path) -> None:
+    _posix_only()
+    root = tmp_path / "setup"
+    root.mkdir()
+    os.mkfifo(root / f"{OP}.jsonl")  # a FIFO: open() would block without O_NONBLOCK
+    log = SetupLog(root)
+    done = threading.Event()
+
+    def attempt() -> None:
+        log.write(OP, "error", "child_exited", exit_code=1)
+        log.read(OP)
+        log._prune(root)
+        done.set()
+
+    thread = threading.Thread(target=attempt, daemon=True)
+    thread.start()
+    assert done.wait(10), "a FIFO blocked the diagnostics"
+    assert log.write_failures == 1 and log.read(OP).state == "unavailable"
+    assert stat.S_ISFIFO(os.lstat(root / f"{OP}.jsonl").st_mode)  # prune left it alone
+    # A directory with the log's name is refused as well.
+    other = "setup_" + "1" * 32
+    (root / f"{other}.jsonl").mkdir()
+    log.write(other, "error", "child_exited", exit_code=1)
+    assert log.write_failures == 2
+
+
+def test_rotation_target_link_is_refused(tmp_path: Path) -> None:
+    _posix_only()
+    root = tmp_path / "setup"
+    log = SetupLog(root, max_file_bytes=300)
+    log.write(OP, "info", "child_exited", exit_code=0)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    (root / f"{OP}.1.jsonl").symlink_to(victim)
+    for _ in range(5):
+        log.write(OP, "info", "child_exited", exit_code=0, detail="r " * 50)
+    assert log.write_failures > 0 and victim.read_text(encoding="utf-8") == "keep"
+    assert os.path.islink(root / f"{OP}.1.jsonl")
+
+
+def test_windows_reparse_attribute_is_refused(tmp_path: Path, monkeypatch) -> None:
+    """Stub: an lstat that reports FILE_ATTRIBUTE_REPARSE_POINT (junction / mount point)."""
+    from types import SimpleNamespace
+
+    from utteran_gui import setup_trace
+
+    root = tmp_path / "logs" / "setup"
+    real_lstat = os.lstat
+
+    def lstat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        info = real_lstat(path, *args, **kwargs)
+        if Path(path) == tmp_path / "logs":
+            return SimpleNamespace(
+                st_mode=info.st_mode, st_file_attributes=0x400, st_size=0, st_mtime=0
+            )
+        return info
+
+    root.mkdir(parents=True)
+    monkeypatch.setattr(setup_trace.os, "lstat", lstat)
+    log = SetupLog(root)
+    log.write(OP, "error", "child_exited", exit_code=1)
+    assert log.write_failures == 1 and list(root.iterdir()) == []
+    assert log.read(OP).state == "unavailable"
+    assert setup_trace._is_reparse(SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=0x400))
+
+
+# P1-1: which tree does an interpreter run? ------------------------------------------------
+
+
+def _origin(python: str, *args: str) -> tuple[int, dict[str, Any]]:
+    completed = subprocess.run(
+        [python, "-I", "-B", str(ROOT / "tools" / "check_runtime_origin.py"), *args],
+        capture_output=True,
+        timeout=60,
+    )
+    return completed.returncode, json.loads(completed.stdout)
+
+
+@pytest.mark.parametrize("role", ["gui", "profile"])
+def test_origin_check_reports_this_tree_and_revision(role: str) -> None:
+    code, body = _origin(sys.executable, "--role", role, "--expect-root", str(ROOT))
+    if not str(Path(body["modules"][next(iter(body["modules"]))]["origin"])).startswith(str(ROOT)):
+        pytest.skip("this interpreter does not import the checkout under test")
+    assert code == 0 and body["ok"] is True and body["isolated"] is True
+    marker = "utteran_gui.setup_trace" if role == "gui" else "utteran.capabilities.smoke"
+    assert body["modules"][marker]["diagnostics_revision"] == 2
+
+
+def test_origin_check_fails_for_another_tree(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    code, body = _origin(sys.executable, "--role", "profile", "--expect-root", str(tmp_path))
+    assert code == 1 and body["ok"] is False
+    assert all(m.get("under_expected_root") is False for m in body["modules"].values())
+    code, body = _origin(sys.executable, "--role", "gui", "--expect-root", str(tmp_path / "x"))
+    assert code == 2 and body == {"ok": False, "error": "expect_root_has_no_src"}
+
+
+def test_origin_check_reads_git_heads_of_worktrees(tmp_path: Path) -> None:
+    sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        import check_runtime_origin as tool
+    finally:
+        sys.path.pop(0)
+    sha = "a" * 40
+    main = tmp_path / "main"
+    (main / ".git" / "refs" / "heads").mkdir(parents=True)
+    (main / ".git" / "HEAD").write_text("ref: refs/heads/topic\n", encoding="utf-8")
+    (main / ".git" / "packed-refs").write_text(f"{sha} refs/heads/topic\n", encoding="utf-8")
+    assert tool.git_head(main) == sha
+    tree = tmp_path / "wt"
+    gitdir = main / ".git" / "worktrees" / "wt"
+    gitdir.mkdir(parents=True)
+    (tree).mkdir()
+    (tree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    (gitdir / "HEAD").write_text("b" * 40 + "\n", encoding="utf-8")
+    assert tool.git_head(tree) == "b" * 40
+    assert tool.git_head(tmp_path / "none") is None

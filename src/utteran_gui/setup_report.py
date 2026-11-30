@@ -13,8 +13,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import ValidationError
-
 from utteran_contracts.setup import SetupOperation
 from utteran_contracts.setup_report import SetupFailureReport
 from utteran_control.errors import ControlError, ErrorCode
@@ -76,6 +74,29 @@ def build_report(
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, Any]:
+    """The report; the stored diagnostics are untrusted and only *add* to the journal.
+
+    If anything read from the log does not fit (it is validated on read, so this is a
+    second line of defence), the answer is rebuilt from the B8 journal alone and marked
+    ``log.state = "partial"``. ``ControlError`` (unknown operation/attempt) propagates.
+    """
+    try:
+        return _build(store, log, operation_id, attempt_id, clock, use_log=True)
+    except ControlError:
+        raise
+    except Exception:
+        return _build(store, log, operation_id, attempt_id, clock, use_log=False)
+
+
+def _build(
+    store: SetupControlStore,
+    log: SetupLog | None,
+    operation_id: str,
+    attempt_id: str | None,
+    clock: Callable[[], datetime],
+    *,
+    use_log: bool,
+) -> dict[str, Any]:
     view: SetupOperation = store.get_setup(operation_id)
     attempts = list(view.attempts)
     if attempt_id is None:
@@ -88,7 +109,9 @@ def build_report(
     target = None if selected is None else selected.id
     journal = [row for row in store.attempt_journal(operation_id) if row[0] == target]
     read = log.read(operation_id) if log is not None else None
-    records = [r for r in (read.records if read else []) if r.get("attempt_id") == target]
+    records = [
+        r for r in (read.records if read and use_log else []) if r.get("attempt_id") == target
+    ]
 
     def last(event: str, step: str | None = None) -> dict[str, Any] | None:
         for record in reversed(records):
@@ -188,25 +211,11 @@ def build_report(
         "log": log_view,
         "generated_at": clock(),
     }
-    try:
-        return SetupFailureReport.model_validate(body).to_wire()
-    except ValidationError:
-        # A private record that does not fit the DTO is dropped, never echoed: keep the
-        # journal-only answer (always valid) and say the log part was not usable.
-        body.update(execution=None, stages=[])
-        if failure is not None:
-            failure.update(
-                stage=None,
-                exception_types=[],
-                detail=None,
-                issues=[],
-                output_summary=[],
-                child_outcome=failure["child_outcome"]
-                if failure["child_outcome"] in (None, "unrecognized")
-                else "unrecognized",
-            )
+    if not use_log and read is not None and read.state not in {"missing", "disabled"}:
         body["log"] = {**log_view, "state": "partial"}
-        return SetupFailureReport.model_validate(body).to_wire()
+    # A record that slipped through validation raises here and the caller retries with
+    # the journal only; that answer has no log-derived field left to fail.
+    return SetupFailureReport.model_validate(body).to_wire()
 
 
 def _plan_targets(store: SetupControlStore, operation_id: str) -> dict[str, str | None]:
@@ -257,7 +266,7 @@ def _failure(
         return None
 
     cause = finished.get("cause") if finished else None
-    if cause not in _FAILURE_CAUSES:
+    if not isinstance(cause, str) or cause not in _FAILURE_CAUSES:
         cause = None
     if cause is None:
         if recovery:

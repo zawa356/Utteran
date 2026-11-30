@@ -73,12 +73,18 @@ def redact_text(
         text = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else str(value)
     except Exception:
         return "<unprintable>"
-    # Bound the work before the regular expressions (a giant message is cut first).
-    text = text[: max(limit, 0) * 4 + 256]
-    text = _clean_characters(text)
-    for secret in sorted(
+    private = sorted(
         {v for v in private_values if isinstance(v, str) and len(v) >= 3}, key=len, reverse=True
-    ):
+    )
+    # Bound the work before the regular expressions (a giant message is cut first). The
+    # cut can split a value: the trailing unbroken run (a possible token start) and any
+    # trailing *prefix* of a private value are dropped, never kept half-redacted.
+    bound = max(limit, 0) * 4 + 256
+    if len(text) > bound:
+        text = re.sub(r"\S+$", "", text[:bound]) + " " + TRUNCATED
+        text = _strip_private_prefix(text[: -len(TRUNCATED) - 1], private) + " " + TRUNCATED
+    text = _clean_characters(text)
+    for secret in private:
         text = text.replace(secret, "<private>")
         # Paths are also printed with the other separator style.
         if "\\" in secret or "/" in secret:
@@ -96,6 +102,18 @@ def redact_text(
     text = _SPACE.sub(" ", text).strip()
     if len(text) > limit:
         text = text[: max(limit - len(TRUNCATED), 0)] + TRUNCATED
+    return text
+
+
+def _strip_private_prefix(text: str, private: list[str]) -> str:
+    """Drop a trailing beginning of a private value that the cut left behind."""
+    for secret in private[:256]:
+        window = secret[:1024]
+        first = window[0]
+        for start in range(max(0, len(text) - len(window)), len(text) - 2):
+            if text[start] == first and window.startswith(text[start:]):
+                text = text[:start]
+                break
     return text
 
 

@@ -37,12 +37,22 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from utteran_contracts.redaction import redact_lines, redact_text
+from utteran_contracts.setup import (
+    EvidenceKind,
+    SetupErrorCode,
+    StepKind,
+    StepReason,
+    StepStatus,
+)
+from utteran_contracts.setup_report import FailureCause
 
 LOGGER = logging.getLogger("utteran_gui.setup_diagnostics")
 
+# Checked by tools/check_runtime_origin.py before a Windows re-run (#101/#102).
+DIAGNOSTICS_REVISION = 2
 LOG_SUBDIR = "setup"
 DEBUG_ENV = "UTTERAN_SETUP_DEBUG"
 MAX_LINE = 16 * 1024
@@ -220,14 +230,14 @@ class OutputTail:
     def lines(self) -> list[str]:
         data = bytes(self._buffer)
         if self.truncated:
-            # Drop the (possibly partial, possibly split UTF-8) first line; one very long
-            # line is kept as its (bounded) end instead.
+            # The first line is cut (and may hold the end of a secret or a split UTF-8
+            # sequence): it is never kept. One single over-long line is dropped entirely.
             cut = data.find(b"\n")
-            if 0 <= cut < len(data) - 1:
-                data = data[cut + 1 :]
+            data = data[cut + 1 :] if cut >= 0 else b""
         text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
         # Progress bars rewrite one line with "\r": keep only the last state of each line.
-        return [line.rsplit("\r", 1)[-1] for line in text.split("\n") if line.strip()]
+        lines = [line.rsplit("\r", 1)[-1] for line in text.split("\n") if line.strip()]
+        return (["<earlier output omitted>"] if self.truncated else []) + lines
 
 
 def summarize_output(
@@ -284,74 +294,270 @@ def _mask_split(lines: list[str]) -> list[str]:
     return out
 
 
+# --------------------------------------------------------------------------- validation
+#
+# Everything read back - the B4 child's trace *and* this module's own JSONL file - is
+# untrusted (a crash, a manual edit, an older build, a hostile process with the same
+# account). Values are accepted only with the expected type, vocabulary and size; free text
+# is redacted again on read. A record or trace that does not fit is dropped, never echoed.
+
+_STEP_ID = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+_ATTEMPT = re.compile(r"^att_[0-9a-f]{32}$")
+_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_STEP_ENTRY = re.compile(r"^[a-z][a-z0-9-]{0,31}:[a-z_]{1,32}$")
+_INT_LIMIT = 2**63
+
+
+def _vocab(alias: Any) -> frozenset[str]:
+    return frozenset(get_args(alias))
+
+
+STEP_KINDS = _vocab(StepKind)
+STEP_REASONS = _vocab(StepReason)
+STEP_STATUSES = _vocab(StepStatus)
+ERROR_CODES = _vocab(SetupErrorCode)
+EVIDENCE_KINDS = _vocab(EvidenceKind)
+CAUSES = _vocab(FailureCause)
+EVENTS = frozenset(
+    {
+        "attempt_started",
+        "attempt_waiting",
+        "attempt_finished",
+        "step_started",
+        "step_finished",
+        "child_started",
+        "child_exited",
+        "child_failed",
+        "child_unconfirmed",
+        "child_long_running",
+        "output_summary",
+        "output_tail",
+        "smoke_result",
+    }
+)
+ATTEMPT_OUTCOMES = frozenset(
+    {"succeeded", "failed", "cancelled", "wait", "unconfirmed", "lost", "inventory_changed"}
+)
+SMOKE_EVIDENCE = frozenset({"none", "recorded", "invalidated"})
+
+
+class Invalid(Exception):
+    """A value of a record/trace does not fit its schema (the record is dropped)."""
+
+
+def _str(value: object, pattern: re.Pattern[str] | None = None, limit: int = 128) -> str:
+    if not isinstance(value, str) or len(value) > limit:
+        raise Invalid
+    if pattern is not None and not pattern.fullmatch(value):
+        raise Invalid
+    return value
+
+
+def _member(value: object, allowed: frozenset[str]) -> str:
+    if not isinstance(value, str) or value not in allowed:
+        raise Invalid
+    return value
+
+
+def _int(value: object, low: int = -_INT_LIMIT, high: int = _INT_LIMIT) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise Invalid
+    return value
+
+
+def _bool(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise Invalid
+    return value
+
+
+def _list(value: object, limit: int) -> list[Any]:
+    if not isinstance(value, list) or len(value) > limit:
+        raise Invalid
+    return value
+
+
+def _text(value: object, limit: int) -> str | None:
+    """Free technical text: redacted again (registered secrets too); empty -> None."""
+    from utteran_gui.security import mask_secrets
+
+    if not isinstance(value, str):
+        raise Invalid
+    cleaned = redact_text(mask_secrets(value), limit=limit)
+    return cleaned or None
+
+
+def _lines(value: object) -> list[str]:
+    from utteran_gui.security import mask_secrets
+
+    items = _list(value, DEBUG_LINES)
+    if not all(isinstance(item, str) for item in items):
+        raise Invalid
+    return redact_lines(
+        _mask_split([mask_secrets(item[: TEXT_LIMIT * 2]) for item in items]),
+        max_lines=DEBUG_LINES,
+        line_limit=TEXT_LIMIT,
+    )
+
+
+def _stages(value: object, *, child: bool) -> list[dict[str, Any]]:
+    result = []
+    for item in _list(value, 32):
+        if not isinstance(item, dict):
+            raise Invalid
+        duration = item.get("ms" if child else "duration_ms")
+        result.append(
+            {
+                "name": _member(item.get("name"), SMOKE_STAGES),
+                "status": _member(item.get("status"), frozenset({"ok", "failed"})),
+                "duration_ms": _int(duration, 0, 10**12),
+            }
+        )
+    return result
+
+
+def _types(value: object) -> list[str]:
+    return [_str(t, _TYPE) for t in _list(value, 4)]
+
+
+def _issues(value: object) -> list[str]:
+    return [_str(i, _ISSUE, 96) for i in _list(value, 16)]
+
+
+# Per-field validators of the JSONL records (unknown fields are dropped, not echoed).
+_FIELDS: dict[str, Callable[[object], Any]] = {
+    "attempt_id": lambda v: _str(v, _ATTEMPT),
+    "step_id": lambda v: _str(v, _STEP_ID),
+    "error_step": lambda v: _str(v, _STEP_ID),
+    "step_kind": lambda v: _member(v, STEP_KINDS),
+    "target": lambda v: _str(v, _SAFE),
+    "status": lambda v: _member(v, STEP_STATUSES),
+    "reason_code": lambda v: _member(v, STEP_REASONS),
+    "evidence": lambda v: _member(v, EVIDENCE_KINDS | SMOKE_EVIDENCE),
+    "error_code": lambda v: _member(v, ERROR_CODES),
+    "cause": lambda v: _member(v, CAUSES),
+    "outcome": lambda v: _member(v, ATTEMPT_OUTCOMES),
+    "waiting_reason": lambda v: _str(v, _CODE),
+    "control_code": lambda v: _str(v, _CODE),
+    "child_outcome": lambda v: _member(v, CHILD_OUTCOMES | {"unrecognized"}),
+    "trace_outcome": lambda v: _member(v, CHILD_OUTCOMES | {"unrecognized"}),
+    "stage": lambda v: _member(v, SMOKE_STAGES),
+    "stages": lambda v: _stages(v, child=False),
+    "exception_type": lambda v: _str(v, _TYPE),
+    "exception_types": _types,
+    "issues": _issues,
+    "detail": lambda v: _text(v, DETAIL_LIMIT),
+    "lines": _lines,
+    "execution": lambda v: _execution(v),
+    "exit_code": lambda v: _int(v, -(2**31), 2**32 - 1),
+    "errno": lambda v: _int(v, -(2**31), 2**31),
+    "winerror": lambda v: _int(v, -(2**31), 2**32 - 1),
+    "elapsed_ms": lambda v: _int(v, 0, 10**12),
+    "stdout_bytes": lambda v: _int(v, 0),
+    "stderr_bytes": lambda v: _int(v, 0),
+    "protocol_valid": _bool,
+    "trace_present": _bool,
+    "truncated": _bool,
+    "debug": _bool,
+    "diarization": _bool,
+    "profile_kind": lambda v: _member(v, frozenset({"cpu", "cuda", "intel", "vulkan"})),
+    "recipe_id": lambda v: _str(v, _SAFE),
+    "model_ref": lambda v: _str(v, _SAFE, 232),
+    "engine": lambda v: _str(v, _SAFE),
+    "steps": lambda v: [_str(x, _STEP_ENTRY, 64) for x in _list(v, 64)],
+}
+
+
+def _execution(value: object) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise Invalid
+    return clean_execution(value)
+
+
+def validate_record(raw: object, operation_id: str) -> dict[str, Any] | None:
+    """One stored JSONL record, re-validated and re-redacted; ``None`` = drop it."""
+    try:
+        if not isinstance(raw, dict) or raw.get("v") != 1:
+            return None
+        if raw.get("operation_id") != operation_id:
+            return None
+        record: dict[str, Any] = {
+            "v": 1,
+            "ts": _str(raw.get("ts"), None, 40),
+            "level": _member(raw.get("level"), frozenset(_LEVELS)),
+            "event": _member(raw.get("event"), EVENTS),
+            "operation_id": operation_id,
+        }
+        datetime.fromisoformat(record["ts"])
+        for key, check in _FIELDS.items():
+            if key in raw and raw[key] is not None:
+                record[key] = check(raw[key])
+        return record
+    except (Invalid, ValueError, TypeError, RecursionError):
+        return None
+
+
 # --------------------------------------------------------------------------- child trace
 
 
 def read_child_trace(work_dir: Path) -> dict[str, Any] | None:
-    """Read and validate the B4 smoke child's private record (after the child exited)."""
-    path = work_dir / CHILD_TRACE_NAME
+    """Read and validate the B4 smoke child's private record (after the child exited).
+
+    Best effort: any problem (missing, not a regular file, too large, unreadable, invalid)
+    is "no trace" - it never raises and never changes the setup result.
+    """
     try:
-        info = os.lstat(path)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > CHILD_TRACE_LIMIT:
-            return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-        descriptor = os.open(path, flags)
-        with os.fdopen(descriptor, "rb") as handle:
-            data = handle.read(CHILD_TRACE_LIMIT + 1)
-    except OSError:
+        path = work_dir / CHILD_TRACE_NAME
+        data = _read_regular(path, CHILD_TRACE_LIMIT)
+        return None if data is None else parse_child_trace(data)
+    except Exception:
         return None
-    return parse_child_trace(data)
 
 
 def parse_child_trace(data: bytes) -> dict[str, Any] | None:
-    if len(data) > CHILD_TRACE_LIMIT:
-        return None
+    """Validate the child trace; ``None`` when the core record is unusable.
+
+    The protocol line (stdout) stays the authority for success/failure; this only adds
+    diagnostics, so a malformed optional part is dropped field by field.
+    """
     try:
+        if not isinstance(data, bytes) or len(data) > CHILD_TRACE_LIMIT:
+            return None
         raw = json.loads(data.decode("utf-8"))
-    except (UnicodeError, ValueError):
+        if not isinstance(raw, dict) or raw.get("schema_version") != 1:
+            return None
+        result: dict[str, Any] = {"child_outcome": outcome_code(raw.get("outcome"))}
+        optional: dict[str, Callable[[object], Any]] = {
+            "evidence": lambda v: _member(v, SMOKE_EVIDENCE),
+            "stage": lambda v: _member(v, SMOKE_STAGES),
+            "elapsed_ms": lambda v: _int(v, 0, 10**12),
+            "stages": lambda v: _stages(v, child=True),
+            # Item by item: one bad entry does not drop the valid ones.
+            "issues": lambda v: [
+                i for i in _list(v, 64)[:16] if isinstance(i, str) and _ISSUE.fullmatch(i)
+            ],
+            "execution": _execution,
+        }
+        for key, check in optional.items():
+            try:
+                result[key] = check(raw[key]) if raw.get(key) is not None else None
+            except Invalid:
+                result[key] = None
+        exception = raw.get("exception")
+        if isinstance(exception, dict):
+            raw_types = exception.get("types")
+            if isinstance(raw_types, list):
+                result["exception_types"] = [
+                    t for t in raw_types[:4] if isinstance(t, str) and _TYPE.fullmatch(t)
+                ]
+            detail = exception.get("detail")
+            result["detail"] = _text(detail, DETAIL_LIMIT) if isinstance(detail, str) else None
+        for key in ("stages", "issues"):
+            if result.get(key) is None:
+                result[key] = []
+        return result
+    except (Invalid, ValueError, TypeError, RecursionError, UnicodeError):
         return None
-    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
-        return None
-    outcome = raw.get("outcome")
-    result: dict[str, Any] = {
-        "child_outcome": outcome_code(outcome),
-        "evidence": raw.get("evidence")
-        if raw.get("evidence") in {"none", "recorded", "invalidated"}
-        else None,
-        "stage": raw.get("stage") if raw.get("stage") in SMOKE_STAGES else None,
-        "elapsed_ms": _ms(raw.get("elapsed_ms")),
-    }
-    stages = []
-    raw_stages = raw.get("stages")
-    for item in raw_stages if isinstance(raw_stages, list) else []:
-        if (
-            isinstance(item, dict)
-            and item.get("name") in SMOKE_STAGES
-            and item.get("status") in {"ok", "failed"}
-            and _ms(item.get("ms")) is not None
-        ):
-            stages.append(
-                {"name": item["name"], "status": item["status"], "duration_ms": _ms(item["ms"])}
-            )
-    result["stages"] = stages[:32]
-    exception = raw.get("exception")
-    if isinstance(exception, dict):
-        raw_types = exception.get("types")
-        types = raw_types if isinstance(raw_types, list) else []
-        result["exception_types"] = [t for t in types if isinstance(t, str) and _TYPE.fullmatch(t)][
-            :4
-        ]
-        detail = exception.get("detail")
-        result["detail"] = (
-            redact_text(detail, limit=DETAIL_LIMIT) or None if isinstance(detail, str) else None
-        )
-    raw_issues = raw.get("issues")
-    issues = raw_issues if isinstance(raw_issues, list) else []
-    result["issues"] = [i for i in issues if isinstance(i, str) and _ISSUE.fullmatch(i)][:16]
-    execution = raw.get("execution")
-    if isinstance(execution, dict):
-        result["execution"] = clean_execution(execution)
-    return result
 
 
 def clean_execution(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -362,7 +568,12 @@ def clean_execution(values: Mapping[str, Any]) -> dict[str, Any]:
         allowed = (
             isinstance(value, bool)
             or value is None
-            or (isinstance(value, int) and key == "device_index" and 0 <= value <= 64)
+            or (
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and key == "device_index"
+                and 0 <= value <= 64
+            )
             or (isinstance(value, str) and _SAFE.fullmatch(value) is not None)
         )
         if allowed:
@@ -376,22 +587,99 @@ def outcome_code(value: object) -> str | None:
     return value if isinstance(value, str) and value in CHILD_OUTCOMES else "unrecognized"
 
 
-def _ms(value: object) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return min(value, 10**12)
+# --------------------------------------------------------------------------- file system
+#
+# Reuses the policy of the existing admission/worksets checks: every path component is
+# lstat-ed and a symlink or (Windows) reparse point anywhere refuses the path; only regular
+# files are opened, without following a final link (O_NOFOLLOW where available) and without
+# blocking on a FIFO (O_NONBLOCK), and the opened descriptor is checked again (fstat: same
+# file, regular). This narrows, but does not eliminate, races with a same-account process;
+# no Windows ACL is set or verified here.
+
+_REPARSE = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)
 
 
-# --------------------------------------------------------------------------- the log
+def _is_reparse(info: os.stat_result) -> bool:
+    attributes = getattr(info, "st_file_attributes", 0) or 0
+    return stat.S_ISLNK(info.st_mode) or bool(attributes & _REPARSE)
 
 
 def _is_link(path: Path) -> bool:
     try:
-        info = os.lstat(path)
+        return _is_reparse(os.lstat(path))
     except FileNotFoundError:
         return False
-    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & reparse)
+
+
+def _chain_is_safe(path: Path) -> bool:
+    """No component of ``path`` (itself and every ancestor that exists) is a link."""
+    for component in (path, *path.parents):
+        try:
+            info = os.lstat(component)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        if _is_reparse(info):
+            return False
+        if component != path and not stat.S_ISDIR(info.st_mode):
+            return False
+    return True
+
+
+def _regular_or_absent(path: Path) -> os.stat_result | None:
+    """``None`` if absent; the lstat of a regular, non-link file; else ``OSError``."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if _is_reparse(info) or not stat.S_ISREG(info.st_mode):
+        raise OSError("not a regular file")
+    return info
+
+
+def _same_regular(descriptor: int, expected: os.stat_result | None) -> None:
+    opened = os.fstat(descriptor)
+    if not stat.S_ISREG(opened.st_mode):
+        raise OSError("not a regular file")
+    if expected is not None and (opened.st_dev, opened.st_ino) != (
+        expected.st_dev,
+        expected.st_ino,
+    ):
+        raise OSError("file replaced while opening")
+
+
+def _read_regular(path: Path, limit: int) -> bytes | None:
+    """At most ``limit + 1`` bytes of a regular file that is not a link, else ``None``."""
+    if not _chain_is_safe(path.parent):
+        return None
+    try:
+        expected = _regular_or_absent(path)
+    except OSError:
+        return None
+    if expected is None or expected.st_size > limit:
+        return None
+    descriptor = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY)
+    try:
+        _same_regular(descriptor, expected)
+        chunks: list[bytes] = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(descriptor, min(remaining, 64 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.close(descriptor)
+    data = b"".join(chunks)
+    return None if len(data) > limit else data
+
+
+# --------------------------------------------------------------------------- the log
 
 
 @dataclass
@@ -416,7 +704,7 @@ class SetupLog:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _writes: int = 0
     _warned: bool = False
-    _ready: bool = False
+    _pruned: bool = False
 
     @classmethod
     def for_data_root(cls, logs: Path, **kwargs: Any) -> SetupLog:
@@ -428,28 +716,35 @@ class SetupLog:
 
     # ------------------------------------------------------------------ write
 
-    def _directory(self) -> Path | None:
+    def _directory(self, *, create: bool) -> Path | None:
+        """The log directory, re-checked on *every* use (a later swap is refused too)."""
         root = self.root
-        if root is None:
+        if root is None or not _chain_is_safe(root):
             return None
-        if self._ready:
-            return root if not _is_link(root) else None
         try:
-            if _is_link(root) or (root.parent.exists() and _is_link(root.parent)):
-                return None
-            root.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if _is_link(root) or not root.is_dir():
-                return None
-            with contextlib.suppress(OSError):
-                os.chmod(root, 0o700)
+            if create:
+                root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = os.lstat(root)
         except OSError:
             return None
-        self._ready = True
-        self._prune(root)
+        if _is_reparse(info) or not stat.S_ISDIR(info.st_mode) or not _chain_is_safe(root):
+            return None
+        if create and os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.chmod(root, 0o700)
+        if create and not self._pruned:
+            self._pruned = True
+            self._prune(root)
         return root
 
     def write(self, operation_id: str, level: str, event: str, **fields: Any) -> None:
         """Append one record. Never raises; a failure is counted (and logged once)."""
+        try:
+            self._write(operation_id, level, event, **fields)
+        except Exception as exc:  # diagnostics are best effort
+            self._failed(type(exc).__name__)
+
+    def _write(self, operation_id: str, level: str, event: str, **fields: Any) -> None:
         if level == "debug" and not self.debug:
             return
         if not _OPERATION.fullmatch(operation_id) or level not in _LEVELS:
@@ -465,39 +760,31 @@ class SetupLog:
             if value is not None:
                 record[key] = _clean(value, DETAIL_LIMIT if key in _DETAIL_KEYS else TEXT_LIMIT)
         self._mirror(level, record)
-        try:
-            line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
-            if len(line.encode("utf-8")) > MAX_LINE:
-                trimmed = {k: record[k] for k in ("v", "ts", "level", "event", "operation_id")}
-                trimmed.update(
-                    {k: record[k] for k in _APP_LOG_FIELDS if k in record and k in fields}
-                )
-                trimmed["truncated"] = True
-                line = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
-            data = (line + "\n").encode("utf-8")
-        except (TypeError, ValueError):
-            self._failed("encode")
-            return
+        line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        if len(line.encode("utf-8")) > MAX_LINE:
+            trimmed = {k: record[k] for k in ("v", "ts", "level", "event", "operation_id")}
+            trimmed.update({k: record[k] for k in _APP_LOG_FIELDS if k in record and k in fields})
+            trimmed["truncated"] = True
+            line = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
+        data = (line + "\n").encode("utf-8")
         with self._lock:
             try:
-                directory = self._directory()
+                directory = self._directory(create=True)
                 if directory is None:
                     raise OSError("setup diagnostics directory unavailable")
                 path = directory / f"{operation_id}.jsonl"
-                if _is_link(path):
-                    raise OSError("refusing a linked diagnostics file")
-                with contextlib.suppress(FileNotFoundError):
-                    if os.lstat(path).st_size + len(data) > self.max_file_bytes:
-                        os.replace(path, directory / f"{operation_id}.1.jsonl")
-                flags = (
-                    os.O_WRONLY
-                    | os.O_APPEND
-                    | os.O_CREAT
-                    | getattr(os, "O_NOFOLLOW", 0)
-                    | getattr(os, "O_BINARY", 0)
-                )
+                current = _regular_or_absent(path)
+                if current is not None and current.st_size + len(data) > self.max_file_bytes:
+                    rotated = directory / f"{operation_id}.1.jsonl"
+                    _regular_or_absent(rotated)  # never replace a link / special file
+                    os.replace(path, rotated)
+                    current = None
+                flags = os.O_WRONLY | os.O_APPEND | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY
+                if current is None:
+                    flags |= os.O_CREAT | os.O_EXCL  # a racing creator makes this fail
                 descriptor = os.open(path, flags, 0o600)
                 try:
+                    _same_regular(descriptor, current)
                     os.write(descriptor, data)
                 finally:
                     os.close(descriptor)
@@ -511,7 +798,8 @@ class SetupLog:
         self.write_failures += 1
         if not self._warned:
             self._warned = True
-            LOGGER.warning("setup diagnostics could not be written (%s)", kind)
+            with contextlib.suppress(Exception):
+                LOGGER.warning("setup diagnostics could not be written (%s)", kind)
 
     @staticmethod
     def _mirror(level: str, record: Mapping[str, Any]) -> None:
@@ -529,15 +817,18 @@ class SetupLog:
             )
 
     def _prune(self, directory: Path) -> None:
+        """Retention by age, then by total size and count (periodic, not an instant cap)."""
         with contextlib.suppress(OSError):
+            if not _chain_is_safe(directory):
+                return
             cutoff = (self.clock() - timedelta(days=self.retention_days)).timestamp()
             entries: list[tuple[float, int, Path]] = []
             for entry in os.scandir(directory):
-                if not _FILE.fullmatch(entry.name) or entry.is_symlink():
+                if not _FILE.fullmatch(entry.name):
                     continue
                 info = entry.stat(follow_symlinks=False)
-                if not stat.S_ISREG(info.st_mode):
-                    continue
+                if _is_reparse(info) or not stat.S_ISREG(info.st_mode):
+                    continue  # never follow or delete a link / special file
                 if info.st_mtime < cutoff:
                     with contextlib.suppress(OSError):
                         os.unlink(entry.path)
@@ -554,6 +845,7 @@ class SetupLog:
     # ------------------------------------------------------------------ read
 
     def read(self, operation_id: str) -> ReadResult:
+        """Validated records of one operation (oldest first). Never raises."""
         if self.root is None:
             return ReadResult([], "disabled")
         if not _OPERATION.fullmatch(operation_id):
@@ -563,44 +855,45 @@ class SetupLog:
         found = False
         with self._lock:
             try:
-                if _is_link(self.root):
+                if not _chain_is_safe(self.root):
                     return ReadResult([], "unavailable")
-                # A root (or a parent) that exists but is not a directory cannot hold the
-                # log: "unavailable", the same on every platform (Windows reports ENOENT).
-                blocked = next((p for p in (self.root, *self.root.parents) if p.exists()), None)
-                if blocked is not None and not blocked.is_dir():
+                try:
+                    info = os.lstat(self.root)
+                except FileNotFoundError:
+                    return ReadResult([], "missing")
+                if _is_reparse(info) or not stat.S_ISDIR(info.st_mode):
                     return ReadResult([], "unavailable")
                 for name in (f"{operation_id}.1.jsonl", f"{operation_id}.jsonl"):
                     path = self.root / name
                     try:
-                        info = os.lstat(path)
-                    except FileNotFoundError:
-                        continue
-                    if not stat.S_ISREG(info.st_mode):
+                        present = _regular_or_absent(path)
+                    except OSError:
                         return ReadResult([], "unavailable")
+                    if present is None:
+                        continue
                     found = True
-                    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-                    descriptor = os.open(path, flags)
-                    with os.fdopen(descriptor, "rb") as handle:
-                        data = handle.read(READ_LIMIT)
+                    data = _read_regular(path, READ_LIMIT)
+                    if data is None:
+                        invalid += 1  # too large or replaced: not read at all
+                        continue
                     for raw in data.split(b"\n"):
                         if not raw.strip():
                             continue
-                        try:
-                            item = json.loads(raw.decode("utf-8"))
-                        except (UnicodeError, ValueError):
+                        if len(raw) > MAX_LINE:
                             invalid += 1
                             continue
-                        if (
-                            isinstance(item, dict)
-                            and item.get("v") == 1
-                            and item.get("operation_id") == operation_id
-                        ):
-                            records.append(item)
-                        else:
+                        try:
+                            parsed = json.loads(raw.decode("utf-8"))
+                        except (UnicodeError, ValueError, RecursionError):
                             invalid += 1
-            except OSError:
-                return ReadResult(records, "unavailable", invalid)
+                            continue
+                        record = validate_record(parsed, operation_id)
+                        if record is None:
+                            invalid += 1
+                        else:
+                            records.append(record)
+            except Exception:
+                return ReadResult([], "unavailable", invalid)
         if not found:
             return ReadResult([], "missing")
         return ReadResult(records, "partial" if invalid else "available", invalid)
