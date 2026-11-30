@@ -9,6 +9,45 @@
 - **対象:** `--next-ui-v1`（`v1-dev`）の表示層だけ。旧`--next-ui`（legacy形）、既定GUI、CLI、Python、API schema/client、B4〜B9、domain/store、
   Setup（`SetupWizard.vue`/`SetupCard.vue`/`api/setup.ts`/`domain/v1/setup.ts`/Setupのi18nキー）は変更していない。
 
+## 00. 最終レビュー修正（2026-11-30）
+
+- **正本:** [#97 comment 7265023681](https://github.com/zawa356/Utteran/pull/97#issuecomment-7265023681)・[review 6105503402](https://github.com/zawa356/Utteran/pull/97#pullrequestreview-6105503402)。基点 `49910cf`。版は0.1.72据え置き。Python・API schema・B4〜B9は**変更なし**（frontendと本文書のみ）。
+- **方針:** UIの再設計はしない。説明は最小、Vuetify標準部品、B4の範囲（identity＋実効設定digest）は緩めない。
+
+### 00.1 指摘の対応表
+
+| 指摘 | 対応 | 検証 |
+|---|---|---|
+| **P1** 変更した実効設定のB4 readiness/再検証 | 開始が`execution_unavailable`で止まった時だけ、**その実効設定そのもの**（入力・設定・Policy版で識別、`scopeKey`）をreadiness（読取のみ）に問い合わせ、検証可能な候補があれば「動作を確認…」→ B8 plan（`verification_settings`＝実効設定、別モデル/話者分離は必要なmodel_refsだけ）→ 変更内容・トークン不足・同意 → 明示の開始 → operation（キュー停止時は明示再開）→ 同じ設定を再readiness。readyになっても**自動投入しない**（もう一度「開始」）。既に証拠がある設定は何も出さず1クリックのまま（既存証拠の再利用）。複数ファイルで設定が異なる場合は拒否された`/files/{i}`の設定だけを1つずつ。`auto`エンジンや未対応モデルは検証を提案せず理由＋「セットアップを開く」。結果のunknown・失敗・取消は既存Setupと同じ規則（再照合・再試行のみ） | Vitest `setup.test.ts` #96 P1×3（実効設定でreadiness/plan、呼出元の後変更が影響しない、verify解除で破棄、検証成功後に同じ設定を再確認）。E2E **FR-01**（言語だけ変更→拒否→検証→ready→手動開始、jobs/plan/operationのPOST数で自動送信なしを確認）・**FR-04**（2ファイル・異なる設定で1 scopeだけ検証→バッチ開始） |
+| **P2-1** バッチ/再実行の警告と実際のモデル・デバイス | バッチは各ファイルに「実行: エンジン・モデル・デバイス（精度）」と解決の警告、警告があれば投入前に停止し「この内容で開始」。再実行ダイアログも同じ表示。stale/期限切れは「開始」を再表示（stale送信不可のまま） | E2E FR-04（警告時の明示投入分岐）、既存 s5b/s5e |
+| **P2-2** Normalは表示中の行だけ | Normalの設定・出力先は表示中ファイルの行だけに書く（共通・他の行・投入済みsnapshotは不変）。ファイルがない時は既定値を読取専用で表示。Normalで新しく追加したファイルは直前に表示していたファイルの設定と出力先を引き継ぐ（自分の設定を持つ行は上書きしない）。共通既定の出力先はExpert ②共通・出力／設定画面 | Vitest `inputCollection.test.ts`（行だけ変更・継承1回・既存行は上書きなし）。E2E **FR-02**（言語・出力先の継承、Expert共通は不変） |
+| **P2-3** 候補と連動グループの整合 | エンジンは自動・faster-whisper・whisper.cppのみ（GenAIはworker未実装）。whisper.cppのvariant（Vulkan／OpenVINO＋Vulkan／OpenVINO(CPU)）を追加。モデル候補はエンジン別（whisper.cpp＝native、faster-whisper＝worker、自動＝両方）、エンジン変更で候補外のモデルは同じ層で先頭候補へ。下位の層（Preset・共通）に別エンジンの設定がある時、そのエンジンは**無効化して理由を表示**（他の層を黙って削除しない）。有効な構成へは共通の変更または別Presetで | E2E **FR-05** |
+| **P2-4** 複数選択の混在 | 形式は各行の集合への**追加/解除**（全/一部/なし。一部は−アイコン、`data-state`）。全置換はしない。いずれかの行が空になる解除は拒否して短く表示。話者数は各leafの混在を「混在」placeholderで表示、モード変更は同じモードの行を保持。投入済み・unknownの行（legacy台帳でロック）は変更せず「n件は投入済みのため変更しません」 | Vitest `inputCollection.test.ts`（ロック行は不変）。E2E **FR-03**（一部→追加で全、他形式保持、空集合拒否） |
+| 補足: 標準Setupのモデル変更 | 標準の「モデルを変更…」でworkerモデルを選択（計画・検証設定に反映） | E2E **FR-06** |
+| 補足: §0.2 GenAI最大トークン／§0.7 | §0.2を訂正、§0.7を歴史記録と明記 | 本文書 |
+
+注: v1形では投入済みジョブの設定はサーバー側snapshotで凍結され（B7）、行を編集しても次の投入にだけ効く（stale検出で確認済みの内容との差を示す）。ロック表示はlegacy台帳でロックされた行が対象。
+
+### 00.2 文言監査（追加分）
+
+| 対象 | 判断 |
+|---|---|
+| `ui3.verify.needed`（「この設定（{model}・{device}）の動作確認が必要です。」）／`ui3.verify.plan`／`ui3.verify.start`／`ui3.verify.ready`／`ui3.verify.openSetup` | 状態＋具体的な次の操作（必要な時だけ表示） |
+| `ui3.field.engineConflict`／`ui3.field.formatsEmpty`／`ui3.inspector.locked` | 維持（操作できない理由を短く） |
+| `ui3.batch.review` | 維持（警告がある時だけ） |
+| `ui3.setup.changeModel` | 操作名のみ |
+
+### 00.3 独立レビューと対応
+
+（§00.5の結果とあわせて記載）
+
+### 00.4 残件（総合CONDITIONAL、#96はcloseしない）
+
+- **NOT_RUN（実機）:** 新UIでの差分実機受入（WebView2、Intel/CPU/CUDA）: 初回Setup → Normalで設定変更 → 必要な検証 → 実推論成功。本修正の検証経路はheadless Chromium＋合成B4証拠のみで、実機でのPASSとはしない。
+- 導入済みモデルの動的一覧（B4公開APIが必要、G-01）。候補は形式検査＋エンジン別の固定一覧。
+- Aboutの版表示、診断出力・修復・初期化（安全契約なし）。
+- `auto`エンジンの実効設定は検証対象にできない（B4範囲がdigest単位のため）。Setupまたは具体的なエンジン指定で対応。
+
 ## 0. 後半実装（2026-11-29、Intel受入後）
 
 - **同期:** #95最終HEAD `a56dcf3360d2c202fac27e5f6a22abf1ef027ce0` を通常merge（merge commit `4ef2c00`）。共通祖先`4d07f07`、重複は日英辞書のみで**競合なし**（自動merge、Vitest 685件で確認）。#95のIntel修正・Gの文言・SetupController/試験は保持。force pushなし。
@@ -28,7 +67,8 @@
 ### 0.2 設定基盤（Normal/Expert共通）
 
 - **値の正本:** Preset（版固定）→ 共通差分（`library.screen`: 言語・形式＋`leaves`）→ ファイル差分（行`overrides`＋`leaves`）。B5へは差分だけを送り（`commonOverrides`/`fileOverrides`）、B5 validationの実効設定と一致しない場合は従来どおり送信しない。
-- **編集できる項目（B5登録leaf、バックエンド対応済み）:** 音声認識＝エンジン・モデル・言語・計算精度（faster-whisper）・VAD・ビーム幅・単語時刻・前文脈／プロンプト・用語集＝初期プロンプト・用語集（共通はPresetの版、ファイル別はE-A）／話者分離＝ON/OFF・話者数（自動/人数/範囲）・デバイス・メモリ保護／出力＝形式・話者名・改行・SRT BOM・出力先／詳細＝whisper.cppのスレッド・温度・しきい値、OpenVINO GenAIの最大トークン（**そのエンジンの時だけ表示**）、後処理（結合間隔・話者切替・区切り）、Preset/Policy・実行環境。
+- **編集できる項目（B5登録leaf、バックエンド対応済み）:** 音声認識＝エンジン・モデル・言語・計算精度（faster-whisper）・VAD・ビーム幅・単語時刻・前文脈／プロンプト・用語集＝初期プロンプト・用語集（共通はPresetの版、ファイル別はE-A）／話者分離＝ON/OFF・話者数（自動/人数/範囲）・デバイス・メモリ保護／出力＝形式・話者名・改行・SRT BOM・出力先／詳細＝whisper.cppのvariant・スレッド・温度・しきい値（**そのエンジンの時だけ表示**）、後処理（結合間隔・話者切替・区切り）、Preset/Policy・実行環境。
+- **エンジン（最終レビューで訂正）:** 選択肢は自動・faster-whisper・whisper.cpp。OpenVINO GenAIはworkerに実装がなく選択肢にも項目にも出さない（最大トークンは§0.6で削除済み。本節の旧記述は誤り）。whisper.cppの「OpenVINO」はvariant（`/asr/whisper_cpp/variant`: vulkan／openvino_vulkan／openvino）で、GenAIとは別経路。
 - **作業セット:** 共通/ファイルの追加leafを`settings`（任意・正規化・B5 overrideと同じ検証）として保存・復元（`worksets_model.py`、schema再生成）。既存の保存状態はそのまま読める。
 - **非互換構成:** 別エンジンの項目は表示しない。B5の意味検査（例: 非アクティブなエンジン設定、話者分離と単語時刻never）は投入前の確認で止まり理由を表示。モデルは候補＋手入力（形式検査のみ）で、実行可否はB4/B7が判定（readyを偽装しない）。
 
@@ -85,7 +125,7 @@
 | P2: unknownの影響文の削除 | 「この画面を閉じると再照合できなくなります」に短縮して維持 |
 | nit | Presetと同じ値の共通差分は保持しない、`/output/speaker_labels`（map leaf）の復元を受理、後処理の上限をB5に合わせて撤廃。行ロック時の通知・Aboutの版表示は残件 |
 
-### 0.7 後半の試験結果（Linux cloud・headless Chromium・合成store/runner、HEAD `51ba9a1`）
+### 0.7 後半の試験結果（**歴史記録**: 後半実装時点、HEAD `51ba9a1`。最新は§00.5）
 
 | ゲート | 結果 |
 |---|---|
