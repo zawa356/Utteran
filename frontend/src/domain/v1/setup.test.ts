@@ -557,6 +557,30 @@ describe("SetupController", () => {
     controller.dispose();
   });
 
+  it("#96 review: a verification of a start's settings ends with its discarded plan; Setup plans its own choice again", async () => {
+    const policy: PolicyV1 = { id: "pol_e", revision: 1, name: "p", mode: "auto", allowedProfileIds: ["cpu"], objective: "balanced", fallback: "none" };
+    const { api, controller } = make({ preset: null, policy });
+    await controller.prepareVerification("cpu", defaultSettings("large-v3"));
+    await controller.discardPlan();
+    expect(controller.verificationTarget()).toBeNull();
+    expect(controller.store.get().mode).toBe("standard");
+    // a failed plan leaves it behind until Setup opens
+    api.planResult = new ApiError({ kind: "network", outcomeUnknown: false });
+    await controller.prepareVerification("cpu", defaultSettings("large-v3"));
+    expect(controller.verificationTarget()).not.toBeNull();
+    controller.leaveScopedVerification();
+    expect(controller.verificationTarget()).toBeNull();
+    expect(controller.store.get().mode).toBe("standard");
+  });
+
+  it("#96 review: a model chosen in the standard setup is never replaced by a later detection", async () => {
+    const { api, controller } = make();
+    controller.edit({ primary: "large-v3", models: ["large-v3"] });
+    api.diag = diagnostics("completed", "cuda");
+    await controller.loadDiagnostics();
+    expect(controller.store.get().choice).toMatchObject({ primary: "large-v3", models: ["large-v3"] });
+  });
+
   it("plans Intel Vulkan or OpenVINO and freezes speaker options in the verified preset", () => {
     const choice = {
       profile: "intel", models: ["base"], primary: "base", variant: "openvino_vulkan",

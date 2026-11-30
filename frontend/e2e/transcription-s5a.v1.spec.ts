@@ -141,7 +141,9 @@ test("single job: check (validation + resolution) → submit → accepted ≠ st
   await expect(app.getByTestId("v1-queue-dispatch")).toContainText(/停止中/);
   expect((await serverJobs(request)).length).toBe(before + 1);
   const body = JSON.parse(seen.find((r) => line(r) === "POST /api/v1/jobs")!.postData()!);
-  expect(body.editing_session.common_overrides).toEqual([{ path: "/asr/language", value: "en" }]);
+  // #96 P2-2: Normal edits only the file on screen — a file override, never the common value.
+  expect(body.editing_session.common_overrides).toEqual([]);
+  expect(body.editing_session.files[0].overrides).toEqual([{ path: "/asr/language", value: "en" }]);
   expect(body.editing_session.files[0].input_path).toBe(input("meeting.wav"));
   expect(body.editing_session.files[0].client_file_id).toMatch(/^f-[0-9a-f]{24}$/);
   await app.waitForTimeout(1500);

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "../../composables/core";
+import { useStore } from "../../composables/useStore";
 import { useV1 } from "../../composables/v1";
 import { applies, CATEGORIES, type Category, commonEffective, FIELDS, rowEffective } from "../../domain/v1/settingFields";
 import { summarize } from "../../domain/v1/settings";
@@ -20,6 +21,7 @@ import V1SettingField, { type FieldTarget } from "../transcribe/V1SettingField.v
  */
 type Target = "common" | "selection";
 const { core, library, inputs } = useV1();
+const gate = useStore(core.gate.store);
 const { t } = useI18n();
 const selectedRows = computed(() => inputs.value.rows.filter((r) => r.selected));
 const selected = computed(() => selectedRows.value.length);
@@ -36,6 +38,7 @@ const ids = computed(() => selectedRows.value.map((r) => r.clientFileId));
 /** Selected files that keep their frozen settings (submitted or with an unknown outcome). */
 const locked = computed(() => {
   void inputs.value;
+  void gate.value;
   return ids.value.length - core.inputs.editableRows(ids.value).length;
 });
 

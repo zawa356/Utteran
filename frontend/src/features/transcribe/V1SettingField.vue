@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { mdiCheck, mdiMinus, mdiUndoVariant } from "@mdi/js";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
+import { useStore } from "../../composables/useStore";
 import { useCodeText, useV1 } from "../../composables/v1";
 import type { LeafValue } from "../../domain/v1/settings";
 import {
@@ -30,6 +31,8 @@ import type { MessageKey } from "../../i18n";
 export type FieldTarget = { kind: "common" } | { kind: "rows"; ids: readonly string[] } | { kind: "file"; id: string };
 const props = defineProps<{ def: FieldDef; target: FieldTarget; readonly?: boolean }>();
 const { core, v1, library, inputs } = useV1();
+// The admission ledger decides which rows are locked: follow it too, not only the rows.
+const gate = useStore(core.gate.store);
 const { t } = useCodeText();
 
 const preset = computed(() => library.value.preset.item);
@@ -48,6 +51,7 @@ const view = computed<ValueView>(() => {
 /** Rows that may change (accepted/unknown rows keep their frozen values). */
 const editable = computed(() => {
   void inputs.value;
+  void gate.value;
   const ids = new Set(core.inputs.editableRows(rows.value.map((r) => r.clientFileId)));
   return rows.value.filter((r) => ids.has(r.clientFileId));
 });
@@ -95,7 +99,13 @@ function switchEngine(engine: string) {
   const current = toRows.value
     ? rows.value.map((r) => String(((rowEffective(common.value!, r).asr as Record<string, unknown>) ?? {}).model))
     : [String((((common.value ?? {}) as Record<string, Record<string, unknown>>).asr ?? {}).model)];
-  if (current.some((m) => !choices.includes(m))) writeTo("/asr/model", choices[0]);
+  if (!toRows.value) {
+    if (current.some((m) => !choices.includes(m))) writeTo("/asr/model", choices[0]);
+    return;
+  }
+  // Only the rows whose model does not fit the new engine change; a valid model stays.
+  const invalid = rows.value.filter((_, i) => !choices.includes(current[i]!)).map((r) => r.clientFileId);
+  if (invalid.length > 0) writeTo("/asr/model", choices[0], invalid);
 }
 function reset() {
   for (const path of props.def.kind === "speakers" ? SPEAKER_PATHS : [props.def.path]) writeTo(path, undefined);
@@ -152,6 +162,8 @@ const numberError = computed(() => {
 // ---- formats (at least one). With several files each file keeps its own set: a chip adds the
 // format to every file that lacks it, or (when every file has it) removes it from each.
 const formatError = ref(false);
+// A refusal belongs to the files it was shown for.
+watch(() => rows.value.map((r) => r.clientFileId).join("|"), () => (formatError.value = false));
 const formatSets = computed<readonly (readonly string[])[]>(() => {
   if (!common.value) return [];
   if (!toRows.value) return [Array.isArray(view.value.value) ? (view.value.value as readonly string[]) : []];

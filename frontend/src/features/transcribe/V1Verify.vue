@@ -41,6 +41,7 @@ const mine = computed(() => {
 const plan = computed(() => (mine.value ? state.value.plan.plan : null));
 const op = computed(() => (mine.value ? state.value.operation : null));
 const running = computed(() => op.value !== null && !isTerminal(op.value));
+const finished = computed(() => op.value !== null && isTerminal(op.value));
 const allReady = computed(() => index.value >= props.scopes.length);
 const canStart = computed(() => !!plan.value && plan.value.missingCredentials.length === 0 && (plan.value.requiredAgreements.length === 0 || state.value.choice.agreementAccepted) && state.value.start.phase !== "pending");
 
@@ -73,12 +74,16 @@ async function verify() {
       <p v-if="scopes.length > 1" class="text-caption" data-testid="v1-verify-count">{{ t("ui3.verify.count", { n: index + 1, total: scopes.length }) }}</p>
       <p v-if="readiness?.phase === 'pending'" class="text-body-2" role="status">{{ t("fs.ready.checking") }}</p>
       <ErrorAlert v-if="readiness?.phase === 'error' && readiness.error" :error="readiness.error" :title="t('fs.ready.failed')" testid="v1-verify-error" :on-retry="check" />
+      <!-- the answer was replaced by another check (another panel, Setup): ask again explicitly -->
+      <div v-if="!readiness && !running" class="u-row">
+        <v-btn variant="outlined" data-testid="v1-verify-recheck" @click="check()">{{ t("ui3.run.recheck") }}</v-btn>
+      </div>
 
       <!-- needs a verification of these settings (once; reused afterwards) -->
-      <template v-if="data && data.state !== 'ready' && !op">
+      <template v-if="data && data.state !== 'ready' && !running">
         <template v-if="candidate && refusal === null">
           <p class="text-body-2" data-testid="v1-verify-needed">{{ t("ui3.verify.needed", { device: candidate.device, model: candidate.modelId }) }}</p>
-          <div v-if="!plan" class="u-row">
+          <div v-if="!plan || finished" class="u-row">
             <v-btn color="primary" variant="tonal" :loading="state.plan.phase === 'pending'" :disabled="setup.busy() || setup.startUnknown()" data-testid="v1-verify-plan" @click="verify()">{{ t("ui3.verify.plan") }}</v-btn>
           </div>
         </template>

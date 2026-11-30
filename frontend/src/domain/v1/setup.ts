@@ -274,7 +274,8 @@ export class SetupController {
 
   edit(partial: Partial<SetupChoice>): void {
     if (this.busy() || this.startUnknown()) return;
-    if (partial.profile !== undefined) this.profileTouched = true;
+    // A chosen profile or model is the person's: a later detection never replaces it.
+    if (partial.profile !== undefined || partial.primary !== undefined || partial.models !== undefined) this.profileTouched = true;
     const current = this.store.get().choice;
     const next = { ...current, ...partial };
     if (partial.profile && partial.profile !== current.profile) {
@@ -364,6 +365,19 @@ export class SetupController {
       }
     }
     this.resetPlan();
+    this.leaveScopedVerification();
+  }
+
+  /**
+   * #96 P1: a verification of a start's exact settings ends with its plan or result; Setup then
+   * plans its own choice again (never the settings of a row that are no longer on screen).
+   */
+  leaveScopedVerification(): void {
+    const state = this.store.get();
+    if (this.verifyTarget === null || state.mode !== "verify" || this.busy() || this.startUnknown()) return;
+    if (state.plan.plan !== null || state.plan.phase === "pending" || (state.operation !== null && !isTerminal(state.operation))) return;
+    this.verifyTarget = null;
+    this.store.patch({ mode: "standard" });
   }
 
   /** Confirmed by the person: approve the reviewed plan, then start the durable operation. */
@@ -616,6 +630,7 @@ export class SetupController {
   dismissResult(): void {
     if (!isTerminal(this.store.get().operation) || this.startUnknown()) return;
     this.store.patch({ operation: null, operationError: null, action: idle, defaults: idle, mode: this.store.get().mode === "verify" ? "standard" : this.store.get().mode });
+    this.verifyTarget = null;
     this.resetPlan();
   }
 

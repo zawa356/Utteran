@@ -143,6 +143,8 @@ watch(op, (now, before) => {
 });
 
 onMounted(() => {
+  // A verification left behind by a start (its plan failed or was left) is not this page's choice.
+  setup.leaveScopedVerification();
   void setup.loadDiagnostics();
   void setup.recover();
   if (token.value.status === null) void core.token.load();
@@ -341,11 +343,12 @@ onMounted(() => {
               <p data-testid="fsetup-standard-summary">
                 {{ t("fs.choice.standard", { profile: t(`fs.profile.${choice.profile}` as MessageKey), model: choice.primary }) }}
               </p>
-              <v-btn variant="text" size="small" :disabled="running" data-testid="fsetup-change-model" @click="changingModel = !changingModel">{{ t("ui3.setup.changeModel") }}</v-btn>
+              <v-btn variant="text" size="small" :disabled="running" :aria-expanded="changingModel" aria-controls="fsetup-standard-models" data-testid="fsetup-change-model" @click="changingModel = !changingModel">{{ t("ui3.setup.changeModel") }}</v-btn>
             </div>
             <!-- Design Freeze #30: the standard setup shows the recommendation and lets the model change. -->
             <v-radio-group
               v-if="changingModel"
+              id="fsetup-standard-models"
               :model-value="choice.primary"
               density="compact"
               hide-details
