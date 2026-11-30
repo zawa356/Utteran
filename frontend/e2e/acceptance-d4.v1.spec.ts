@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { choose, expect, SESSION, SESSION_HEADER, isWorksetPath } from "./fixtures";
+import { choose, expect, fillOutput, SESSION, SESSION_HEADER, isWorksetPath } from "./fixtures";
 import { test } from "./isolatedV1";
 import { THREE_COLUMNS_AT, TWO_COLUMNS_AT } from "../src/domain/paneLayout";
 
@@ -66,7 +66,9 @@ for (const [i, { width, height, dpr }] of modes.entries()) {
         await app.getByTestId("tx-input-path").locator("input").fill(file);
         await app.getByTestId("tx-input-add-typed").click();
         await expect(app.getByTestId("tx-input-current")).toHaveText(file);
-        await expect(app.getByTestId("v1-submit")).toBeDisabled();
+        // No Preset/Policy yet: the one-click start is not available (and nothing was sent).
+        await expect(app.getByTestId("v1-start")).toBeDisabled();
+        await expect(app.getByTestId("v1-submit")).toHaveCount(0);
         await noPageOverflow(app);
         await capture(app, `product-normal-${width}-${language}-${theme}-${accent}`);
         await app.getByTestId("mode-expert").click();
@@ -109,7 +111,7 @@ test("D4-C shows the real B5/B7 lifecycle from submission to results", async ({ 
   await call("v1-policy-name").locator("input").fill("Synthetic CPU");
   await call("v1-policy-check").click();
   await call("v1-policy-save").click();
-  await call("v1-output-path").locator("input").fill(`${backend.root}/out`);
+  await fillOutput(app, `${backend.root}/out`);
   await call("mode-expert").click();
   for (const name of ["meeting.wav", "other.wav"]) {
     await call("tx-input-path").locator("input").fill(`${backend.root}/in/${name}`);

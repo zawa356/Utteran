@@ -89,12 +89,6 @@ const openAction = computed(() => (s.value.action?.phase === "pending" || s.valu
 <template>
   <section class="u-page u-page--wide u-stack u-queue" aria-labelledby="queue-heading" data-testid="section-queue" :data-phase="s.phase" :data-count="all.length" :data-shown="shown.length">
     <h1 id="queue-heading" class="u-heading">{{ t("section.queue") }}</h1>
-    <p class="text-body-2 text-medium-emphasis">{{ t("queue.explain") }}</p>
-    <ul class="u-notes text-caption queue-notes">
-      <li data-testid="queue-order-note">{{ t("queue.orderNote") }}</li>
-      <li data-testid="queue-stage-note">{{ t("queue.stageNote") }}</li>
-      <li data-testid="queue-ops-note">{{ t("queue.opsNote") }}</li>
-    </ul>
 
     <v-alert v-if="openAction" type="warning" density="compact" role="status" data-testid="queue-action-open" :data-action-phase="openAction">
       {{ t(openAction === "unknown" ? "queue.action.unknown" : "queue.action.pending") }}
@@ -115,9 +109,9 @@ const openAction = computed(() => (s.value.action?.phase === "pending" || s.valu
       <v-btn variant="outlined" :disabled="dispatchReason !== null" data-testid="queue-dispatch" @click="board.setDispatch(s.queueView!.dispatch === 'paused' ? 'running' : 'paused')">
         {{ t(s.queueView?.dispatch === 'paused' ? "queue.resume" : "queue.pause") }}
       </v-btn>
-      <p class="text-caption" data-testid="queue-pause-semantics">{{ t("queue.pauseSemantics") }}</p>
       <p v-if="dispatchReason" class="text-caption">{{ t(`queue.disabled.${dispatchReason}` as MessageKey) }}</p>
     </div>
+    <p class="text-caption" data-testid="queue-pause-semantics">{{ t("queue.pauseSemantics") }}</p>
     <v-alert v-if="s.phase === 'done' && s.queueView?.dispatch === 'paused'" type="info" density="compact" data-testid="queue-dispatch-paused">{{ t("queue.paused") }}</v-alert>
 
     <div class="u-queue-toolbar" role="search">

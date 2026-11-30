@@ -38,6 +38,8 @@ const items = computed(() =>
   EXPERT_SECTIONS.map((id) => {
     const title = t(`section.${id}`);
     const status = sectionStatus(id, apiMode) === "partial" ? t("status.partial") : t("status.notMigrated");
+    // #96: the v1 shape shows plain destinations (no development-stage labels); legacy keeps them.
+    if (apiMode === "v1-dev") return { id, title, status: undefined, icon: SECTION_ICONS[id], label: title };
     return { id, title, status, icon: SECTION_ICONS[id], label: t("nav.itemWithStatus", { section: title, status }) };
   }),
 );

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from utteran_gui.api import SESSION_HEADER, create_app
 from utteran_gui.worksets_api import input_status
@@ -26,9 +27,11 @@ from utteran_gui.worksets_model import (
     MAX_STATE_BYTES,
     MAX_WORKSETS,
     RECOVERY_GENERATIONS,
+    WorksetState,
     canonical,
     empty_state,
     state_schema,
+    wire_state,
 )
 from utteran_gui.worksets_store import WorksetError, WorksetStore
 from utteran_paths import resolve_data_paths
@@ -999,3 +1002,59 @@ def test_gui_log_rotation_limits_are_unchanged():
 def test_published_state_schema_is_current():
     generated = json.dumps(state_schema(), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
     assert SCHEMA.read_text(encoding="utf-8") == generated
+
+
+def test_settings_leaves_are_validated_like_b5_overrides_and_round_trip():
+    """#96: further common/row leaves are optional, canonical and validated like B5 overrides."""
+    state = empty_state()
+    state["common"]["settings"] = [
+        {"path": "/asr/initial_prompt", "value": "議事録"},
+        {"path": "/asr/model", "value": "large-v3"},
+        {"path": "/diarization/enabled", "value": True},
+    ]
+    state["inputs"] = [
+        {
+            "input_path": "/synthetic/in/a.wav",
+            "source": "typed",
+            "selected": True,
+            "output": {"kind": "inherit"},
+            "overrides": {
+                "asr_model": "kotoba-whisper-v2.0",
+                "settings": [{"path": "/diarization/num_speakers", "value": 3}],
+            },
+        }
+    ]
+    state["primary_index"] = 0
+    parsed = WorksetState.model_validate(state)
+    wire = wire_state(parsed)
+    assert wire["common"]["settings"] == state["common"]["settings"]
+    assert wire["inputs"][0]["overrides"]["settings"] == [
+        {"path": "/diarization/num_speakers", "value": 3}
+    ]
+    # An older state without settings still reads, and an empty common list stays absent.
+    old = empty_state()
+    assert "settings" not in wire_state(WorksetState.model_validate(old))["common"]
+    bad_common = [
+        [{"path": "/asr/language", "value": "ja"}],  # dedicated field
+        [{"path": "/asr/glossary", "value": []}],  # the Preset's glossary (E-A)
+        [{"path": "/asr/not_a_leaf", "value": 1}],
+        [{"path": "/diarization/enabled", "value": "yes"}],
+        [{"path": "/diarization/num_speakers", "value": 0}],
+        [
+            {"path": "/diarization/enabled", "value": True},
+            {"path": "/asr/initial_prompt", "value": "x"},
+        ],  # not sorted
+    ]
+    for settings in bad_common:
+        candidate = empty_state()
+        candidate["common"]["settings"] = settings
+        with pytest.raises(ValidationError):
+            WorksetState.model_validate(candidate)
+    for row_settings in (
+        [{"path": "/asr/model", "value": "x"}],  # rows keep model in asr_model
+        [],  # an empty list is written as absent
+    ):
+        candidate = json.loads(json.dumps(state))
+        candidate["inputs"][0]["overrides"]["settings"] = row_settings
+        with pytest.raises(ValidationError):
+            WorksetState.model_validate(candidate)

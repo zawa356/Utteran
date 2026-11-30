@@ -3,7 +3,7 @@ import { ApiError } from "../../api/errors";
 import type { MutationIntent } from "../../api/idempotency";
 import type { Diagnostics, Readiness, SetupApi, SetupDefaults, SetupOperation, SetupPlan } from "../../api/setup";
 import type { JsonObject, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v1Resources";
-import { DIARIZATION_REF, defaultSettings, planRequest, readinessKey, SetupController, verifyRefusal } from "./setup";
+import { DIARIZATION_REF, defaultSettings, planRequest, readinessKey, scopeKey, SetupController, verifyRefusal } from "./setup";
 
 const OP = "setup_" + "ab".repeat(16);
 const PLAN = "plan_" + "cd".repeat(16);
@@ -113,15 +113,21 @@ class FakeSetup implements SetupApi {
   async discardPlan() {
     this.calls.push("discard");
   }
-  async approve(_p: SetupPlan, intent: MutationIntent<JsonObject>) {
+  approvals = 0;
+  startFails: ApiError[] = [];
+  async approve(p: SetupPlan, intent: MutationIntent<JsonObject>) {
     this.calls.push("approve");
     this.intents.push(intent);
-    return { id: "apr_" + "1".repeat(32), planId: PLAN, planRevision: 2 };
+    this.approvals += 1;
+    return { id: "apr_" + String(this.approvals).repeat(32), planId: p.id, planRevision: p.revision + 1 };
   }
   async start(intent: MutationIntent<JsonObject>) {
     this.calls.push("start");
     this.intents.push(intent);
-    return operation("queued");
+    const failure = this.startFails.shift();
+    if (failure) throw failure;
+    const ref = intent.body.plan_ref as { id: string };
+    return operation("queued", { id: ref.id === PLAN ? OP : "sop_" + "b".repeat(32), planId: ref.id });
   }
   async getOperation() {
     this.calls.push("getOperation");
@@ -308,6 +314,53 @@ describe("SetupController", () => {
     expect(controller.store.get().plan.plan).not.toBeNull();
   });
 
+  it("#95 review P2: plan B after a finished plan A is approved and started with B's own approval and keys", async () => {
+    const { api, controller } = make();
+    await controller.createPlan();
+    await controller.confirmAndStart();
+    api.ops = [operation("succeeded")];
+    await controller.poll();
+    const aApproval = api.intents.find((i) => i.body.plan_hash !== undefined)!;
+    const aStart = api.intents.find((i) => i.body.approval_id !== undefined)!;
+    // Without changing the choice, a new plan B (another id and hash) is reviewed and confirmed.
+    const planB = "spl_" + "b".repeat(32);
+    api.planResult = plan({ id: planB, planHash: "f".repeat(64) });
+    expect(await controller.createPlan()).toBe(true);
+    expect(await controller.confirmAndStart()).toBe(true);
+    const approvals = api.intents.filter((i) => i.body.plan_hash !== undefined);
+    const starts = api.intents.filter((i) => i.body.approval_id !== undefined);
+    expect(approvals).toHaveLength(2);
+    expect(approvals[1]!.body.plan_hash).toBe("f".repeat(64));
+    expect(approvals[1]!.key).not.toBe(aApproval.key);
+    expect(starts).toHaveLength(2);
+    expect(starts[1]!.key).not.toBe(aStart.key);
+    expect(starts[1]!.body.plan_ref).toEqual({ id: planB, revision: 2 });
+    expect(starts[1]!.body.approval_id).toBe("apr_" + "2".repeat(32));
+    expect(controller.store.get().operation?.planId).toBe(planB);
+  });
+
+  it("#95 review P2: an unknown start of plan B is re-checked with the same keys and is never replaced by a new plan or an edit", async () => {
+    const { api, controller } = make();
+    await controller.createPlan();
+    api.startFails = [new ApiError({ kind: "timeout", outcomeUnknown: true })];
+    expect(await controller.confirmAndStart()).toBe(false);
+    expect(controller.store.get().start.unknown).toBe(true);
+    const before = controller.store.get().choice;
+    controller.edit({ diarization: !before.diarization });
+    expect(controller.store.get().choice).toEqual(before);
+    expect(await controller.createPlan()).toBe(false);
+    await controller.discardPlan();
+    expect(controller.store.get().plan.plan).not.toBeNull();
+    expect(await controller.prepareVerification("cpu")).toBe(false);
+    expect(controller.store.get().start.unknown).toBe(true);
+    expect(api.calls.filter((c) => c === "createPlan")).toHaveLength(1);
+    expect(await controller.confirmAndStart()).toBe(true);
+    const starts = api.intents.filter((i) => i.body.approval_id !== undefined);
+    expect(starts).toHaveLength(2);
+    expect(starts[1]!.key).toBe(starts[0]!.key);
+    expect(api.calls.filter((c) => c === "approve")).toHaveLength(1);
+  });
+
   it("existing settings (from any screen) are kept: the server answers kept and nothing is selected", async () => {
     const { api, controller, defaults } = make();
     api.existing = true;
@@ -450,6 +503,82 @@ describe("SetupController", () => {
     expect(verifyRefusal(withDiarization)).toBeNull();
     expect(verifyRefusal(defaultSettings("small"))).toBe("model_unsupported");
     expect(verifyRefusal(null)).toBe("no_preset");
+  });
+
+  it("#96 P1: checks and verifies the exact effective settings of a refused start, never the Preset", async () => {
+    const preset: PresetV1 = { id: "pre_e", revision: 3, name: "e", settings: defaultSettings("large-v3-turbo") };
+    const policy: PolicyV1 = { id: "pol_e", revision: 1, name: "p", mode: "auto", allowedProfileIds: ["cpu"], objective: "balanced", fallback: "none" };
+    const { api, controller } = make({ preset, policy });
+    const effective = defaultSettings("large-v3");
+    (effective.diarization as JsonObject).enabled = true;
+    (effective.output as JsonObject).formats = ["srt"];
+    api.readinessResult = { state: "not_ready", reasonCodes: [], selected: null, candidates: [] };
+    await controller.checkReadiness(effective);
+    expect(api.intents.at(-1)!.body.settings).toEqual(effective);
+    expect(controller.store.get().readiness.key).toBe(scopeKey(effective, policy));
+    expect(scopeKey(effective, policy)).not.toBe(scopeKey(preset.settings, policy));
+    expect(await controller.prepareVerification("cpu", effective)).toBe(true);
+    const body = api.intents.at(-1)!.body;
+    expect(body.verification_settings).toEqual(effective);
+    expect(body.model_refs).toEqual(["faster-whisper:large-v3", DIARIZATION_REF]);
+    expect(body.diarization_enabled).toBe(true);
+    expect("apply_defaults" in body).toBe(false);
+    expect(api.calls).not.toContain("start");
+    // later edits of the caller's object never change what is being verified
+    (effective.asr as JsonObject).model = "small";
+    expect((controller.verificationTarget()!.asr as JsonObject).model).toBe("large-v3");
+    // leaving verify mode forgets the target
+    controller.setMode("standard");
+    expect(controller.verificationTarget()).toBeNull();
+  });
+
+  it("#96 P1: an effective setting that cannot be verified is refused before any plan", async () => {
+    const policy: PolicyV1 = { id: "pol_e", revision: 1, name: "p", mode: "auto", allowedProfileIds: ["cpu"], objective: "balanced", fallback: "none" };
+    const { api, controller } = make({ preset: null, policy });
+    const auto = defaultSettings("large-v3");
+    (auto.asr as JsonObject).backend = "auto";
+    expect(await controller.prepareVerification("cpu", auto)).toBe(false);
+    expect(api.calls).not.toContain("createPlan");
+  });
+
+  it("#96 P1: after the verification succeeds the same effective settings are asked again (no submit)", async () => {
+    const preset: PresetV1 = { id: "pre_e", revision: 3, name: "e", settings: defaultSettings("large-v3-turbo") };
+    const policy: PolicyV1 = { id: "pol_e", revision: 1, name: "p", mode: "auto", allowedProfileIds: ["cpu"], objective: "balanced", fallback: "none" };
+    const { api, controller } = make({ preset, policy });
+    const effective = defaultSettings("large-v3");
+    api.defaultsState = "not_applicable"; // a re-verification plan never creates defaults
+    await controller.prepareVerification("cpu", effective);
+    await controller.confirmAndStart();
+    api.ops = [operation("succeeded")];
+    await controller.poll();
+    const asked = api.intents.filter((i) => i.key === "readiness-body-000000").at(-1)!.body;
+    expect(asked.settings).toEqual(effective);
+    expect(controller.store.get().readiness.key).toBe(scopeKey(effective, policy));
+    controller.dispose();
+  });
+
+  it("#96 review: a verification of a start's settings ends with its discarded plan; Setup plans its own choice again", async () => {
+    const policy: PolicyV1 = { id: "pol_e", revision: 1, name: "p", mode: "auto", allowedProfileIds: ["cpu"], objective: "balanced", fallback: "none" };
+    const { api, controller } = make({ preset: null, policy });
+    await controller.prepareVerification("cpu", defaultSettings("large-v3"));
+    await controller.discardPlan();
+    expect(controller.verificationTarget()).toBeNull();
+    expect(controller.store.get().mode).toBe("standard");
+    // a failed plan leaves it behind until Setup opens
+    api.planResult = new ApiError({ kind: "network", outcomeUnknown: false });
+    await controller.prepareVerification("cpu", defaultSettings("large-v3"));
+    expect(controller.verificationTarget()).not.toBeNull();
+    controller.leaveScopedVerification();
+    expect(controller.verificationTarget()).toBeNull();
+    expect(controller.store.get().mode).toBe("standard");
+  });
+
+  it("#96 review: a model chosen in the standard setup is never replaced by a later detection", async () => {
+    const { api, controller } = make();
+    controller.edit({ primary: "large-v3", models: ["large-v3"] });
+    api.diag = diagnostics("completed", "cuda");
+    await controller.loadDiagnostics();
+    expect(controller.store.get().choice).toMatchObject({ primary: "large-v3", models: ["large-v3"] });
   });
 
   it("plans Intel Vulkan or OpenVINO and freezes speaker options in the verified preset", () => {

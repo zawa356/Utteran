@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { mdiPlay } from "@mdi/js";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { fileName } from "../../api/legacyJobs";
 import ErrorAlert from "../../components/ErrorAlert.vue";
@@ -7,6 +8,9 @@ import { useStore } from "../../composables/useStore";
 import { useCodeText } from "../../composables/v1";
 import type { BatchIssue } from "../../domain/v1/batchJobs";
 import type { MessageKey } from "../../i18n";
+import type { JsonObject } from "../../api/v1Resources";
+import { canonical } from "../../domain/v1/settings";
+import V1Verify from "./V1Verify.vue";
 
 /**
  * S5-B (`--next-ui-v1`): the selected rows as one atomic B7 batch. Two steps like the single job:
@@ -60,6 +64,20 @@ const canSubmit = computed(() => {
 });
 const count = computed(() => s.value.prepared?.files.length ?? evaluation.value.count);
 const stageTitle = computed(() => (s.value.failedAt ? t(`v1.stage.${s.value.failedAt}` as MessageKey) : ""));
+/** The resolved route of one prepared file (model, device) and its warnings. */
+const specOf = (fileId: string) => s.value.prepared?.resolution?.files.find((f) => f.clientFileId === fileId)?.spec ?? null;
+const reviewWarnings = computed(() => batch.needsReview());
+/** Distinct effective settings of the files refused for want of runnable evidence (#96 P1). */
+const verifyScopes = computed(() => {
+  const p = s.value.prepared;
+  if (s.value.step !== "rejected" || s.value.failedAt !== "resolution" || s.value.error?.code !== "execution_unavailable" || !p) return [];
+  const indexes = new Set(s.value.error.issues.map((i) => /^\/files\/(\d+)/.exec(i.path)?.[1]).filter((x): x is string => x !== undefined).map(Number));
+  const seen = new Map<string, JsonObject>();
+  p.files.forEach((f, i) => {
+    if (indexes.size === 0 || indexes.has(i)) seen.set(canonical(f.effective), f.effective);
+  });
+  return [...seen.values()];
+});
 const nameOf = (rowId: string) => fileName(inputs.value.rows.find((r) => r.clientFileId === rowId)?.inputPath ?? "") ?? "?";
 function issueText(i: BatchIssue): string {
   switch (i.field) {
@@ -90,15 +108,16 @@ watch(
 <template>
   <section class="u-stack" aria-labelledby="v1-batch-heading" data-testid="v1-batch" :data-step="s.step">
     <h2 id="v1-batch-heading" class="u-subheading">{{ t("v1.batch.title") }}</h2>
-    <p class="text-caption">{{ t("v1.batch.explain") }}</p>
     <p class="text-body-2" data-testid="v1-batch-count">{{ t("v1.batch.count", { count: evaluation.count }) }}</p>
     <ul v-if="evaluation.issues.length > 0" class="text-body-2 u-notes" data-testid="v1-batch-issues">
       <li v-for="(i, index) in evaluation.issues" :key="index">{{ issueText(i) }}</li>
     </ul>
 
     <div class="u-row">
-      <v-btn color="primary" variant="outlined" :disabled="!canPrepare" :loading="s.step === 'validating' || s.step === 'resolving'" data-testid="v1-batch-check" @click="batch.prepare()">{{ t("v1.batch.check") }}</v-btn>
-      <v-btn color="primary" :disabled="!canSubmit" :loading="s.step === 'submitting'" data-testid="v1-batch-submit" @click="batch.submit()">{{ t("v1.batch.submit", { count }) }}</v-btn>
+      <!-- #96: one click starts the batch; it stops for anything the person must see first. -->
+      <v-btn v-if="s.step !== 'resolved' || stale || expired" color="primary" :prepend-icon="mdiPlay" :disabled="!canPrepare" :loading="busy" data-testid="v1-batch-start" @click="batch.start()">{{ t("ui3.batch.start", { count: evaluation.count }) }}</v-btn>
+      <v-btn v-else color="primary" :prepend-icon="mdiPlay" :disabled="!canSubmit" data-testid="v1-batch-submit" @click="batch.submit()">{{ t("v1.batch.submit", { count }) }}</v-btn>
+      <v-btn variant="text" :disabled="!canPrepare || busy" data-testid="v1-batch-check" @click="batch.prepare()">{{ s.step === "resolved" ? t("ui3.run.recheck") : t("ui3.run.review") }}</v-btn>
       <v-btn v-if="s.prepared && !busy && s.step !== 'unknown'" variant="text" size="small" data-testid="v1-batch-reset" @click="batch.reset()">{{ t("v1.batch.reset") }}</v-btn>
     </div>
     <p v-if="s.step === 'validating'" role="status" class="text-body-2">{{ t("v1.batch.validating", { count }) }}</p>
@@ -115,9 +134,16 @@ watch(
           <ul v-if="s.prepared.validation?.files[index]" class="text-caption u-notes" data-testid="ea-batch-validation">
             <li v-for="item in [...s.prepared.validation.files[index]!.issues, ...s.prepared.validation.files[index]!.warnings]" :key="item.path + item.code">{{ issue(item) }}</li>
           </ul>
+          <template v-if="specOf(file.fileId)">
+            <div class="text-caption" data-testid="v1-batch-route">{{ t("ui3.run.willRun", { backend: specOf(file.fileId)!.backend, model: specOf(file.fileId)!.modelId, device: t(`ui3.device.${specOf(file.fileId)!.device}` as MessageKey), compute: specOf(file.fileId)!.computeType }) }}</div>
+            <ul v-if="specOf(file.fileId)!.warnings.length" class="text-caption u-notes text-warning" data-testid="v1-batch-resolution-warnings">
+              <li v-for="w in specOf(file.fileId)!.warnings" :key="w.path + w.code">{{ issue(w) }}</li>
+            </ul>
+          </template>
         </li>
       </ul>
-      <v-alert v-if="s.step === 'resolved' && !stale && !expired" type="success" variant="tonal" density="compact" data-testid="v1-batch-resolved">{{ t("v1.batch.resolved", { count }) }}</v-alert>
+      <v-alert v-if="s.step === 'resolved' && !stale && !expired && reviewWarnings" type="warning" density="compact" data-testid="v1-batch-review">{{ t("ui3.batch.review") }}</v-alert>
+      <p v-else-if="s.step === 'resolved' && !stale && !expired" class="text-body-2" data-testid="v1-batch-resolved">{{ t("v1.batch.resolved", { count }) }}</p>
       <v-alert v-if="s.step === 'resolved' && stale" type="warning" density="compact" data-testid="v1-batch-stale">{{ t("v1.batch.stale") }}</v-alert>
       <v-alert v-else-if="s.step === 'resolved' && expired" type="warning" density="compact" data-testid="v1-batch-expired">{{ t("v1.batch.expired") }}</v-alert>
     </v-card>
@@ -129,6 +155,8 @@ watch(
         <ul v-if="s.error.issues.length > 0" class="text-body-2 u-notes" data-testid="v1-batch-rejected-issues">
           <li v-for="i in s.error.issues" :key="i.path + i.code">{{ issue(i) }}</li>
         </ul>
+        <!-- #96 P1: the refused files' exact settings may only need a one-time verification -->
+        <V1Verify v-if="verifyScopes.length > 0" :scopes="verifyScopes" />
       </template>
     </template>
 

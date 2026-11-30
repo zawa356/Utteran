@@ -13,13 +13,13 @@ import {
 import { SingleFlightPoller } from "../../transport/poller";
 import { browserScheduler, type Scheduler } from "../../transport/scheduler";
 import { classifyStartFailure } from "../admission";
-import { type AvailabilityProblem, availabilityProblem, type CollectionState, type InputRow } from "../inputCollection";
+import { type AvailabilityProblem, availabilityProblem, type CollectionState } from "../inputCollection";
 import { toApiError } from "../operation";
 import { checkPath, type PathProblem } from "../paths";
 import { type ReadonlyStore, Store } from "../store";
 import type { FormState } from "../transcription";
 import type { LibraryState } from "./library";
-import { canonical, clone, commonOverrides, effectiveSettings, knownWorkerLimits } from "./settings";
+import { canonical, clone, commonOverrides, effectiveSettings, fileOverrides, knownWorkerLimits } from "./settings";
 
 /**
  * UI-3 S5-A: one input → B5/B7 two-step admission → durable job status (`--next-ui-v1` only).
@@ -168,7 +168,6 @@ function listError(code: "job_list_inconsistent" | "job_list_too_long"): ApiErro
   return new ApiError({ kind: "malformed", code, retryable: true });
 }
 
-const hasRowOverrides = (row: InputRow) => Object.entries(row.overrides).some(([field, value]) => field !== "glossary" && value !== undefined);
 
 export interface V1JobOptions {
   gate?: QueueMutationGate;
@@ -240,7 +239,8 @@ export class V1SingleJobController {
     else {
       const input = checkPath(row.inputPath, "input_file") ?? availabilityProblem(row);
       if (input) issues.push({ field: "input", problem: input });
-      if (hasRowOverrides(row)) issues.push({ field: "row_overrides", problem: "unsupported" });
+      // The execution device is decided by the Policy and B4 evidence; there is no per-file leaf.
+      if (row.overrides.asrDevice !== undefined) issues.push({ field: "row_overrides", problem: "unsupported" });
     }
     const output = checkPath(outputDir, "output_folder");
     if (output) issues.push({ field: "output", problem: output });
@@ -250,15 +250,16 @@ export class V1SingleJobController {
     const base = { workerLimits, inputPath: row?.inputPath ?? null, outputDir: outputDir === "" ? null : outputDir, selectedCount };
     if (issues.length > 0 || !preset || !lib.policy.item || !row) return { ...base, issues, session: null, effective: null };
     const overrides = commonOverrides(preset, lib.screen);
-    const fileOverrides = row.overrides.glossary === undefined ? [] : [{ path: "/asr/glossary" as const, value: [...row.overrides.glossary] }];
+    // #96 (P2-4): the file's own settings are part of its snapshot, exactly as in the Expert batch.
+    const rowOverrides = fileOverrides(effectiveSettings(preset.settings, overrides), row);
     const session: JsonObject = {
       schema_version: 1,
       preset_ref: { id: preset.id, revision: preset.revision },
       policy_ref: { id: lib.policy.item.id, revision: lib.policy.item.revision },
       common_overrides: overrides.map((o) => ({ path: o.path, value: clone(o.value) })),
-      files: [{ client_file_id: this.fileIdFor(row.clientFileId), input_path: row.inputPath, output_dir: outputDir, overrides: fileOverrides }],
+      files: [{ client_file_id: this.fileIdFor(row.clientFileId), input_path: row.inputPath, output_dir: outputDir, overrides: rowOverrides.map((o) => ({ path: o.path, value: clone(o.value) })) }],
     };
-    return { ...base, issues, session, effective: effectiveSettings(preset.settings, overrides, fileOverrides) };
+    return { ...base, issues, session, effective: effectiveSettings(preset.settings, overrides, rowOverrides) };
   }
 
   /** Why a new `prepare()` is refused now (null = allowed). */
@@ -317,6 +318,30 @@ export class V1SingleJobController {
     this.stopTracking(true);
     this.store.patch({ step: "validating", failedAt: null, error: null, mismatch: false, prepared, pending: null });
     await this.runValidation(new MutationIntent<JsonObject>(session as JsonObject, this.options.random));
+  }
+
+  /**
+   * #96: one click from the person = step 1 then step 2 for the same frozen request. It stops (and
+   * leaves the prepared request on screen) whenever the person has to look first: a refusal, an
+   * unknown answer, a validation/resolution warning, an edit made meanwhile, an expired token, a
+   * busy queue gate. Nothing is resent automatically and the queue is never resumed here.
+   */
+  async start(): Promise<void> {
+    if (this.disposed || this.blockFor() !== null) return;
+    await this.prepare();
+    const s = this.store.get();
+    if (this.disposed || s.step !== "resolved" || !s.prepared?.resolution) return;
+    if (this.needsReview() || !this.canSubmit()) return;
+    await this.submit();
+  }
+
+  /** Warnings the person should see before this prepared request is sent. */
+  needsReview(): boolean {
+    const p = this.store.get().prepared;
+    if (!p) return false;
+    const validation = p.validation?.files[0]?.warnings.length ?? 0;
+    const spec = p.resolution?.files[0]?.spec ?? null;
+    return validation > 0 || (spec?.warnings.length ?? 0) > 0;
   }
 
   /** Step 2: submit the frozen session with the token, once. */

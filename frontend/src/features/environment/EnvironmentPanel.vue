@@ -17,7 +17,9 @@ import EnvironmentSummary from "./EnvironmentSummary.vue";
  * `AppCore.environment` (no fetch of their own). Never claims "ready" (G-01).
  */
 const props = defineProps<{ detail?: boolean }>();
-const { environment, settings } = useCore();
+const { environment, settings, apiMode } = useCore();
+// #96: the v1 shape shows the badge only (no standing explanation); legacy keeps its text.
+const v1Shape = apiMode === "v1-dev";
 const state = useStore(environment.store);
 const settingsState = useStore(settings.store);
 const { language, t } = useI18n();
@@ -133,7 +135,7 @@ const noteUnchanged = computed(() => state.value.followsDefault && (note.value?.
     </div>
     <div :class="{ 'u-env-stale': previous !== null }" class="u-stack" data-testid="env-result">
       <EnvironmentSummary :data="state.data" />
-      <p class="text-caption">{{ t("env.unverifiedBody") }}</p>
+      <p v-if="!v1Shape" class="text-caption">{{ t("env.unverifiedBody") }}</p>
 
       <template v-if="state.data && current">
         <p v-if="state.data.activeProfile" class="text-body-2" data-testid="env-active">{{ t("env.active", { profile: state.data.activeProfile }) }}</p>

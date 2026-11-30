@@ -1,5 +1,5 @@
 import type { APIRequestContext, Page, Request } from "@playwright/test";
-import { choose, expect, openSingleJobTools, SESSION, shot, test, isWorksetPath } from "./fixtures";
+import { choose, expect, openSingleJobTools, SESSION, shot, test, isWorksetPath, revealLibrary, fillOutput } from "./fixtures";
 
 /**
  * UI-3 S5-A against the real FastAPI app in the `--next-ui-v1` shape (tools/ui2/serve_next_ui.py
@@ -45,7 +45,7 @@ async function addInput(page: Page, path: string): Promise<void> {
 }
 
 async function setOutput(page: Page): Promise<void> {
-  await page.getByTestId("v1-output-path").locator("input").fill(OUT);
+  await fillOutput(page, OUT);
 }
 
 async function createPreset(page: Page, name: string, model = "large-v3-turbo"): Promise<void> {
@@ -61,6 +61,7 @@ async function createPreset(page: Page, name: string, model = "large-v3-turbo"):
 
 /** Both lists answered (a select opened while its list re-renders loses the click). */
 async function listsLoaded(page: Page): Promise<void> {
+  await revealLibrary(page);
   await expect(page.getByTestId("v1-settings")).toHaveAttribute("data-lists", "done/done");
 }
 
@@ -75,22 +76,20 @@ async function useSaved(page: Page, presetName = "S5-A 合成"): Promise<void> {
 
 test("first start: empty store, nothing created implicitly; explicit Preset/Policy creation with the browser's same-origin fetch", async ({ app, request }) => {
   const seen = recordApi(app);
-  await expect(app.getByTestId("v1-mode-notice")).toBeVisible();
+  // #96: one development notice in the shell (no Normal-only explanation of v1).
+  await expect(app.getByTestId("v1-mode-notice")).toHaveCount(0);
   await expect(app.getByTestId("transcribe-not-migrated")).toHaveCount(0);
-  // Standing notices describe v1 as it is (Normal = one file, Expert = atomic batch, queue, history),
-  // in Normal and in Expert; the legacy wording is not shown in this mode.
   for (const mode of ["mode-normal", "mode-expert", "mode-normal"]) {
     await app.getByTestId(mode).click();
     const notice = app.getByTestId("preview-notice");
     await expect(notice).toHaveAttribute("data-notice", "app.previewNoticeV1");
     await expect(notice).toContainText("--next-ui-v1");
-    await expect(notice).toContainText("Expert");
-    for (const wrong of ["順次投入", "単一ファイル", "旧画面"]) await expect(notice).not.toContainText(wrong);
+    for (const wrong of ["順次投入", "単一ファイル", "旧画面", "話者分離"]) await expect(notice).not.toContainText(wrong);
   }
-  for (const wrong of ["順次投入", "単一ファイル", "旧画面"]) await expect(app.getByTestId("v1-mode-notice")).not.toContainText(wrong);
-  await expect(app.getByTestId("v1-mode-notice")).toContainText("Expert");
+  await revealLibrary(app);
   await expect(app.getByTestId("v1-presets-empty")).toBeVisible();
   await expect(app.getByTestId("v1-policies-empty")).toBeVisible();
+  await openSingleJobTools(app);
   await expect(app.getByTestId("v1-queue-dispatch")).toContainText(/停止中/);
   // Loading the screen and adding an input only read.
   await addInput(app, input("meeting.wav"));
@@ -126,7 +125,7 @@ test("single job: check (validation + resolution) → submit → accepted ≠ st
   await useSaved(app);
   await addInput(app, input("meeting.wav"));
   await setOutput(app);
-  await choose(app, "v1-diff-language", /英語|English/);
+  await choose(app, "field-asr.language", /英語|English/);
   await app.getByTestId("v1-check").click();
   await expect(app.getByTestId("v1-resolution")).toContainText(/fw-cpu/);
   await expect(app.getByTestId("v1-resolution-evidence")).toContainText("smoke");
@@ -142,7 +141,9 @@ test("single job: check (validation + resolution) → submit → accepted ≠ st
   await expect(app.getByTestId("v1-queue-dispatch")).toContainText(/停止中/);
   expect((await serverJobs(request)).length).toBe(before + 1);
   const body = JSON.parse(seen.find((r) => line(r) === "POST /api/v1/jobs")!.postData()!);
-  expect(body.editing_session.common_overrides).toEqual([{ path: "/asr/language", value: "en" }]);
+  // #96 P2-2: Normal edits only the file on screen — a file override, never the common value.
+  expect(body.editing_session.common_overrides).toEqual([]);
+  expect(body.editing_session.files[0].overrides).toEqual([{ path: "/asr/language", value: "en" }]);
   expect(body.editing_session.files[0].input_path).toBe(input("meeting.wav"));
   expect(body.editing_session.files[0].client_file_id).toMatch(/^f-[0-9a-f]{24}$/);
   await app.waitForTimeout(1500);
@@ -165,9 +166,11 @@ test("an edit after the check makes it stale: submit is disabled until a new che
   await setOutput(app);
   await app.getByTestId("v1-check").click();
   await expect(app.getByTestId("v1-resolution")).toBeVisible();
-  await app.getByTestId("v1-diff-format-vtt").click();
+  await app.getByTestId("format-vtt").click();
   await expect(app.getByTestId("v1-stale")).toBeVisible();
-  await expect(app.getByTestId("v1-submit")).toBeDisabled();
+  // #96: a stale request cannot be sent; only a new start/check is offered.
+  await expect(app.getByTestId("v1-submit")).toHaveCount(0);
+  await expect(app.getByTestId("v1-start")).toBeEnabled();
   const before = (await serverJobs(request)).length;
   await app.getByTestId("v1-check").click();
   await expect(app.getByTestId("v1-stale")).toHaveCount(0);
@@ -186,10 +189,11 @@ test("refusals are shown with reasons and create no job: unready model (409), ba
   await app.getByTestId("v1-check").click();
   await expect(app.getByTestId("v1-rejected")).toBeVisible();
   await expect(app.getByTestId("v1-rejected-issues")).toBeVisible();
-  await expect(app.getByTestId("v1-submit")).toBeDisabled();
+  // A refusal leaves nothing to submit: only a new start/check is offered.
+  await expect(app.getByTestId("v1-submit")).toHaveCount(0);
 
   await useSaved(app);
-  await app.getByTestId("v1-output-path").locator("input").fill(`${ROOT}/absent-folder`);
+  await fillOutput(app, `${ROOT}/absent-folder`);
   await app.getByTestId("v1-check").click();
   await expect(app.getByTestId("v1-rejected-issues")).toContainText("/files/0/output_dir");
   expect((await serverJobs(request)).length).toBe(before);
@@ -256,7 +260,8 @@ test("Expert uses the same v1 controller; the batch panel cannot submit before i
   // Nothing is selected and nothing was checked, so neither step can be pressed.
   await expect(app.getByTestId("v1-batch")).toBeVisible();
   await expect(app.getByTestId("v1-batch-check")).toBeDisabled();
-  await expect(app.getByTestId("v1-batch-submit")).toBeDisabled();
+  await expect(app.getByTestId("v1-batch-start")).toBeDisabled();
+  await expect(app.getByTestId("v1-batch-submit")).toHaveCount(0);
   await expect(app.getByTestId("tx-batch-start")).toHaveCount(0);
   await expect(app.getByTestId("tx-start")).toHaveCount(0);
   // One v1 job panel (the shared controller), in the third pane.
@@ -266,6 +271,7 @@ test("Expert uses the same v1 controller; the batch panel cannot submit before i
   await app.reload();
   await expect(app.getByTestId("app-ready")).toBeVisible();
   await expect(app.getByTestId("v1-unknown")).toHaveCount(0); // page memory only
+  await openSingleJobTools(app);
   await expect(app.getByTestId("v1-recent-item").first()).toBeVisible();
   expect(writes(seen)).toEqual([]);
 });
@@ -312,6 +318,7 @@ test("PR #48 P2: with more than 100 durable jobs the list reads every cursor pag
     last = (await submitted.json()).jobs[0].id;
   }
   const seen = recordApi(app);
+  await openSingleJobTools(app);
   await app.getByTestId("v1-recent-reload").click();
   await expect(app.getByTestId("v1-recent-item")).toHaveCount(20);
   await expect(app.getByTestId("v1-recent-item").first()).toContainText(last);
@@ -336,6 +343,7 @@ test("PR #48 additional P2: while a cancel is pending or unknown the submit butt
     await route.abort("failed");
   });
   const before = (await serverJobsAll(request)).length;
+  await openSingleJobTools(app);
   await app.getByTestId("v1-recent-follow").first().click(); // a waiting job from the previous test
   await expect(app.getByTestId("v1-status")).toHaveText(/待機中/);
   await app.getByTestId("v1-cancel").click();

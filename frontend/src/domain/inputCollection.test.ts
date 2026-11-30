@@ -364,3 +364,42 @@ describe("privacy", () => {
     expect(globalThis.sessionStorage?.length ?? 0).toBe(0);
   });
 });
+
+describe("#96 v1 row-only edits (Normal) and inheritance", () => {
+  it("a Normal edit changes only its row; a newly added row takes over the shown row's settings once", async () => {
+    const h = b1Harness();
+    h.form.choose("asrModel", "synthetic-a");
+    h.inputs.acceptDrop([{ path: media("a.wav"), kind: "file" }, { path: media("b.wav"), kind: "file" }]);
+    const [a, b] = rows(h).map((r) => r.clientFileId) as [string, string];
+    expect(h.inputs.setRowLeaf([a], "/diarization/enabled", true)).toBe(1);
+    h.inputs.setRowOutput([a], { kind: "custom", path: OUT });
+    expect(rows(h)[1]!.overrides).toEqual({});
+    expect(rows(h)[1]!.output).toEqual({ kind: "inherit" });
+    h.inputs.acceptDrop([{ path: media("c.wav"), kind: "file" }]);
+    const c = rows(h)[2]!.clientFileId;
+    expect(h.inputs.inheritSettings(a, [c, b])).toBe(2); // b had no own settings either
+    expect(rows(h)[2]!.overrides).toEqual(rows(h)[0]!.overrides);
+    expect(rows(h)[2]!.output).toEqual({ kind: "custom", path: OUT });
+    // a row that already has own settings is never overwritten
+    h.inputs.setRowLeaf([c], "/asr/language", "en");
+    expect(h.inputs.inheritSettings(b, [c])).toBe(0);
+    const own = rows(h)[2]!.overrides;
+    expect(own.leaves?.["/asr/language"] ?? (own as Record<string, unknown>).language).toBe("en");
+  });
+
+  it("submitted (accepted / unknown) rows are not editable and never inherit", async () => {
+    const h = b1Harness();
+    h.form.choose("asrModel", "synthetic-a");
+    h.inputs.acceptDrop(["a.wav", "b.wav", "c.wav"].map((n) => ({ path: media(n), kind: "file" as const })));
+    const [a, b, c] = rows(h);
+    const sent = h.gate.admit(h.inputs.evaluateRow(a!).request!, { clientFileId: a!.clientFileId, origin: "single" });
+    h.jobs.acceptAt(0);
+    await sent;
+    const ids = [a!.clientFileId, b!.clientFileId, c!.clientFileId];
+    expect(h.inputs.editableRows(ids)).toEqual([b!.clientFileId, c!.clientFileId]);
+    const frozen = rows(h)[0]!.overrides;
+    expect(h.inputs.setRowLeaf(ids, "/diarization/enabled", true)).toBe(2);
+    expect(rows(h)[0]!.overrides).toBe(frozen);
+    expect(h.inputs.inheritSettings(b!.clientFileId, [a!.clientFileId])).toBe(0);
+  });
+});

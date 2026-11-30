@@ -1,5 +1,5 @@
 import type { APIRequestContext, Page, Request, Route } from "@playwright/test";
-import { choose, expect, openSingleJobTools, SESSION, SESSION_HEADER, shot, test, isWorksetPath } from "./fixtures";
+import { choose, expect, openSingleJobTools, SESSION, SESSION_HEADER, shot, test, isWorksetPath, fillOutput, revealLibrary } from "./fixtures";
 import { test as isolatedTest } from "./isolatedV1";
 
 /**
@@ -49,6 +49,7 @@ interface QueueWire {
 // ------------------------------------------------------------------ real-data helpers
 
 async function library(page: Page, request: APIRequestContext): Promise<void> {
+  await revealLibrary(page);
   await expect(page.getByTestId("v1-settings")).toHaveAttribute("data-lists", "done/done");
   const presets = await api<{ items: { name: string }[] }>(request, "/api/v1/presets");
   if (!presets.items.some((p) => p.name === PRESET)) {
@@ -76,7 +77,7 @@ async function library(page: Page, request: APIRequestContext): Promise<void> {
 async function expert(page: Page, request: APIRequestContext, files: string[], root = ROOT): Promise<void> {
   await page.getByTestId("mode-expert").click();
   await library(page, request);
-  await page.getByTestId("v1-output-path").locator("input").fill(`${root}/out`);
+  await fillOutput(page, `${root}/out`);
   for (const name of files) {
     await page.getByTestId("tx-input-path").locator("input").fill(input(name, root));
     await page.getByTestId("tx-input-add-typed").click();
@@ -257,7 +258,8 @@ isolatedTest("D2A-01/03/05/06: real B7 data as a table + detail; B7 order, place
   const mark = writes(seen).length;
   await expect(page$(app)).toHaveAttribute("data-phase", "done");
   await expect(app.getByTestId("not-migrated")).toHaveCount(0);
-  await expect(app.getByTestId("nav-queue")).toContainText("一部移行");
+  // #96: the v1 sidebar names destinations only (no development-stage label).
+  await expect(app.getByTestId("nav-queue")).not.toContainText("一部移行");
   // B7 order: the active job, then waiting by B7's position.
   await expect.poll(() => rowRoots(app)).toEqual(ids);
   await expect(rowOf(app, ids[0]!)).toHaveAttribute("data-place", "active");
@@ -271,8 +273,9 @@ isolatedTest("D2A-01/03/05/06: real B7 data as a table + detail; B7 order, place
   await expect(rowOf(app, ids[0]!).getByTestId("queue-row-name")).toHaveText("slow-meeting.wav");
   await expect(rowOf(app, ids[1]!).getByTestId("queue-row-name")).toHaveText("meeting.wav");
   for (const id of ids) await expect(rowOf(app, id).getByTestId("queue-row-stage")).toHaveText("未提供");
-  await expect(app.getByTestId("queue-stage-note")).toBeVisible();
-  await expect(app.getByTestId("queue-ops-note")).toBeVisible();
+  // #96: no standing notes; the table and the controls carry the meaning.
+  await expect(app.getByTestId("queue-stage-note")).toHaveCount(0);
+  await expect(app.getByTestId("queue-ops-note")).toHaveCount(0);
   await expect(app.getByTestId("queue-detail-none")).toBeVisible();
   // History operations stay in ③; passive navigation sends no write.
   for (const testid of ["v1-board-cancel", "v1-board-retry", "v1-board-hide", "v1-queue-pause", "v1-queue-resume"]) await expect(page$(app).getByTestId(testid)).toHaveCount(0);
@@ -327,7 +330,8 @@ isolatedTest("D2A-01/03/05/06: real B7 data as a table + detail; B7 order, place
 
   // Select from the sort control's own menu after the filter closes.
   // Display sorting must leave B7's order and the queue revision untouched.
-  await expect(app.getByTestId("queue-order-note")).toBeVisible();
+  // #96: no standing note; sorting is a display control next to the table.
+  await expect(app.getByTestId("queue-order-note")).toHaveCount(0);
   const sort = app.getByTestId("queue-sort").locator("input[role=combobox]");
   const sortMenu = app.locator(`[id="${await sort.getAttribute("aria-controls")}"]`);
   await app.getByTestId("queue-sort").click();

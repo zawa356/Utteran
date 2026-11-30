@@ -12,17 +12,36 @@
  */
 import type { JsonObject, OutputFormatV1, PresetV1 } from "../../api/v1Resources";
 import { OUTPUT_FORMATS_V1 } from "../../api/v1Resources";
+import type { InputRow } from "../inputCollection";
 import template from "./presetTemplate.json";
 
+/** A JSON value of one B5 settings leaf (strings, numbers, booleans, null, string arrays). */
+export type LeafValue = string | number | boolean | null | readonly string[];
+
+/** One registered B5 settings leaf (absolute pointer) and its replacement value. */
 export interface SettingOverride {
-  readonly path: "/asr/language" | "/output/formats" | "/asr/backend" | "/asr/model" | "/asr/glossary";
-  readonly value: string | readonly string[];
+  readonly path: string;
+  readonly value: LeafValue;
 }
 
-/** The screen's differences from the selected Preset (null = inherit the Preset value). */
+/**
+ * Leaves with their own dedicated fields; every other leaf is generic. The common glossary is part
+ * of the Preset revision (E-A); rows additionally keep model/backend in their own fields.
+ */
+export const COMMON_DEDICATED: ReadonlySet<string> = new Set(["/asr/language", "/output/formats", "/asr/glossary"]);
+export const ROW_DEDICATED: ReadonlySet<string> = new Set([...COMMON_DEDICATED, "/asr/model", "/asr/backend"]);
+
+/** Code-point order (the same order the server checks for saved settings). */
+export const byPath = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * The screen's differences from the selected Preset (null = inherit the Preset value). #96:
+ * `leaves` holds every further leaf the screen changes (absent key = inherit).
+ */
 export interface ScreenDifferences {
   language: string | null;
   formats: readonly OutputFormatV1[] | null;
+  leaves?: Readonly<Record<string, LeafValue>>;
 }
 
 export const V1_LANGUAGES = ["ja", "en", "auto"] as const;
@@ -83,7 +102,7 @@ export function policyBody(name: string): JsonObject {
   };
 }
 
-function leaf(settings: JsonObject, path: string): unknown {
+export function leaf(settings: JsonObject, path: string): unknown {
   let node: unknown = settings;
   for (const part of path.split("/").slice(1)) {
     if (typeof node !== "object" || node === null) return undefined;
@@ -109,6 +128,9 @@ export function commonOverrides(preset: PresetV1, screen: ScreenDifferences): Se
   const out: SettingOverride[] = [];
   if (screen.language !== null && screen.language !== leaf(preset.settings, "/asr/language")) out.push({ path: "/asr/language", value: screen.language });
   if (screen.formats !== null && canonical(screen.formats) !== canonical(leaf(preset.settings, "/output/formats"))) out.push({ path: "/output/formats", value: [...screen.formats] });
+  for (const [path, value] of Object.entries(screen.leaves ?? {}).sort(([a], [b]) => byPath(a, b))) {
+    if (canonical(value) !== canonical(leaf(preset.settings, path) ?? null)) out.push({ path, value: clone(value) });
+  }
   return out;
 }
 
@@ -119,7 +141,11 @@ export function effectiveSettings(settings: JsonObject, ...layers: readonly (rea
     for (const item of layer) {
       const parts = item.path.split("/").slice(1);
       let node = result;
-      for (const part of parts.slice(0, -1)) node = node[part] as JsonObject;
+      // Like B5: a missing parent object is created (a present null parent is never written through).
+      for (const part of parts.slice(0, -1)) {
+        if (node[part] === undefined) node[part] = {};
+        node = node[part] as JsonObject;
+      }
       node[parts.at(-1)!] = clone(item.value);
     }
   }
@@ -160,4 +186,21 @@ export function knownWorkerLimits(settings: JsonObject): string[] {
   if (!["faster-whisper", "whisper-cpp", "auto"].includes(s.backend)) limits.push("worker_backend_unsupported");
   if ((settings.asr as JsonObject).extra_arguments) limits.push("worker_arguments_unsupported");
   return limits;
+}
+
+/** A row's own differences from the common effective settings, as registered B5 leaf overrides. */
+export function fileOverrides(common: JsonObject, row: InputRow): SettingOverride[] {
+  const out: SettingOverride[] = [];
+  const add = (path: string, value: SettingOverride["value"] | undefined) => {
+    if (value === undefined || canonical(value) === canonical(leaf(common, path) ?? null)) return;
+    out.push({ path, value: Array.isArray(value) ? [...value] : value });
+  };
+  add("/asr/backend", row.overrides.asrBackend);
+  add("/asr/model", row.overrides.asrModel);
+  add("/asr/language", row.overrides.language);
+  add("/output/formats", row.overrides.formats);
+  if (row.overrides.glossary !== undefined) out.push({ path: "/asr/glossary", value: [...row.overrides.glossary] });
+  // #96: every further leaf of the row, in code-point order (the same order the workset saves).
+  for (const [path, value] of Object.entries(row.overrides.leaves ?? {}).sort(([a], [b]) => byPath(a, b))) add(path, value);
+  return out;
 }

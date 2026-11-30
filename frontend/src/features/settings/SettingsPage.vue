@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { type DefaultProfile, EDITABLE_FIELDS, type EditableField, type Language, PROFILES, type Theme } from "../../api/legacy";
 import ErrorAlert from "../../components/ErrorAlert.vue";
 import { useCore, useI18n } from "../../composables/core";
@@ -21,6 +21,11 @@ const { settings, shell, apiMode } = useCore();
 const shellState = useStore(shell.store);
 const state = useStore(settings.store);
 const { t } = useI18n();
+const v1 = apiMode === "v1-dev";
+const expert = computed(() => shellState.value.mode === "expert");
+/** #96 (v1 Expert): one category at a time; Normal and legacy show every part. */
+const tab = ref<"general" | "token" | "logs">("general");
+const show = (part: "general" | "token" | "logs") => !v1 || !expert.value || tab.value === part;
 const themes = computed(() =>
   (["system", "light", "dark"] as const).map((value) => ({ value, title: t(`settings.theme.${value}`) })),
 );
@@ -59,7 +64,13 @@ function onProfile(value: string): void {
 <template>
   <section class="u-page u-stack" aria-labelledby="settings-heading" data-testid="settings-page">
     <h1 id="settings-heading" class="u-heading">{{ t("settings.title") }}</h1>
-    <p class="text-body-2" data-testid="settings-slice">{{ t("settings.slice") }}</p>
+    <p v-if="!v1" class="text-body-2" data-testid="settings-slice">{{ t("settings.slice") }}</p>
+    <!-- #96 (v1): Expert shows the settings by category (iteration 3 #14); Normal shows them in one short page. -->
+    <v-tabs v-if="v1 && expert" v-model="tab" density="compact" color="primary" data-testid="settings-tabs">
+      <v-tab value="general" data-testid="settings-tab-general">{{ t("ui3.settings.general") }}</v-tab>
+      <v-tab value="token" data-testid="settings-tab-token">{{ t("ui3.settings.token") }}</v-tab>
+      <v-tab value="logs" data-testid="settings-tab-logs">{{ t("ui3.settings.logs") }}</v-tab>
+    </v-tabs>
     <div v-if="state.load.phase === 'pending' && !state.draft" role="status" data-testid="settings-loading">
       <v-progress-linear indeterminate color="primary" />{{ t("settings.loading") }}
     </div>
@@ -70,7 +81,7 @@ function onProfile(value: string): void {
       testid="settings-load-error"
       @retry="settings.load()"
     />
-    <form v-if="state.draft" class="u-stack" data-testid="settings-form" @submit.prevent="settings.save()">
+    <form v-if="state.draft && show('general')" class="u-stack" data-testid="settings-form" @submit.prevent="settings.save()">
       <v-card :title="t('settings.display')" class="u-card">
         <v-card-text class="u-grid">
           <v-select
@@ -94,29 +105,27 @@ function onProfile(value: string): void {
             :label="t('settings.accent')"
             :items="accents"
             :model-value="shellState.accent"
-            :hint="t('settings.accentHint')"
-            persistent-hint
             data-testid="settings-accent"
             @update:model-value="(value: Accent) => shell.setAccent(value)"
           />
         </v-card-text>
       </v-card>
-      <v-card :title="t('settings.defaults')" :subtitle="t('settings.defaultsHint')" class="u-card">
+      <v-card :title="t('settings.defaults')" :subtitle="v1 ? undefined : t('settings.defaultsHint')" class="u-card">
         <v-card-text class="u-stack">
           <v-select
             :label="t('settings.profile')"
             :items="profiles"
             :model-value="state.draft.defaultProfile ?? NONE"
             :disabled="busy"
-            :hint="t('settings.profileHint')"
-            persistent-hint
+            :hint="v1 ? undefined : t('settings.profileHint')"
+            :persistent-hint="!v1"
             class="u-w-md"
             data-testid="settings-profile"
             @update:model-value="onProfile"
           />
           <FolderField field="defaultInputDir" :label="t('settings.inputDir')" testid="settings-input-dir" />
           <FolderField field="defaultOutputDir" :label="t('settings.outputDir')" testid="settings-output-dir" />
-          <p class="text-body-2">{{ t("settings.folderHint") }}</p>
+          <p v-if="!v1" class="text-body-2">{{ t("settings.folderHint") }}</p>
           <v-alert v-if="state.saved?.portable" type="info" data-testid="settings-portable">{{ t("settings.portable") }}</v-alert>
         </v-card-text>
       </v-card>
@@ -172,8 +181,8 @@ function onProfile(value: string): void {
         @retry="settings.reconcile()"
       />
     </form>
-    <TokenCard />
-    <LogCard />
-    <SetupCard />
+    <TokenCard v-if="show('token')" />
+    <LogCard v-if="show('logs')" />
+    <SetupCard v-if="!v1" />
   </section>
 </template>

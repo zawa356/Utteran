@@ -177,21 +177,14 @@ describe("shell state", () => {
     // Legacy `--next-ui` keeps describing the legacy sequential submission.
     expect(translate("ja", "app.previewNotice")).toContain("複数ファイルの順次投入");
     expect(translate("en", "app.previewNotice")).toContain("sent one by one");
-    // v1 texts (shell + Normal) no longer claim sequential / single-file-only / legacy history.
-    for (const key of ["app.previewNoticeV1", "v1.mode.notice"] as const) {
-      const ja = translate("ja", key);
-      const en = translate("en", key);
-      for (const wrong of ["順次投入", "単一ファイル", "旧画面"]) expect(ja).not.toContain(wrong);
-      for (const wrong of ["one by one", "single-file", "legacy screen"]) expect(en).not.toContain(wrong);
-      expect(ja).toContain("--next-ui-v1");
-      expect(en).toContain("--next-ui-v1");
-      expect(ja).toContain("Expert");
-      expect(en).toContain("Expert");
-      expect(ja).toContain("履歴");
-      expect(en).toContain("history");
-    }
-    expect(translate("ja", "app.previewNoticeV1")).toContain("結果と履歴");
-    expect(translate("en", "app.previewNoticeV1")).toContain("results and history");
+    // #96: the v1 shape has ONE short development notice; it makes no claim about features
+    // (no sequential/single-file/legacy wording, no "without diarization").
+    const ja = translate("ja", "app.previewNoticeV1");
+    const en = translate("en", "app.previewNoticeV1");
+    for (const wrong of ["順次投入", "単一ファイル", "旧画面", "話者分離"]) expect(ja).not.toContain(wrong);
+    for (const wrong of ["one by one", "single-file", "legacy screen", "diarization"]) expect(en).not.toContain(wrong);
+    expect(ja).toContain("--next-ui-v1");
+    expect(en).toContain("--next-ui-v1");
   });
 });
 

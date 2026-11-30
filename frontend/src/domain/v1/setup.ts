@@ -14,6 +14,7 @@ import type { JsonObject, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v
 import { toApiError } from "../operation";
 import type { QueueMutationGate } from "./queueGate";
 import { Store } from "../store";
+import { canonical, clone } from "./settings";
 import template from "./presetTemplate.json";
 
 /**
@@ -139,6 +140,11 @@ export function readinessKey(preset: { id: string; revision: number } | null, po
   return preset && policy ? `${preset.id}@${preset.revision}|${policy.id}@${policy.revision}` : null;
 }
 
+/** #96 P1: the readiness of exact effective settings (the B4 evidence scope) under one Policy revision. */
+export function scopeKey(settings: JsonObject, policy: { id: string; revision: number }): string {
+  return `scope:${canonical(settings)}|${policy.id}@${policy.revision}`;
+}
+
 export function isTerminal(op: SetupOperation | null): boolean {
   return op !== null && TERMINAL_SETUP.has(op.status);
 }
@@ -170,6 +176,12 @@ export class SetupController {
   /** The person chose a profile themselves: a later detection never replaces it. */
   private profileTouched = false;
   private readinessGeneration = 0;
+  /**
+   * #96 P1: the effective settings a re-verification is for (null = the selected Preset). B4
+   * evidence is scoped to the whole settings, so a changed language/format/model/diarization needs
+   * its own evidence: the same plan → approval → operation contract runs for exactly these values.
+   */
+  private verifyTarget: JsonObject | null = null;
   private disposed = false;
 
   constructor(
@@ -251,17 +263,19 @@ export class SetupController {
   // ---------------------------------------------------------------- choice
 
   setMode(mode: SetupMode): void {
-    if (this.busy()) return;
+    if (this.busy() || this.startUnknown()) return;
     const recommended = this.store.get().diagnostics.data?.recommendation?.profile;
     const profile = recommended && VERIFIABLE_PROFILES.includes(recommended) ? recommended : "cpu";
     if (mode === "standard") this.profileTouched = false; // the standard setup follows detection
+    this.verifyTarget = null;
     this.store.patch({ mode, choice: mode === "standard" ? initialChoice(profile) : this.store.get().choice });
     this.resetPlan();
   }
 
   edit(partial: Partial<SetupChoice>): void {
-    if (this.busy()) return;
-    if (partial.profile !== undefined) this.profileTouched = true;
+    if (this.busy() || this.startUnknown()) return;
+    // A chosen profile or model is the person's: a later detection never replaces it.
+    if (partial.profile !== undefined || partial.primary !== undefined || partial.models !== undefined) this.profileTouched = true;
     const current = this.store.get().choice;
     const next = { ...current, ...partial };
     if (partial.profile && partial.profile !== current.profile) {
@@ -282,6 +296,14 @@ export class SetupController {
     return s.plan.phase === "pending" || s.start.phase === "pending" || (s.operation !== null && !isTerminal(s.operation));
   }
 
+  /**
+   * A start whose outcome is unknown is never dropped by a later edit or a new plan: only the
+   * same approval/start intent may be replayed to learn what happened (#95 review P2).
+   */
+  startUnknown(): boolean {
+    return this.store.get().start.unknown;
+  }
+
   private resetPlan(): void {
     this.planIntent = null;
     this.approvalIntent = null;
@@ -295,13 +317,13 @@ export class SetupController {
   /** Build the plan (read-only on the server). For "verify" the selected Preset is verified. */
   async createPlan(): Promise<boolean> {
     const state = this.store.get();
-    if (this.busy()) return false;
+    if (this.busy() || this.startUnknown()) return false;
     let settings: JsonObject;
     let choice = state.choice;
     if (state.mode === "verify") {
-      const preset = this.hooks.selection?.().preset ?? null;
-      if (verifyRefusal(preset?.settings ?? null) !== null || !preset) return false;
-      settings = preset.settings;
+      const target = this.verifyTarget ?? this.hooks.selection?.().preset?.settings ?? null;
+      if (verifyRefusal(target) !== null || !target) return false;
+      settings = target;
       const model = String((settings.asr as JsonObject).model);
       choice = { ...choice, models: [model], primary: model, diarization: (settings.diarization as JsonObject).enabled === true };
     } else {
@@ -311,6 +333,12 @@ export class SetupController {
       // First setup / additional setup: ask the server to create defaults if (and only if)
       // the settings store is empty. A re-verification never does.
       this.planIntent = new MutationIntent(planRequest(choice, settings, state.mode !== "verify"));
+      // A new plan generation is approved and started from the beginning: never with the
+      // approval, approval intent or start intent of an earlier plan (#95 review P2).
+      this.approvalIntent = null;
+      this.approval = null;
+      this.startIntent = null;
+      this.store.patch({ start: { phase: "idle", error: null, unknown: false } });
     }
     // A replayed (unknown-outcome) intent keeps its own body: remember exactly what it verifies.
     const sent = this.planIntent.body.verification_settings as JsonObject;
@@ -327,6 +355,7 @@ export class SetupController {
   }
 
   async discardPlan(): Promise<void> {
+    if (this.startUnknown()) return;
     const plan = this.store.get().plan.plan;
     if (plan && plan.state === "proposed") {
       try {
@@ -336,6 +365,19 @@ export class SetupController {
       }
     }
     this.resetPlan();
+    this.leaveScopedVerification();
+  }
+
+  /**
+   * #96 P1: a verification of a start's exact settings ends with its plan or result; Setup then
+   * plans its own choice again (never the settings of a row that are no longer on screen).
+   */
+  leaveScopedVerification(): void {
+    const state = this.store.get();
+    if (this.verifyTarget === null || state.mode !== "verify" || this.busy() || this.startUnknown()) return;
+    if (state.plan.plan !== null || state.plan.phase === "pending" || (state.operation !== null && !isTerminal(state.operation))) return;
+    this.verifyTarget = null;
+    this.store.patch({ mode: "standard" });
   }
 
   /** Confirmed by the person: approve the reviewed plan, then start the durable operation. */
@@ -440,7 +482,9 @@ export class SetupController {
     }
     // Marked finished only after the defaults step settled, so an error can be retried.
     if (await this.applyDefaults(op)) this.finished.add(op.id);
-    await this.checkReadiness();
+    // A re-verification of exact effective settings asks about those settings again (#96 P1).
+    const target = this.store.get().mode === "verify" ? this.verifyTarget : null;
+    await this.checkReadiness(target ?? undefined);
   }
 
   async act(action: "retry" | "resume" | "cancel"): Promise<void> {
@@ -528,21 +572,30 @@ export class SetupController {
   }
 
   /** Read-only: would a job with these settings be admitted now? (no smoke, no token) */
-  async checkReadiness(): Promise<void> {
+  /**
+   * Ask B7/B4 whether these settings can run now (read-only; no inference). Without `settings`
+   * the selected Preset is asked; with them (#96 P1) the exact effective settings of a start.
+   */
+  async checkReadiness(settings?: JsonObject): Promise<void> {
     const selection = this.hooks.selection?.() ?? { preset: null, policy: null };
     const policy = selection.policy;
-    const settings = selection.preset?.settings ?? null;
-    const key = readinessKey(selection.preset, policy);
+    const asked = settings ?? selection.preset?.settings ?? null;
+    const keyOf = () => {
+      const now = this.hooks.selection?.() ?? { preset: null, policy: null };
+      if (settings) return now.policy ? scopeKey(settings, now.policy) : null;
+      return readinessKey(now.preset, now.policy);
+    };
+    const key = keyOf();
     const generation = ++this.readinessGeneration;
-    if (!policy || !settings || key === null) {
+    if (!policy || !asked || key === null) {
       this.store.patch({ readiness: { phase: "idle", data: null, error: null, key: null } });
       return;
     }
     this.store.patch({ readiness: { phase: "pending", data: null, error: null, key } });
     try {
-      const data = await this.api.readiness({ schema_version: 1, settings, policy_ref: { id: policy.id, revision: policy.revision } });
+      const data = await this.api.readiness({ schema_version: 1, settings: asked, policy_ref: { id: policy.id, revision: policy.revision } });
       // A newer check (or a selection change) supersedes this answer: never show it.
-      if (generation !== this.readinessGeneration || readinessKey(this.hooks.selection?.().preset ?? null, this.hooks.selection?.().policy ?? null) !== key) return;
+      if (generation !== this.readinessGeneration || keyOf() !== key) return;
       this.store.patch({ readiness: { phase: "done", data, error: null, key } });
     } catch (error) {
       if (generation !== this.readinessGeneration) return;
@@ -550,12 +603,22 @@ export class SetupController {
     }
   }
 
-  /** Start a re-verification of the selected Preset (still plan → review → confirm). */
-  async prepareVerification(profile: ProfileKind): Promise<boolean> {
-    if (this.busy()) return false;
+  /**
+   * Start a re-verification (still plan → review → explicit confirm). Without `settings` the
+   * selected Preset; with them (#96 P1) the exact effective settings that were not ready.
+   */
+  async prepareVerification(profile: ProfileKind, settings?: JsonObject): Promise<boolean> {
+    if (this.busy() || this.startUnknown()) return false;
+    if (settings && verifyRefusal(settings) !== null) return false;
     this.store.patch({ mode: "verify", choice: { ...this.store.get().choice, profile, diarization: false, agreementAccepted: false } });
     this.resetPlan();
+    this.verifyTarget = settings ? clone(settings) : null;
     return this.createPlan();
+  }
+
+  /** The effective settings the current re-verification is for (null = the selected Preset). */
+  verificationTarget(): JsonObject | null {
+    return this.verifyTarget;
   }
 
   acceptVerificationAgreement(agreementAccepted: boolean): void {
@@ -565,8 +628,9 @@ export class SetupController {
   }
 
   dismissResult(): void {
-    if (!isTerminal(this.store.get().operation)) return;
+    if (!isTerminal(this.store.get().operation) || this.startUnknown()) return;
     this.store.patch({ operation: null, operationError: null, action: idle, defaults: idle, mode: this.store.get().mode === "verify" ? "standard" : this.store.get().mode });
+    this.verifyTarget = null;
     this.resetPlan();
   }
 

@@ -36,7 +36,6 @@ const view = computed(() => entry.value?.view ?? null);
       <p v-if="showExternalStatus && view.state === 'available' && view.items.some(item => item.integrity === 'verified')" class="text-caption" data-testid="v1-artifacts-external-blocked">
         {{ t("results.externalBlocked") }}
       </p>
-      <p class="text-caption">{{ t("v1.artifacts.note") }}</p>
     </template>
   </div>
 </template>
