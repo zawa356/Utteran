@@ -1580,7 +1580,7 @@ export const ja = {
   "ui3.batch.start": "選択した{count}件を開始",
   "ui3.run.recheck": "もう一度確認",
   "ui3.field.required": "値を入力してください",
-  "ui3.field.engineConflict": "このPresetの設定では選べません（別のPresetで）",
+  "ui3.field.engineConflict": "共通設定・Presetにある別エンジンの設定と併用できません",
   "ui3.field.formatsEmpty": "形式が1つもないファイルになるため変更できません",
   "ui3.field.asr.whisper_cpp.variant": "whisper.cppの実行経路",
   "ui3.opt.asr.whisper_cpp.variant.vulkan": "Vulkan",

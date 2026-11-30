@@ -3,7 +3,7 @@ import { ApiError } from "../../api/errors";
 import type { MutationIntent } from "../../api/idempotency";
 import type { Diagnostics, Readiness, SetupApi, SetupDefaults, SetupOperation, SetupPlan } from "../../api/setup";
 import type { JsonObject, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v1Resources";
-import { DIARIZATION_REF, defaultSettings, planRequest, readinessKey, SetupController, verifyRefusal } from "./setup";
+import { DIARIZATION_REF, defaultSettings, planRequest, readinessKey, scopeKey, SetupController, verifyRefusal } from "./setup";
 
 const OP = "setup_" + "ab".repeat(16);
 const PLAN = "plan_" + "cd".repeat(16);
@@ -503,6 +503,58 @@ describe("SetupController", () => {
     expect(verifyRefusal(withDiarization)).toBeNull();
     expect(verifyRefusal(defaultSettings("small"))).toBe("model_unsupported");
     expect(verifyRefusal(null)).toBe("no_preset");
+  });
+
+  it("#96 P1: checks and verifies the exact effective settings of a refused start, never the Preset", async () => {
+    const preset: PresetV1 = { id: "pre_e", revision: 3, name: "e", settings: defaultSettings("large-v3-turbo") };
+    const policy: PolicyV1 = { id: "pol_e", revision: 1, name: "p", mode: "auto", allowedProfileIds: ["cpu"], objective: "balanced", fallback: "none" };
+    const { api, controller } = make({ preset, policy });
+    const effective = defaultSettings("large-v3");
+    (effective.diarization as JsonObject).enabled = true;
+    (effective.output as JsonObject).formats = ["srt"];
+    api.readinessResult = { state: "not_ready", reasonCodes: [], selected: null, candidates: [] };
+    await controller.checkReadiness(effective);
+    expect(api.intents.at(-1)!.body.settings).toEqual(effective);
+    expect(controller.store.get().readiness.key).toBe(scopeKey(effective, policy));
+    expect(scopeKey(effective, policy)).not.toBe(scopeKey(preset.settings, policy));
+    expect(await controller.prepareVerification("cpu", effective)).toBe(true);
+    const body = api.intents.at(-1)!.body;
+    expect(body.verification_settings).toEqual(effective);
+    expect(body.model_refs).toEqual(["faster-whisper:large-v3", DIARIZATION_REF]);
+    expect(body.diarization_enabled).toBe(true);
+    expect("apply_defaults" in body).toBe(false);
+    expect(api.calls).not.toContain("start");
+    // later edits of the caller's object never change what is being verified
+    (effective.asr as JsonObject).model = "small";
+    expect((controller.verificationTarget()!.asr as JsonObject).model).toBe("large-v3");
+    // leaving verify mode forgets the target
+    controller.setMode("standard");
+    expect(controller.verificationTarget()).toBeNull();
+  });
+
+  it("#96 P1: an effective setting that cannot be verified is refused before any plan", async () => {
+    const policy: PolicyV1 = { id: "pol_e", revision: 1, name: "p", mode: "auto", allowedProfileIds: ["cpu"], objective: "balanced", fallback: "none" };
+    const { api, controller } = make({ preset: null, policy });
+    const auto = defaultSettings("large-v3");
+    (auto.asr as JsonObject).backend = "auto";
+    expect(await controller.prepareVerification("cpu", auto)).toBe(false);
+    expect(api.calls).not.toContain("createPlan");
+  });
+
+  it("#96 P1: after the verification succeeds the same effective settings are asked again (no submit)", async () => {
+    const preset: PresetV1 = { id: "pre_e", revision: 3, name: "e", settings: defaultSettings("large-v3-turbo") };
+    const policy: PolicyV1 = { id: "pol_e", revision: 1, name: "p", mode: "auto", allowedProfileIds: ["cpu"], objective: "balanced", fallback: "none" };
+    const { api, controller } = make({ preset, policy });
+    const effective = defaultSettings("large-v3");
+    api.defaultsState = "not_applicable"; // a re-verification plan never creates defaults
+    await controller.prepareVerification("cpu", effective);
+    await controller.confirmAndStart();
+    api.ops = [operation("succeeded")];
+    await controller.poll();
+    const asked = api.intents.filter((i) => i.key === "readiness-body-000000").at(-1)!.body;
+    expect(asked.settings).toEqual(effective);
+    expect(controller.store.get().readiness.key).toBe(scopeKey(effective, policy));
+    controller.dispose();
   });
 
   it("plans Intel Vulkan or OpenVINO and freezes speaker options in the verified preset", () => {

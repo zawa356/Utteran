@@ -1582,7 +1582,7 @@ export const en: Record<MessageKey, string> = {
   "ui3.batch.start": "Start {count} selected",
   "ui3.run.recheck": "Check again",
   "ui3.field.required": "Enter a value",
-  "ui3.field.engineConflict": "Not with this preset's settings (use another preset)",
+  "ui3.field.engineConflict": "Conflicts with another engine's settings in the common defaults or preset",
   "ui3.field.formatsEmpty": "A file would have no format left",
   "ui3.field.asr.whisper_cpp.variant": "whisper.cpp route",
   "ui3.opt.asr.whisper_cpp.variant.vulkan": "Vulkan",
