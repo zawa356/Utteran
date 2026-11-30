@@ -565,6 +565,11 @@ class SetupLog:
             try:
                 if _is_link(self.root):
                     return ReadResult([], "unavailable")
+                # A root (or a parent) that exists but is not a directory cannot hold the
+                # log: "unavailable", the same on every platform (Windows reports ENOENT).
+                blocked = next((p for p in (self.root, *self.root.parents) if p.exists()), None)
+                if blocked is not None and not blocked.is_dir():
+                    return ReadResult([], "unavailable")
                 for name in (f"{operation_id}.1.jsonl", f"{operation_id}.jsonl"):
                     path = self.root / name
                     try:
