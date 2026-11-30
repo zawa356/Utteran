@@ -1,5 +1,7 @@
 # UI-3-0 — 第5案で設計確定した隔離プロトタイプ
 
+追補（2026-11-30、0.1.72 据え置き）。[#101 Setup 診断（Cloud 先行）](setup-diagnostics.md)。失敗工程・元の B4 結果コード・exit code・例外型・秘匿化済み要約を private に記録し、SetupWizard／V1Verify の「詳細」から参照・コピーする。Intel 実機の失敗原因は未特定、実機は NOT_RUN。
+
 追補（2026-11-25、0.1.71 未リリース）。[束F 新GUIセットアップ・環境診断・ハードウェア検出](f-setup.md)。B8 setup から B4 証拠を記録し、readiness を確認する。CUDA・Windows 実機は未受入（#22）。
 
 追補（2026-11-25、0.1.70 未リリース）。[E-C2a Rust 共通安全ファイル操作基盤（ADR、採用・§13 で E-C2b 組込み）](e-c2a-rust-safe-fs.md)と[Windows 11 VM 引継ぎ](e-c2a-windows-vm-handoff.md)（#86／#87）。Windows の再出力を Rust core で有効化、VM 受入待ち。

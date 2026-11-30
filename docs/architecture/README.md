@@ -1,5 +1,7 @@
 # Architecture documents — where to start
 
+追補（2026-11-30、0.1.72据え置き）。[#101 Setup診断](ui3/setup-diagnostics.md)。`GET /api/v1/setup-operations/{id}/report`（private、読取専用、`SetupFailureReport`をB8 schemaへ追加）と`<data root>/logs/setup`の有界・秘匿化ログ。DB layout・B9 diagnostics・stdoutプロトコルは不変。
+
 追補（2026-11-26、0.1.72未リリース）。[束G Intel 優先マルチプロファイル推論](ui3/g-multiprofile.md)。開発専用 v1 の native IPC・offline 話者分離・B4 証拠と総合受入条件。
 
 追補（2026-11-25、0.1.71未リリース）。[束F セットアップ・診断・検出](ui3/f-setup.md)。B8 の承認済み setup が B4 smoke 証拠を記録（`capability_smoke`）、`/api/v1/readiness-checks`・`/api/v1/setup-diagnostics` を追加。DB layout は不変。

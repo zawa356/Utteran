@@ -850,6 +850,749 @@
       "title": "Ref",
       "type": "object"
     },
+    "ReportAttempt": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^att_[0-9a-f]{32}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "number": {
+          "minimum": 1,
+          "title": "Number",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "number"
+      ],
+      "title": "ReportAttempt",
+      "type": "object"
+    },
+    "ReportExecution": {
+      "additionalProperties": false,
+      "description": "The execution the attempt verified (catalog / enum values only).",
+      "properties": {
+        "compute_type": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compute Type"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device"
+        },
+        "device_index": {
+          "anyOf": [
+            {
+              "maximum": 64,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device Index"
+        },
+        "diarization": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diarization"
+        },
+        "diarization_device": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diarization Device"
+        },
+        "diarization_model": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diarization Model"
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "execution_path": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution Path"
+        },
+        "hardware_identity": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hardware Identity"
+        },
+        "model_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Id"
+        },
+        "observed_compute_type": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Compute Type"
+        },
+        "observed_decoder": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Decoder"
+        },
+        "observed_device": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Device"
+        },
+        "observed_encoder": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Encoder"
+        },
+        "profile_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Id"
+        },
+        "recipe_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recipe Id"
+        },
+        "runtime_identity": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runtime Identity"
+        },
+        "vad": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vad"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Variant"
+        },
+        "word_timestamps": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Word Timestamps"
+        }
+      },
+      "title": "ReportExecution",
+      "type": "object"
+    },
+    "ReportFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "cause": {
+          "enum": [
+            "launch_failed",
+            "child_exit_nonzero",
+            "child_unconfirmed",
+            "pipe_read_failed",
+            "verification_failed",
+            "smoke_outcome",
+            "smoke_protocol_invalid",
+            "executor_failed",
+            "unsupported_step",
+            "cancelled",
+            "waiting",
+            "unknown"
+          ],
+          "title": "Cause",
+          "type": "string"
+        },
+        "child_outcome": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Child Outcome"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Detail"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "enum": [
+                "launch_failed",
+                "process_failed",
+                "verification_failed",
+                "community_assets_mismatch",
+                "network_error",
+                "preflight_invalid",
+                "executor_failed",
+                "unsupported_step",
+                "smoke_failed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Error Code"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "recorded",
+                "invalidated"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Evidence"
+        },
+        "exception_types": {
+          "items": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.]{0,127}$",
+            "type": "string"
+          },
+          "maxItems": 4,
+          "title": "Exception Types",
+          "type": "array"
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Exit Code"
+        },
+        "exit_observed": {
+          "enum": [
+            "exited",
+            "not_observed",
+            "not_launched",
+            "not_applicable"
+          ],
+          "title": "Exit Observed",
+          "type": "string"
+        },
+        "issues": {
+          "items": {
+            "maxLength": 96,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Issues",
+          "type": "array"
+        },
+        "output_summary": {
+          "items": {
+            "maxLength": 400,
+            "type": "string"
+          },
+          "maxItems": 12,
+          "title": "Output Summary",
+          "type": "array"
+        },
+        "reason_code": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_required",
+                "validated_reuse",
+                "verified",
+                "launch_failed",
+                "process_failed",
+                "verification_failed",
+                "community_assets_mismatch",
+                "credential_required",
+                "agreement_required",
+                "network_error",
+                "preflight_invalid",
+                "interrupted",
+                "cancelled",
+                "superseded",
+                "smoke_model_incomplete",
+                "smoke_backend_unavailable",
+                "smoke_out_of_memory",
+                "smoke_route_unverified",
+                "smoke_unsupported",
+                "smoke_failed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason Code"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Stage"
+        },
+        "step_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9-]{0,31}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Step Id"
+        },
+        "step_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "hardware",
+                "venv_sync",
+                "credential_preflight",
+                "model_download",
+                "native_build",
+                "ir_build",
+                "smoke",
+                "capability_smoke",
+                "register"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Step Kind"
+        }
+      },
+      "required": [
+        "step_id",
+        "step_kind",
+        "cause",
+        "error_code",
+        "reason_code",
+        "child_outcome",
+        "evidence",
+        "stage",
+        "exit_code",
+        "exit_observed",
+        "exception_types",
+        "detail",
+        "issues",
+        "output_summary"
+      ],
+      "title": "ReportFailure",
+      "type": "object"
+    },
+    "ReportLog": {
+      "additionalProperties": false,
+      "properties": {
+        "debug": {
+          "title": "Debug",
+          "type": "boolean"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "pattern": "^logs/setup/setup_[0-9a-f]{32}\\.jsonl$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "File"
+        },
+        "invalid_records": {
+          "minimum": 0,
+          "title": "Invalid Records",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "available",
+            "missing",
+            "partial",
+            "unavailable",
+            "disabled"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "write_failures": {
+          "minimum": 0,
+          "title": "Write Failures",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state",
+        "file",
+        "debug",
+        "write_failures",
+        "invalid_records"
+      ],
+      "title": "ReportLog",
+      "type": "object"
+    },
+    "ReportStage": {
+      "additionalProperties": false,
+      "properties": {
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "duration_ms"
+      ],
+      "title": "ReportStage",
+      "type": "object"
+    },
+    "ReportStep": {
+      "additionalProperties": false,
+      "properties": {
+        "duration_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Duration Ms"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ended At"
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Exit Code"
+        },
+        "kind": {
+          "enum": [
+            "hardware",
+            "venv_sync",
+            "credential_preflight",
+            "model_download",
+            "native_build",
+            "ir_build",
+            "smoke",
+            "capability_smoke",
+            "register"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "reason_code": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_required",
+                "validated_reuse",
+                "verified",
+                "launch_failed",
+                "process_failed",
+                "verification_failed",
+                "community_assets_mismatch",
+                "credential_required",
+                "agreement_required",
+                "network_error",
+                "preflight_invalid",
+                "interrupted",
+                "cancelled",
+                "superseded",
+                "smoke_model_incomplete",
+                "smoke_backend_unavailable",
+                "smoke_out_of_memory",
+                "smoke_route_unverified",
+                "smoke_unsupported",
+                "smoke_failed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason Code"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Started At"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "running",
+            "succeeded",
+            "failed",
+            "interrupted",
+            "skipped"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "step_id": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._:/+-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Target"
+        }
+      },
+      "required": [
+        "step_id",
+        "kind",
+        "target",
+        "status",
+        "reason_code",
+        "exit_code",
+        "started_at",
+        "ended_at",
+        "duration_ms"
+      ],
+      "title": "ReportStep",
+      "type": "object"
+    },
     "SetupAttempt": {
       "additionalProperties": false,
       "properties": {
@@ -1019,6 +1762,172 @@
         "step_id"
       ],
       "title": "SetupErrorView",
+      "type": "object"
+    },
+    "SetupFailureReport": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {
+          "anyOf": [
+            {
+              "pattern": "^att_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Attempt Id"
+        },
+        "attempt_number": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Attempt Number"
+        },
+        "attempts": {
+          "items": {
+            "$ref": "#/$defs/ReportAttempt"
+          },
+          "maxItems": 200,
+          "title": "Attempts",
+          "type": "array"
+        },
+        "duration_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Duration Ms"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ended At"
+        },
+        "execution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportExecution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generated_at": {
+          "format": "date-time",
+          "title": "Generated At",
+          "type": "string"
+        },
+        "log": {
+          "$ref": "#/$defs/ReportLog"
+        },
+        "operation_id": {
+          "pattern": "^setup_[0-9a-f]{32}$",
+          "title": "Operation Id",
+          "type": "string"
+        },
+        "profile_kind": {
+          "enum": [
+            "cpu",
+            "cuda",
+            "intel",
+            "vulkan"
+          ],
+          "title": "Profile Kind",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "stages": {
+          "items": {
+            "$ref": "#/$defs/ReportStage"
+          },
+          "maxItems": 32,
+          "title": "Stages",
+          "type": "array"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/OperationStatus"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/ReportStep"
+          },
+          "maxItems": 64,
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema_version",
+        "operation_id",
+        "revision",
+        "profile_kind",
+        "status",
+        "attempt_id",
+        "attempt_number",
+        "attempts",
+        "started_at",
+        "ended_at",
+        "duration_ms",
+        "failure",
+        "steps",
+        "execution",
+        "stages",
+        "log",
+        "generated_at"
+      ],
+      "title": "SetupFailureReport",
       "type": "object"
     },
     "SetupOperation": {
@@ -1807,6 +2716,27 @@
     },
     {
       "$ref": "#/$defs/SetupOperationList"
+    },
+    {
+      "$ref": "#/$defs/ReportStep"
+    },
+    {
+      "$ref": "#/$defs/ReportStage"
+    },
+    {
+      "$ref": "#/$defs/ReportExecution"
+    },
+    {
+      "$ref": "#/$defs/ReportFailure"
+    },
+    {
+      "$ref": "#/$defs/ReportLog"
+    },
+    {
+      "$ref": "#/$defs/ReportAttempt"
+    },
+    {
+      "$ref": "#/$defs/SetupFailureReport"
     }
   ],
   "title": "Utteran B8 v1 setup plan and operation wire contracts (opt-in)"

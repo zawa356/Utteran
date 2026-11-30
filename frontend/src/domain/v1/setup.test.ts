@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../../api/errors";
 import type { MutationIntent } from "../../api/idempotency";
-import type { Diagnostics, Readiness, SetupApi, SetupDefaults, SetupOperation, SetupPlan } from "../../api/setup";
+import type { Diagnostics, Readiness, SetupApi, SetupDefaults, SetupOperation, SetupPlan, SetupReport } from "../../api/setup";
 import type { JsonObject, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v1Resources";
-import { DIARIZATION_REF, defaultSettings, planRequest, readinessKey, scopeKey, SetupController, verifyRefusal } from "./setup";
+import { DIARIZATION_REF, defaultSettings, planRequest, readinessKey, reportKey, scopeKey, SetupController, verifyRefusal } from "./setup";
 
 const OP = "setup_" + "ab".repeat(16);
 const PLAN = "plan_" + "cd".repeat(16);
@@ -56,6 +56,7 @@ function operation(status: string, extra: Partial<SetupOperation> = {}): SetupOp
     reasonCode: "submitted",
     waitingReason: null,
     attemptNumber: 1,
+    attempts: [{ id: ATT, number: 1 }],
     steps: [],
     retryOf: null,
     error: null,
@@ -65,7 +66,60 @@ function operation(status: string, extra: Partial<SetupOperation> = {}): SetupOp
   };
 }
 
+const ATT = "att_" + "a".repeat(32);
+
+/** #101: a synthetic failure report (no real path, token or output). */
+function fakeReport(opId: string, attemptId: string | null, extra: Partial<SetupReport> = {}): SetupReport {
+  return {
+    operationId: opId,
+    revision: 3,
+    profileKind: "intel",
+    status: "failed",
+    attemptId,
+    attemptNumber: attemptId === null ? null : 1,
+    attempts: attemptId === null ? [] : [{ id: attemptId, number: 1 }],
+    startedAt: "2026-11-30T00:00:00Z",
+    endedAt: "2026-11-30T00:00:05Z",
+    durationMs: 5000,
+    failure: {
+      stepId: "verify",
+      stepKind: "capability_smoke",
+      cause: "smoke_outcome",
+      errorCode: "smoke_failed",
+      reasonCode: "smoke_backend_unavailable",
+      childOutcome: "backend_unavailable",
+      evidence: "invalidated",
+      stage: "native_inference",
+      exitCode: 0,
+      exitObserved: "exited",
+      exceptionTypes: ["utteran.errors.BackendUnavailableError"],
+      detail: "native inference failed (exit=3, markers=2)",
+      issues: [],
+      outputSummary: [],
+    },
+    steps: [],
+    execution: { engine: "whisper-cpp", variant: "vulkan", device: "gpu" },
+    stages: [{ name: "native_inference", status: "failed", durationMs: 120 }],
+    log: { state: "available", file: `logs/setup/${opId}.jsonl`, debug: false, writeFailures: 0, invalidRecords: 0 },
+    generatedAt: "2026-11-30T00:00:06Z",
+    ...extra,
+  };
+}
+
 class FakeSetup implements SetupApi {
+  reports: { id: string; attempt: string | null }[] = [];
+  reportFails = 0;
+  reportWait: Promise<void> | null = null;
+  async getReport(id: string, attempt: string | null) {
+    this.calls.push("getReport");
+    this.reports.push({ id, attempt });
+    if (this.reportWait) await this.reportWait;
+    if (this.reportFails > 0) {
+      this.reportFails -= 1;
+      throw new ApiError({ kind: "unavailable", status: 503, code: "store_unavailable", retryable: true });
+    }
+    return fakeReport(id, attempt);
+  }
   /** Synthetic server defaults: pending until applied; `existing` = the store already has settings. */
   defaultsState: SetupDefaults["state"] = "pending";
   existing = false;
@@ -600,5 +654,52 @@ describe("SetupController", () => {
   it("planRequest never carries a path or token", () => {
     const body = planRequest({ profile: "cpu", models: ["large-v3-turbo"], primary: "large-v3-turbo", diarization: false, agreementAccepted: false }, defaultSettings("large-v3-turbo"));
     expect(JSON.stringify(body)).not.toMatch(/hf_|[A-Za-z]:\\|\/home\//);
+  });
+});
+
+describe("SetupController failure report (#101)", () => {
+  const ATT2 = "att_" + "b".repeat(32);
+
+  it("loads the report of the newest attempt only on request (GET only, no action)", async () => {
+    const { api, controller } = make();
+    controller.store.patch({ operation: operation("failed", { error: { code: "smoke_failed", stepId: "verify" }, attempts: [{ id: ATT, number: 1 }, { id: ATT2, number: 2 }] }) });
+    expect(api.calls).not.toContain("getReport");
+    await controller.loadReport();
+    expect(api.reports).toEqual([{ id: OP, attempt: ATT2 }]);
+    const report = controller.store.get().report;
+    expect(report.phase).toBe("done");
+    expect(report.key).toBe(`${OP}:${ATT2}`);
+    expect(report.data?.failure?.childOutcome).toBe("backend_unavailable");
+    expect(api.calls.filter((c) => !["getReport"].includes(c))).toEqual([]);
+    controller.dispose();
+  });
+
+  it("drops a late answer for an attempt that is no longer shown", async () => {
+    const { api, controller } = make();
+    let release!: () => void;
+    api.reportWait = new Promise((resolve) => (release = resolve));
+    controller.store.patch({ operation: operation("failed", { attempts: [{ id: ATT, number: 1 }] }) });
+    const pending = controller.loadReport();
+    // A retry created the next attempt while the first answer was on the way.
+    controller.store.patch({ operation: operation("running", { attempts: [{ id: ATT, number: 1 }, { id: ATT2, number: 2 }] }) });
+    release();
+    await pending;
+    expect(controller.store.get().report.data).toBeNull();
+    expect(reportKey(controller.store.get().operation)).toBe(`${OP}:${ATT2}`);
+    controller.dispose();
+  });
+
+  it("keeps a load failure visible and can load again; dismiss clears it", async () => {
+    const { api, controller } = make();
+    api.reportFails = 1;
+    controller.store.patch({ operation: operation("failed", {}) });
+    await controller.loadReport();
+    expect(controller.store.get().report.phase).toBe("error");
+    expect(controller.store.get().report.error?.code).toBe("store_unavailable");
+    await controller.loadReport();
+    expect(controller.store.get().report.phase).toBe("done");
+    controller.dismissResult();
+    expect(controller.store.get().report).toEqual({ phase: "idle", data: null, error: null, key: null });
+    controller.dispose();
   });
 });

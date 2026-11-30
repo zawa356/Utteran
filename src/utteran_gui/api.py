@@ -794,6 +794,7 @@ def _default_job_runtime(
             return bool(tokens is not None and tokens.status().configured)
 
         from utteran_gui.setup_diagnostics import SetupDiagnostics
+        from utteran_gui.setup_trace import SetupLog
 
         components = SetupComponents(
             observer=SetupObserver(
@@ -802,6 +803,8 @@ def _default_job_runtime(
             adapter=ProductionStepAdapter(cli),
             runner=ProcessChildRunner(popen_factory),
             diagnostics=SetupDiagnostics(cli),
+            # #101: <data root>/logs/setup (bounded, redacted, private; see setup_trace).
+            log=SetupLog.for_data_root(paths.logs),
         )
     return JobRuntime(
         store_path=paths.control_store,

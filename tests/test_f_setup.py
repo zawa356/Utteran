@@ -183,7 +183,7 @@ class SmokeWorld(World):
         self.stdin: list[bytes] = []
         self.envs: list[dict[str, str]] = []
 
-    def run(self, argv, *, cwd, env, on_spawn, capture_status, stdin=None) -> ChildResult:
+    def run(self, argv, *, cwd, env, on_spawn, capture_status, stdin=None, **_kw) -> ChildResult:
         if argv[-2:] == ["utteran.capabilities.smoke", "run"]:
             from test_b8_setup import FakeProcess
 
@@ -339,7 +339,7 @@ def test_cpu_setup_verification_makes_the_same_settings_ready_and_admittable(
     assert any(c["recipe_id"] == "fw-cpu" and c["verifiable"] for c in before["candidates"]), before
 
     class InProcessSmoke(SmokeWorld):
-        def run(self, argv, *, cwd, env, on_spawn, capture_status, stdin=None):
+        def run(self, argv, *, cwd, env, on_spawn, capture_status, stdin=None, **_kw):
             if argv[-2:] != ["utteran.capabilities.smoke", "run"]:
                 return super().run(
                     argv, cwd=cwd, env=env, on_spawn=on_spawn, capture_status=capture_status

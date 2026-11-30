@@ -12,7 +12,10 @@ digests that ``SyntheticProvider`` reads). No venv, model, GPU, driver or networ
 File triggers (tests write them under ``<root>/setup``):
 
 * ``profile-<name>``    the profile exists (written by the synthetic venv step too)
-* ``fail-verify``       the next verification smoke fails once (``backend_unavailable``)
+* ``fail-verify``       the next verification smoke fails once (``backend_unavailable``) and
+                        writes a synthetic private trace (#101: stage, exception type, message)
+* ``fail-venv``         the next venv step is a *real* child that prints an error (with a
+                        synthetic token and path that must be redacted) and exits 2 (#101)
 * ``hold-download``     a model download waits until the file is removed (reload/cancel tests)
 * ``runtime-timeout``   the first runtime probe of a pass times out (#89: next one succeeds)
 """
@@ -34,8 +37,9 @@ from utteran_contracts import ProcessingSettings
 from utteran_contracts.setup import SETUP_MODELS
 from utteran_gui import hardware
 from utteran_gui.setup_diagnostics import DiagnosticProbes, SetupDiagnostics, VcRedist
-from utteran_gui.setup_executor import ChildResult
+from utteran_gui.setup_executor import ChildResult, ProcessChildRunner
 from utteran_gui.setup_planner import SetupObserver
+from utteran_gui.setup_trace import CHILD_TRACE_NAME, SetupLog
 
 
 def settings_digest(settings: ProcessingSettings) -> str:
@@ -104,7 +108,28 @@ class SyntheticSetupRunner:
         on_spawn: Callable[[Any], None],
         capture_status: bool,
         stdin: bytes | None = None,
+        keep_tail: bool = False,
     ) -> ChildResult:
+        venv_failure = self.root / "fail-venv"
+        if argv[0] == "synthetic-setup.ps1" and venv_failure.exists():
+            venv_failure.unlink()
+            token = "hf_" + "Synthetic0" * 4  # assembled: never a literal in the tree
+            script = (
+                "import sys\n"
+                "print('Resolving synthetic packages')\n"
+                f"sys.stderr.write('ERROR: synthetic venv build failed at {self.root} "
+                f"token={token}\\n')\n"
+                "sys.exit(2)\n"
+            )
+            # A real child with real pipes: the bounded tail and redaction are exercised.
+            return ProcessChildRunner().run(
+                [sys.executable, "-c", script],
+                cwd=cwd,
+                env=env,
+                on_spawn=on_spawn,
+                capture_status=capture_status,
+                keep_tail=keep_tail,
+            )
         # The server watches its stdin for fixture shutdown. A Windows child
         # must not inherit that pipe while another thread is blocked reading it.
         child = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
@@ -135,11 +160,40 @@ class SyntheticSetupRunner:
             if fail.exists():
                 fail.unlink()
                 outcome = "backend_unavailable"
+                # Synthetic private record, as the real B4 child writes it (#101).
+                trace = {
+                    "schema_version": 1,
+                    "outcome": outcome,
+                    "evidence": "invalidated",
+                    "stage": "native_inference",
+                    "stages": [
+                        {"name": "deployment", "status": "ok", "ms": 5},
+                        {"name": "native_load", "status": "ok", "ms": 20},
+                        {"name": "native_inference", "status": "failed", "ms": 40},
+                    ],
+                    "exception": {
+                        "types": ["utteran.errors.BackendUnavailableError"],
+                        "detail": "native inference failed (exit=3, markers=2) at "
+                        + str(self.root),
+                    },
+                    "execution": {
+                        "recipe_id": "wc-vulkan",
+                        "engine": "whisper-cpp",
+                        "variant": "vulkan",
+                        "device": "gpu",
+                    },
+                    "issues": [],
+                    "elapsed_ms": 70,
+                }
+                (Path(request["work_dir"]) / CHILD_TRACE_NAME).write_text(
+                    json.dumps(trace), encoding="utf-8"
+                )
             else:
                 settings = ProcessingSettings.model_validate(request["settings"])
                 self.verified[settings_digest(settings)] = request["profile_id"]
                 outcome = "passed"
-            status = json.dumps({"schema_version": 1, "outcome": outcome, "evidence": "recorded"})
+            evidence = "recorded" if outcome == "passed" else "invalidated"
+            status = json.dumps({"schema_version": 1, "outcome": outcome, "evidence": evidence})
         return ChildResult(code, status if capture_status else None)
 
 
@@ -202,5 +256,6 @@ def synthetic_setup(
         runner=SyntheticSetupRunner(setup_root, models, verified),
         work_dir=setup_root,
         diagnostics=diagnostics,
+        log=SetupLog.for_data_root(root / "logs"),
     )
     return components, verified

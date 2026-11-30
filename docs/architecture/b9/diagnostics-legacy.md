@@ -42,3 +42,10 @@ cursorはresource・kind・sessionに束縛されていなかった。
 - **単一プロセス内snapshot**であり、再起動・別プロセスでは継続できない（継続できると偽装しない）。
 - 応答形（`DiagnosticEntryList`）・公開field（timestamp/code/message_key/stage/attempt_id）は不変。
   `next_cursor`の最大長のみ64→200（署名付きcursorのため。schema再生成済み）。SSEの`epoch:seq`とは別protocol。
+
+## #101 追補（2026-11-30）
+
+本 diagnostics の公開項目・情報源・paging は**変更しない**（exit code・自由文字列は引き続き含めない）。Setup の失敗原因を
+調べるための private で秘匿化済みの詳細は、別 route `GET /api/v1/setup-operations/{id}/report`（B8、[ui3/setup-diagnostics](../ui3/setup-diagnostics.md)）
+で返す。B9 は `setup_step_journal` の `result`／`launch_failed` 行だけを読み、新しい `<data root>/logs/setup` は読まない。
+

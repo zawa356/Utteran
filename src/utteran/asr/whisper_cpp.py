@@ -475,19 +475,31 @@ def _private_route(stderr: str, variant: str) -> tuple[str, str]:
         "openvino": ("openvino-gpu", "cpu"),
     }[variant]
     if route != expected:
-        raise BackendUnavailableError("native route unverified")
+        # Fixed vocabulary only (#101): observed vs expected route and marker counts.
+        raise BackendUnavailableError(
+            f"native route unverified (observed={encoder}/{decoder}, "
+            f"expected={expected[0]}/{expected[1]}, encoder_markers={len(encoders)}, "
+            f"decoder_markers={len(decoders)})"
+        )
     if "vulkan" in expected:
         from utteran.capabilities.fingerprints import windows_display_adapter
 
         devices = re.findall(r"^utteran device Vulkan0\|(.+)$", stderr, re.MULTILINE)
         adapter = windows_display_adapter()
-        if (
-            "utteran gpu count 1" not in stderr.splitlines()
-            or len(devices) != 1
-            or adapter is None
-            or devices[0].casefold().strip() != adapter[0].casefold().strip()
-        ):
-            raise BackendUnavailableError("Vulkan device identity unverified")
+        counts = re.findall(r"^utteran gpu count (\d{1,3})$", stderr, re.MULTILINE)
+        name_match = (
+            len(devices) == 1
+            and adapter is not None
+            and devices[0].casefold().strip() == adapter[0].casefold().strip()
+        )
+        if "utteran gpu count 1" not in stderr.splitlines() or not name_match:
+            # Counts and booleans only; adapter names are not repeated here (#101).
+            raise BackendUnavailableError(
+                "Vulkan device identity unverified ("
+                f"gpu_count={counts[0] if len(counts) == 1 else 'unknown'}, "
+                f"vulkan_devices={len(devices)}, windows_adapter={adapter is not None}, "
+                f"name_match={name_match})"
+            )
     return route
 
 
@@ -606,7 +618,11 @@ def _run_process(
                 word in detail for word in ("out of memory", "out_of_device_memory", "bad_alloc")
             ):
                 raise VramExhaustedError("native inference ran out of memory")
-            raise BackendUnavailableError("native inference failed")
+            # Exit code and the count of private marker lines only (#101); the native
+            # stderr itself stays filtered (no recognition text, no path).
+            raise BackendUnavailableError(
+                f"native inference failed (exit={process.returncode}, markers={len(captured)})"
+            )
         return stderr
     write_raw_subprocess_log("whisper-cpp", stderr)
     if variant in {"openvino", "openvino_vulkan"}:

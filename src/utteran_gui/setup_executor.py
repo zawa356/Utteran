@@ -10,7 +10,14 @@ exit cannot be observed keeps the heavy slot (``recovery_required``).
 The executor runs inside the single B7 dispatcher thread (one heavy slot for jobs and
 setups). Commands are fixed argv lists with ``shell=False``; plan values only fill
 validated slots (profile kind, catalog model ref). Child output is drained and dropped
-except the bounded JSON status line of the credential preflight.
+except the bounded JSON status line of the credential preflight / B4 smoke.
+
+#101 private diagnostics (``setup_trace.SetupLog``): attempt/step/child start, end, duration
+and exit code; on failure the step, cause, original B4 outcome, exception type and redacted
+message; for venv / model / native steps only, a bounded tail of both pipes is kept in memory
+and, after a non-zero exit, its redacted error-marker lines are recorded (the whole redacted
+tail only with ``UTTERAN_SETUP_DEBUG=1``). Credential preflight, the legacy transcribe smoke
+and the B4 smoke never keep output. A diagnostics failure never changes the setup.
 """
 
 from __future__ import annotations
@@ -25,11 +32,12 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from utteran_contracts.control import OwnerIdentity, ProcessIdentity
+from utteran_contracts.redaction import redact_text
 from utteran_contracts.setup import (
     COMMUNITY_ASSETS_MISMATCH_EXIT,
     SETUP_MODELS,
@@ -43,6 +51,14 @@ from utteran_control.errors import ControlError, ErrorCode
 from utteran_control.setup_repository import SetupControlStore
 from utteran_gui.process_verifier import start_identity
 from utteran_gui.setup_planner import SetupObserver, validate_dag
+from utteran_gui.setup_trace import (
+    OutputTail,
+    SetupLog,
+    Stopwatch,
+    outcome_code,
+    read_child_trace,
+    summarize_output,
+)
 
 LOGGER = logging.getLogger(__name__)
 MAX_STATUS_LINE = 64 * 1024
@@ -68,18 +84,25 @@ SMOKE_REASONS: dict[str, StepReason] = {
 
 def smoke_outcome(status_line: str | None) -> str | None:
     """The child's single fixed outcome line, or ``None`` (never interpreted further)."""
+    return _smoke_status(status_line)[0]
+
+
+def _smoke_status(status_line: str | None) -> tuple[str | None, str | None]:
     try:
         payload = json.loads(status_line or "")
     except ValueError:
-        return None
+        return None, None
     if (
         not isinstance(payload, dict)
         or set(payload) != {"schema_version", "outcome", "evidence"}
         or payload["schema_version"] != 1
         or not isinstance(payload["outcome"], str)
     ):
-        return None
-    return payload["outcome"]
+        return None, None
+    evidence = payload["evidence"]
+    return payload["outcome"], (
+        evidence if evidence in {"none", "recorded", "invalidated"} else None
+    )
 
 
 class ChildUnconfirmed(Exception):
@@ -94,6 +117,9 @@ class StepUnsupported(Exception):
 class ChildResult:
     exit_code: int
     status_line: str | None  # last JSON object line (bounded), only when requested
+    # #101: bounded in-memory tails, only when the caller asked for them (``keep_tail``).
+    stdout_tail: OutputTail | None = None
+    stderr_tail: OutputTail | None = None
 
 
 class ChildRunner(Protocol):
@@ -126,9 +152,10 @@ class _Drain:
     line of at most ``MAX_STATUS_LINE`` bytes (a longer line is discarded, never truncated).
     """
 
-    def __init__(self, stream: Any, *, capture: bool) -> None:
+    def __init__(self, stream: Any, *, capture: bool, tail: OutputTail | None = None) -> None:
         self.stream = stream
         self.capture = capture
+        self.tail = tail
         self.error: BaseException | None = None
         self.json_lines: list[str] = []
         self.ambiguous = False
@@ -183,6 +210,8 @@ class _Drain:
                 chunk = reader(READ_CHUNK)
                 if not chunk:
                     break
+                if self.tail is not None:
+                    self.tail.feed(chunk)
                 self._feed(chunk)
             self._end_line()
         except BaseException as exc:  # reported to the runner; never re-raised here
@@ -231,6 +260,7 @@ class ProcessChildRunner:
         on_spawn: Callable[[Any], None],
         capture_status: bool,
         stdin: bytes | None = None,
+        keep_tail: bool = False,
     ) -> ChildResult:
         from utteran_gui.processes import build_popen_kwargs
 
@@ -255,9 +285,10 @@ class ProcessChildRunner:
             if alive:
                 raise ChildUnconfirmed from exc
             raise
+        tails = (OutputTail(), OutputTail()) if keep_tail else (None, None)
         drains = [
-            _Drain(stream, capture=capture_status and stream is process.stdout)
-            for stream in (process.stdout, process.stderr)
+            _Drain(stream, capture=capture_status and stream is process.stdout, tail=tail)
+            for stream, tail in zip((process.stdout, process.stderr), tails, strict=True)
             if stream is not None
         ]
         for drain in drains:
@@ -291,7 +322,7 @@ class ProcessChildRunner:
         if any(drain.error is not None for drain in drains):
             raise ChildOutputError
         status = next((d.status() for d in drains if d.capture), None)
-        return ChildResult(int(code), status)
+        return ChildResult(int(code), status, tails[0], tails[1])
 
 
 def _feed_stdin(stream: Any, body: bytes) -> None:
@@ -386,6 +417,13 @@ class _Run:
     fence: int
     lost: threading.Event
     cancel: threading.Event
+    attempt_id: str | None = None
+    # #101: why the attempt ended, beyond the public error code (private diagnostics only).
+    cause: str | None = None
+    step_kind: str | None = None
+    # The last child result per step (bounded tails); recorded only if that step then fails,
+    # so an expected non-zero exit (``models verify`` of a missing model) is not an error.
+    outputs: dict[str, ChildResult] = field(default_factory=dict)
 
 
 class _Wait(Exception):
@@ -418,6 +456,8 @@ class SetupExecutor:
         lease_seconds: int = 60,
         identity_of: Callable[[int], str | None] = start_identity,
         work_dir: Path | None = None,
+        diagnostics: SetupLog | None = None,
+        long_running_seconds: float = 600.0,
     ) -> None:
         self.store = store
         self.adapter = adapter
@@ -426,6 +466,8 @@ class SetupExecutor:
         self.lease_seconds = lease_seconds
         self.identity_of = identity_of
         self.work_dir = work_dir
+        self.diagnostics = diagnostics
+        self.long_running_seconds = long_running_seconds
         self._lock = threading.Lock()
         self._active: _Run | None = None
 
@@ -484,12 +526,19 @@ class SetupExecutor:
             }:
                 return True
             raise
-        run = _Run(operation_id, grant.fencing_token, threading.Event(), threading.Event())
+        run = _Run(
+            operation_id,
+            grant.fencing_token,
+            threading.Event(),
+            threading.Event(),
+            attempt_id=grant.attempt_id,
+        )
         with self._lock:
             self._active = run
         try:
             if observation.fingerprint not in known:
                 # Environment changed since approval: never execute an outdated plan.
+                self._log(run, "warning", "attempt_waiting", outcome="inventory_changed")
                 self._commit(
                     lambda: self.store.setup_wait(operation_id, run.fence, "inventory_changed")
                 )
@@ -520,6 +569,9 @@ class SetupExecutor:
         beat = threading.Thread(target=self._heartbeat, args=(run, done), daemon=True)
         beat.start()
         outcome: tuple[str, Any] = ("succeeded", None)
+        clock = Stopwatch()
+        self._log_attempt_started(run, content)
+        executor_error: BaseException | None = None
         try:
             self.store.reset_steps(run.operation_id, run.fence)
             for step in validate_dag(content.steps):
@@ -539,13 +591,16 @@ class SetupExecutor:
                 outcome = ("lost", None)
             else:
                 LOGGER.warning("v1 setup step bookkeeping failed: %s", exc.code.value)
+                executor_error = exc
                 outcome = ("failed", _Fail("executor_failed", None))
-        except Exception:
-            LOGGER.warning("v1 setup executor failed")
+        except Exception as exc:
+            LOGGER.warning("v1 setup executor failed: %s", type(exc).__name__)
+            executor_error = exc
             outcome = ("failed", _Fail("executor_failed", None))
         finally:
             done.set()
             beat.join(timeout=5)
+        self._log_attempt_finished(run, outcome, clock, executor_error)
         if run.lost.is_set() or outcome[0] == "lost":
             return  # another owner holds the fence: write nothing
         operation_id, fence = run.operation_id, run.fence
@@ -599,10 +654,21 @@ class SetupExecutor:
         capture_status: bool = False,
         env: dict[str, str] | None = None,
         stdin: bytes | None = None,
+        keep_tail: bool = False,
     ) -> ChildResult:
         self._boundary(run)
         self.store.child_intent(run.operation_id, run.fence, step.id)
         spawned: list[Any] = []
+        clock = Stopwatch()
+        self._log(run, "info", "child_started", step_id=step.id, step_kind=step.kind)
+        watching = threading.Event()
+        if self.diagnostics is not None and self.long_running_seconds > 0:
+            threading.Thread(
+                target=self._watch_child,
+                args=(run, step, clock, watching),
+                daemon=True,
+                name="utteran-setup-watch",
+            ).start()
 
         def on_spawn(process: Any) -> None:
             spawned.append(process)
@@ -611,6 +677,8 @@ class SetupExecutor:
 
         try:
             extra: dict[str, Any] = {} if stdin is None else {"stdin": stdin}
+            if keep_tail:
+                extra["keep_tail"] = True
             result = self.runner.run(
                 argv,
                 cwd=self.adapter.repo_root,
@@ -620,20 +688,69 @@ class SetupExecutor:
                 **extra,
             )
         except ChildUnconfirmed:
+            run.cause = "child_unconfirmed"
+            self._log(
+                run,
+                "error",
+                "child_unconfirmed",
+                step_id=step.id,
+                step_kind=step.kind,
+                elapsed_ms=clock.ms(),
+                cause="child_unconfirmed",
+            )
             raise
         except ControlError:
             raise
-        except Exception:
+        except Exception as exc:
             if spawned and spawned[0].poll() is None:
+                run.cause = "child_unconfirmed"
+                self._log(
+                    run,
+                    "error",
+                    "child_unconfirmed",
+                    step_id=step.id,
+                    step_kind=step.kind,
+                    elapsed_ms=clock.ms(),
+                    cause="child_unconfirmed",
+                    exception_type=type(exc).__name__,
+                )
                 raise ChildUnconfirmed from None
+            cause = (
+                "pipe_read_failed"
+                if isinstance(exc, ChildOutputError)
+                else ("launch_failed" if not spawned else "child_exit_nonzero")
+            )
+            run.cause = cause
+            self._log(
+                run,
+                "error",
+                "child_failed",
+                step_id=step.id,
+                step_kind=step.kind,
+                elapsed_ms=clock.ms(),
+                cause=cause,
+                **self._exception_fields(exc),
+            )
             if not spawned:
                 self.store.step_launched(run.operation_id, run.fence, step.id, None)
                 raise _Fail("launch_failed", step.id) from None
             raise _Fail("process_failed", step.id) from None
+        finally:
+            watching.set()
         if not spawned:
+            run.cause = "launch_failed"
+            self._log(
+                run,
+                "error",
+                "child_failed",
+                step_id=step.id,
+                step_kind=step.kind,
+                cause="launch_failed",
+            )
             self.store.step_launched(run.operation_id, run.fence, step.id, None)
             raise _Fail("launch_failed", step.id)
         self.store.step_exited(run.operation_id, run.fence, step.id, result.exit_code)
+        self._log_child_exit(run, step, result, clock)
         return result
 
     def _finish(
@@ -645,8 +762,27 @@ class SetupExecutor:
         evidence: EvidenceKind | None = None,
     ) -> None:
         self.store.step_finished(run.operation_id, run.fence, step.id, status, reason, evidence)
+        self._log(
+            run,
+            "error" if status == "failed" else "info",
+            "step_finished",
+            step_id=step.id,
+            step_kind=step.kind,
+            status=status,
+            reason_code=reason,
+            evidence=evidence,
+        )
 
     def _fail(self, run: _Run, step: SetupStep, reason: StepReason, code: SetupErrorCode) -> None:
+        if run.cause is None:
+            run.cause = {
+                "verification_failed": "verification_failed",
+                "unsupported_step": "unsupported_step",
+                "launch_failed": "launch_failed",
+                "process_failed": "child_exit_nonzero",
+                "smoke_failed": "smoke_outcome",
+            }.get(code)
+        self._log_output(run, step)
         self._finish(run, step, "failed", reason)
         raise _Fail(code, step.id)
 
@@ -657,6 +793,10 @@ class SetupExecutor:
         if step.target is None:
             raise _Fail("unsupported_step", step.id)
         self.store.step_started(run.operation_id, run.fence, step.id)
+        run.step_kind = step.kind
+        self._log(
+            run, "info", "step_started", step_id=step.id, step_kind=step.kind, target=step.target
+        )
         if step.kind == "venv_sync":
             self._venv(run, step, profile)
         elif step.kind == "credential_preflight":
@@ -685,7 +825,9 @@ class SetupExecutor:
             # Already built and its manifest matches the current lock: do not touch it.
             self._finish(run, step, "skipped", "validated_reuse", "profile_manifest_verified")
             return
-        result = self._child(run, step, self.adapter.venv_command(profile), profile=profile)
+        result = self._child(
+            run, step, self.adapter.venv_command(profile), profile=profile, keep_tail=True
+        )
         if result.exit_code != 0:
             self._fail(run, step, "process_failed", "process_failed")
         if not self.adapter.profile_verified(profile):
@@ -747,7 +889,7 @@ class SetupExecutor:
             return
         profile = content.profile_kind
         result = self._child(
-            run, step, self.adapter.profile_command(profile, args), profile=profile
+            run, step, self.adapter.profile_command(profile, args), profile=profile, keep_tail=True
         )
         if result.exit_code != 0:
             self._fail(run, step, "process_failed", "process_failed")
@@ -760,7 +902,7 @@ class SetupExecutor:
         if managed_only:
             args.append("--managed-only")
         argv = self.adapter.profile_command(profile, args)
-        result = self._child(run, step, argv, profile=profile)
+        result = self._child(run, step, argv, profile=profile, keep_tail=True)
         if managed_only and SETUP_MODELS[ref].gated:
             self._check_community_assets(run, step, result)
         return result.exit_code == 0
@@ -792,7 +934,7 @@ class SetupExecutor:
         if managed_only:
             args.append("--managed-only")
         download = self.adapter.profile_command(profile, args)
-        result = self._child(run, step, download, profile=profile)
+        result = self._child(run, step, download, profile=profile, keep_tail=True)
         if managed_only and SETUP_MODELS[ref].gated:
             self._check_community_assets(run, step, result)
         if result.exit_code != 0:
@@ -864,14 +1006,23 @@ class SetupExecutor:
             return
         try:
             argv = self.adapter.capability_smoke_command(content.profile_kind)
-        except (StepUnsupported, OSError, ValueError):
-            self._fail(run, step, "launch_failed", "launch_failed")
-            return
-        except Exception:
+        except Exception as exc:
+            # StepUnsupported("profile_missing"), OSError, ValueError or anything else.
+            run.cause = "launch_failed"
+            self._log(
+                run,
+                "error",
+                "child_failed",
+                step_id=step.id,
+                step_kind=step.kind,
+                cause="launch_failed",
+                **self._exception_fields(exc),
+            )
             self._fail(run, step, "launch_failed", "launch_failed")
             return
         workdir = Path(tempfile.mkdtemp(prefix="utteran-setup-verify-", dir=self.work_dir))
         reaped = True
+        traced = False
         try:
             body = json.dumps(
                 {
@@ -892,19 +1043,191 @@ class SetupExecutor:
                 env=self.adapter.capability_environment(content.profile_kind),
                 stdin=body,
             )
-            outcome = smoke_outcome(result.status_line)
-            if result.exit_code == 0 and outcome == "passed":
+            outcome, evidence = _smoke_status(result.status_line)
+            passed = result.exit_code == 0 and outcome == "passed"
+            traced = True
+            self._log_smoke(run, step, workdir, result, outcome, evidence, passed=passed)
+            if passed:
                 self._finish(run, step, "succeeded", "verified", "capability_evidence_recorded")
                 return
+            run.cause = "smoke_outcome" if outcome is not None else "smoke_protocol_invalid"
             self._finish(run, step, "failed", SMOKE_REASONS.get(outcome or "", "smoke_failed"))
             raise _Fail("smoke_failed", step.id)
         except ChildUnconfirmed:
             reaped = False  # the child may still run: never touch its files (recovery decides)
             raise
         finally:
+            if reaped and not traced and read_child_trace(workdir) is not None:
+                # Pipe failure after a reaped child: keep what the child recorded.
+                with contextlib.suppress(Exception):
+                    self._log_smoke(run, step, workdir, None, None, None, passed=False)
             if reaped:
                 shutil.rmtree(workdir, ignore_errors=True)
                 self._remove_evidence_temporaries()
+
+    # ------------------------------------------------------------------ diagnostics
+
+    def _log(self, run: _Run, level: str, event: str, **fields: Any) -> None:
+        if self.diagnostics is None:
+            return
+        with contextlib.suppress(Exception):
+            self.diagnostics.write(
+                run.operation_id, level, event, attempt_id=run.attempt_id, **fields
+            )
+
+    def _private_values(self) -> list[str]:
+        values = [str(self.adapter.repo_root), str(Path.home())]
+        if self.work_dir is not None:
+            values.append(str(self.work_dir))
+        with contextlib.suppress(Exception):
+            values.append(tempfile.gettempdir())
+        return values
+
+    def _exception_fields(self, exc: BaseException) -> dict[str, Any]:
+        fields: dict[str, Any] = {"exception_type": type(exc).__name__}
+        if isinstance(exc, OSError):
+            fields["errno"] = exc.errno if isinstance(exc.errno, int) else None
+            winerror = getattr(exc, "winerror", None)
+            fields["winerror"] = winerror if isinstance(winerror, int) else None
+        if not isinstance(exc, (ControlError, ChildOutputError)):
+            fields["detail"] = (
+                redact_text(exc, private_values=self._private_values(), limit=600) or None
+            )
+        return fields
+
+    def _watch_child(
+        self, run: _Run, step: SetupStep, clock: Stopwatch, done: threading.Event
+    ) -> None:
+        # Diagnostic only: a long-running child is reported, never stopped or timed out here.
+        while not done.wait(self.long_running_seconds):
+            self._log(
+                run,
+                "warning",
+                "child_long_running",
+                step_id=step.id,
+                step_kind=step.kind,
+                elapsed_ms=clock.ms(),
+            )
+
+    def _log_child_exit(
+        self, run: _Run, step: SetupStep, result: ChildResult, clock: Stopwatch
+    ) -> None:
+        tails = (result.stdout_tail, result.stderr_tail)
+        counts = {
+            f"{name}_bytes": tail.total
+            for name, tail in zip(("stdout", "stderr"), tails, strict=True)
+            if tail is not None
+        }
+        if any(tail is not None for tail in tails):
+            run.outputs[step.id] = result
+        self._log(
+            run,
+            "info",
+            "child_exited",
+            step_id=step.id,
+            step_kind=step.kind,
+            exit_code=result.exit_code,
+            elapsed_ms=clock.ms(),
+            **counts,
+        )
+
+    def _log_output(self, run: _Run, step: SetupStep) -> None:
+        """The failing step's last child output: redacted error-marker lines (always) and
+        the redacted tail (``UTTERAN_SETUP_DEBUG`` only)."""
+        result = run.outputs.pop(step.id, None)
+        if result is None:
+            return
+        tails = (result.stdout_tail, result.stderr_tail)
+        summary, debug, _ = summarize_output(tails, private_values=self._private_values())
+        self._log(
+            run,
+            "error",
+            "output_summary",
+            step_id=step.id,
+            step_kind=step.kind,
+            exit_code=result.exit_code,
+            lines=summary,
+            truncated=any(t is not None and t.truncated for t in tails),
+        )
+        self._log(run, "debug", "output_tail", step_id=step.id, step_kind=step.kind, lines=debug)
+
+    def _log_smoke(
+        self,
+        run: _Run,
+        step: SetupStep,
+        workdir: Path,
+        result: ChildResult | None,
+        outcome: str | None,
+        evidence: str | None,
+        *,
+        passed: bool,
+    ) -> None:
+        trace = read_child_trace(workdir) or {}
+        fields: dict[str, Any] = {
+            "step_id": step.id,
+            "step_kind": step.kind,
+            "protocol_valid": outcome is not None,
+            "child_outcome": outcome_code(outcome),
+            "evidence": evidence,
+            "exit_code": None if result is None else result.exit_code,
+            "trace_present": bool(trace),
+        }
+        for key in ("stage", "stages", "exception_types", "detail", "issues", "execution"):
+            if trace.get(key):
+                fields[key] = trace[key]
+        if trace.get("child_outcome") and trace["child_outcome"] != fields["child_outcome"]:
+            # The private record disagrees with the protocol line: keep both, trust neither.
+            fields["trace_outcome"] = trace["child_outcome"]
+        self._log(run, "info" if passed else "error", "smoke_result", **fields)
+
+    def _log_attempt_started(self, run: _Run, content: PlanContent) -> None:
+        verification = content.verification
+        model = SETUP_MODELS.get(verification.model_ref) if verification else None
+        self._log(
+            run,
+            "info",
+            "attempt_started",
+            profile_kind=content.profile_kind,
+            steps=[f"{s.id}:{s.kind}" for s in content.steps][:64],
+            recipe_id=None if verification is None else verification.recipe_id,
+            model_ref=None if verification is None else verification.model_ref,
+            engine=None if model is None else model.backend,
+            diarization=content.diarization_enabled,
+            debug=bool(self.diagnostics and self.diagnostics.debug),
+        )
+
+    def _log_attempt_finished(
+        self,
+        run: _Run,
+        outcome: tuple[str, Any],
+        clock: Stopwatch,
+        error: BaseException | None,
+    ) -> None:
+        kind, value = outcome
+        fields: dict[str, Any] = {"outcome": kind, "elapsed_ms": clock.ms()}
+        if kind == "failed" and isinstance(value, _Fail):
+            fields.update(error_code=value.code, error_step=value.step)
+            fields["cause"] = (
+                "executor_failed" if value.code == "executor_failed" else run.cause or "unknown"
+            )
+            if error is not None:
+                fields.update(self._exception_fields(error))
+                if isinstance(error, ControlError):
+                    fields["control_code"] = error.code.value
+        elif kind == "wait":
+            fields.update(cause="waiting", waiting_reason=value)
+        elif kind == "cancelled":
+            fields["cause"] = "cancelled"
+        elif kind == "unconfirmed":
+            fields["cause"] = "child_unconfirmed"
+        level = (
+            "info"
+            if kind in {"succeeded", "wait"}
+            else "warning"
+            if kind in {"cancelled", "lost"}
+            else "error"
+        )
+        self._log(run, level, "attempt_finished", step_kind=run.step_kind, **fields)
 
     def _remove_evidence_temporaries(self) -> None:
         with contextlib.suppress(Exception):

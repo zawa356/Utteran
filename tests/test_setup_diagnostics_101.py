@@ -1,0 +1,867 @@
+"""#101: private setup diagnostics (Cloud, synthetic only).
+
+Real child processes where the behaviour depends on pipes/exit codes; fake profile CLI,
+synthetic model placeholders, fake B4 runtimes otherwise. Nothing here is real-GPU,
+real-model, real-Windows or real-Intel evidence: the actual Intel setup failure of #101 is
+NOT reproduced or diagnosed by these tests.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from test_b4_smoke_executor import Env, FakeRuntime
+from test_b4_smoke_executor import settings as _settings_fixture
+from test_b8_setup import (
+    FW,
+    SECRET,
+    FakeProcess,
+    World,
+    key,
+    make_store,
+    queued_setup,
+    request,
+)
+from test_f_setup import TURBO, SmokeWorld, _model_ok, smoke_executor, verify_request
+from utteran.capabilities import smoke as core_smoke
+from utteran_contracts.redaction import redact_lines, redact_text
+from utteran_contracts.setup_report import SetupFailureReport
+from utteran_control.store import IdempotencyScope
+from utteran_gui.process_verifier import current_owner
+from utteran_gui.security import register_secret
+from utteran_gui.setup_executor import ChildResult, ProcessChildRunner, SetupExecutor
+from utteran_gui.setup_report import build_report
+from utteran_gui.setup_trace import (
+    CHILD_OUTCOMES,
+    CHILD_TRACE_NAME,
+    SMOKE_STAGES,
+    OutputTail,
+    SetupLog,
+    parse_child_trace,
+    summarize_output,
+)
+
+settings = _settings_fixture
+ROOT = Path(__file__).resolve().parents[1]
+# Assembled at runtime so the scanners never see a token-shaped literal.
+TOKEN = "hf_" + "Q7x" * 12
+USER_PATH = "C:" + "\\Users\\" + "alice" + "\\AppData\\Local\\utteran\\models\\base.bin"
+POSIX_PATH = "/home/" + "alice" + "/.cache/utteran/model.bin"
+PROMPT = "PRIVATE-PROMPT-会議の議事録"
+
+
+def records(log: SetupLog, op: str) -> list[dict[str, Any]]:
+    return log.read(op).records
+
+
+def dispatch(ex: SetupExecutor, store) -> None:
+    candidate = store.next_dispatchable()
+    assert candidate is not None
+    ex.dispatch(*candidate, current_owner())
+
+
+def report(store, log, op, attempt=None) -> dict[str, Any]:
+    body = build_report(store, log, op, attempt)
+    SetupFailureReport.model_validate(body)  # the DTO the API returns
+    return body
+
+
+# --------------------------------------------------------------------------- 1. redaction
+
+
+def test_redaction_removes_tokens_paths_urls_and_forged_lines() -> None:
+    text = (
+        f"error at {USER_PATH} and {POSIX_PATH}: token={TOKEN} Authorization: Bearer "
+        + "z" * 30
+        + " https://u:pw@example.com/a/b?X-Amz-Signature=abc#frag alice@example.com"
+        + " \x1b[31m\r\nFORGED\u202e line\x00"
+    )
+    out = redact_text(text, limit=2000)
+    for leaked in ("alice", TOKEN[3:], "pw@", "X-Amz", "\x1b", "\r", "\n", "\u202e", "\x00"):
+        assert leaked not in out
+    assert "https://<redacted>example.com/a/b?<redacted>" in out
+    assert out.count("<path>") >= 2
+    assert redact_text("x" * 5000) == "<long>"  # an opaque run is masked, not kept
+    assert redact_text("word " * 500, limit=100).endswith("…[truncated]")
+    assert len(redact_text("y " * 5000, limit=100)) <= 100
+    assert redact_text(b"\xff\xfe ok") == "�� ok"
+    assert redact_text("prompt was " + PROMPT, private_values=[PROMPT]) == "prompt was <private>"
+    assert redact_lines(["a", "", "b"], max_lines=1) == ["b"]
+
+
+def test_output_tail_is_bounded_and_secrets_survive_chunk_and_line_splits() -> None:
+    register_secret(TOKEN)
+    tail = OutputTail(limit=4096)
+    tail.feed(b"progress 10%\rprogress 99%\rERROR: failed to build\n")
+    half = len(TOKEN) // 2
+    tail.feed(b"error token " + TOKEN[:half].encode())
+    tail.feed(TOKEN[half:].encode() + b" end\n")
+    tail.feed(b"error wrapped " + TOKEN[:5].encode() + b"\n" + TOKEN[5:].encode() + b"\n")
+    tail.feed(b"error later " + TOKEN[:12].encode() + b"\n" + TOKEN[12:].encode() + b"\n")
+    tail.feed(b"\xff\xfe invalid utf8 error\n")
+    summary, debug, counts = summarize_output([tail, None])
+    joined = "\n".join(summary + debug)
+    for part in (TOKEN, TOKEN[5:], TOKEN[12:], TOKEN[:half], TOKEN[half:]):
+        assert part not in joined, part
+    assert "progress 10%" not in joined and "ERROR: failed to build" in joined
+    assert counts == {"stdout_bytes": tail.total}
+    big = OutputTail(limit=1024)
+    for _ in range(1000):
+        big.feed(b"x" * 999 + b"\n")
+    assert big.total == 1_000_000 and len(big._buffer) == 1024 and big.truncated
+    one = OutputTail(limit=64)
+    one.feed(b"e" * 10_000)  # one very long line: its bounded end is kept
+    assert one.lines() == ["e" * 64]
+
+
+# --------------------------------------------------------------------------- 2. runner
+
+
+def _python(code: str) -> list[str]:
+    return [sys.executable, "-I", "-c", code]
+
+
+def test_real_child_floods_both_pipes_without_deadlock_and_keeps_bounded_tails(
+    tmp_path: Path,
+) -> None:
+    code = (
+        "import sys\n"
+        "for i in range(40000):\n"
+        "    sys.stdout.write('out %d ' % i + 'o' * 80 + '\\n')\n"
+        "    sys.stderr.write('err %d ' % i + 'e' * 80 + '\\n')\n"
+        "sys.stderr.write('fatal: synthetic failure\\n')\n"
+        "sys.exit(7)\n"
+    )
+    spawned: list[Any] = []
+    result = ProcessChildRunner().run(
+        _python(code),
+        cwd=tmp_path,
+        env=dict(os.environ),
+        on_spawn=spawned.append,
+        capture_status=False,
+        keep_tail=True,
+    )
+    assert result.exit_code == 7 and len(spawned) == 1
+    assert result.stdout_tail is not None and result.stderr_tail is not None
+    assert result.stderr_tail.total > 3_000_000 and result.stderr_tail.truncated
+    assert len(result.stderr_tail._buffer) <= result.stderr_tail.limit
+    assert result.stderr_tail.lines()[-1] == "fatal: synthetic failure"
+    # Without keep_tail nothing is kept, as before (credential preflight, B4 smoke).
+    plain = ProcessChildRunner().run(
+        _python('print(\'{"access": "available"}\')'),
+        cwd=tmp_path,
+        env=dict(os.environ),
+        on_spawn=lambda p: None,
+        capture_status=True,
+    )
+    assert plain.stdout_tail is None and plain.stderr_tail is None
+    assert json.loads(plain.status_line or "") == {"access": "available"}
+
+
+# --------------------------------------------------------------------------- 3. executor
+
+
+class RealChildWorld(World):
+    """B8 fake world whose venv step runs a *real* Python child (pipes, exit code)."""
+
+    def __init__(self, tmp: Path, script: str | None = None, argv0: str | None = None) -> None:
+        super().__init__(tmp)
+        self.script = script
+        self.argv0 = argv0
+        self.runner = ProcessChildRunner()
+
+    def run(self, argv, *, cwd, env, on_spawn, capture_status, stdin=None, **kw) -> ChildResult:
+        if argv[0] == "powershell.exe" and (self.script is not None or self.argv0):
+            self.calls.append(list(argv))
+            real = [self.argv0] if self.argv0 else _python(self.script or "")
+            return self.runner.run(
+                real,
+                cwd=cwd,
+                env={**os.environ, **env},
+                on_spawn=on_spawn,
+                capture_status=capture_status,
+                **kw,
+            )
+        return super().run(
+            argv, cwd=cwd, env=env, on_spawn=on_spawn, capture_status=capture_status, stdin=stdin
+        )
+
+
+def _executor(store, world, log: SetupLog, **kw: Any) -> SetupExecutor:
+    from test_b8_setup import executor
+
+    return executor(store, world, diagnostics=log, **kw)
+
+
+VENV_FAIL = (
+    "import sys\n"
+    f"print('Installing into {POSIX_PATH}')\n"
+    "sep = chr(92)\n"
+    f"sys.stderr.write('ERROR: uv sync failed for C:' + sep + 'Users' + sep + 'alice'"
+    f" + ' token={TOKEN}\\n')\n"
+    "sys.stderr.write('Traceback: RuntimeError boom\\n')\n"
+    "sys.exit(9)\n"
+)
+
+
+@pytest.mark.parametrize("debug", [False, True])
+def test_venv_failure_records_exit_code_and_redacted_summary(tmp_path: Path, debug: bool) -> None:
+    world = RealChildWorld(tmp_path, VENV_FAIL)
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(tmp_path / "logs" / "setup", debug=debug)
+    accepted = queued_setup(store, world, request("cpu", FW))
+    op = accepted.body["id"]
+    dispatch(_executor(store, world, log), store)
+    view = store.get_setup(op)
+    assert view.status == "failed" and view.error and view.error.code == "process_failed"
+    body = report(store, log, op)
+    failure = body["failure"]
+    assert failure["cause"] == "child_exit_nonzero" and failure["exit_code"] == 9
+    assert failure["exit_observed"] == "exited" and failure["step_kind"] == "venv_sync"
+    assert any("uv sync failed" in line for line in failure["output_summary"])
+    raw = (tmp_path / "logs" / "setup" / f"{op}.jsonl").read_text(encoding="utf-8")
+    for leaked in (TOKEN, "alice", str(tmp_path)):
+        assert leaked not in raw and leaked not in json.dumps(body)
+    events = [r["event"] for r in records(log, op)]
+    assert ("output_tail" in events) is debug
+    assert {
+        "attempt_started",
+        "step_started",
+        "child_started",
+        "child_exited",
+        "step_finished",
+        "attempt_finished",
+    } <= set(events)
+    assert body["log"] == {
+        "state": "available",
+        "file": f"logs/setup/{op}.jsonl",
+        "debug": debug,
+        "write_failures": 0,
+        "invalid_records": 0,
+    }
+    if os.name != "nt":
+        mode = stat.S_IMODE(os.stat(tmp_path / "logs" / "setup" / f"{op}.jsonl").st_mode)
+        assert mode == 0o600
+        assert stat.S_IMODE(os.stat(tmp_path / "logs" / "setup").st_mode) == 0o700
+    # The public contracts are unchanged: no exit code, no output in the operation view.
+    public = json.dumps(view.to_wire())
+    assert "uv sync" not in public and '"exit_code"' not in public
+
+
+def test_launch_failure_is_not_launched_with_the_exception_type(tmp_path: Path) -> None:
+    world = RealChildWorld(tmp_path, argv0=str(tmp_path / "no-such-powershell"))
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(tmp_path / "logs" / "setup")
+    op = queued_setup(store, world, request("cpu", FW)).body["id"]
+    dispatch(_executor(store, world, log), store)
+    assert store.get_setup(op).error.code == "launch_failed"
+    failure = report(store, log, op)["failure"]
+    assert failure["cause"] == "launch_failed" and failure["exit_observed"] == "not_launched"
+    assert failure["exception_types"] == ["FileNotFoundError"]
+    assert failure["detail"] and str(tmp_path) not in failure["detail"]
+
+
+def test_unconfirmed_child_is_reported_as_such(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.hang_on = "powershell.exe"
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(tmp_path / "logs" / "setup")
+    op = queued_setup(store, world, request("cpu", FW)).body["id"]
+    dispatch(_executor(store, world, log), store)
+    view = store.get_setup(op)
+    assert view.recovery_required == "termination_failed"
+    failure = report(store, log, op)["failure"]
+    assert failure["cause"] == "child_unconfirmed" and failure["exit_observed"] == "not_observed"
+
+
+def test_cancel_is_reported_with_the_cancelled_cause(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(tmp_path / "logs" / "setup")
+    op = queued_setup(store, world, request("cpu", FW)).body["id"]
+
+    def cancel_now() -> None:
+        current = store.get_setup(op)
+        store.cancel_setup(
+            op, current.revision, IdempotencyScope("/api/v1/setup-operations/x/cancel", key("c"))
+        )
+
+    world.during["powershell.exe"] = cancel_now
+    dispatch(_executor(store, world, log), store)
+    assert store.get_setup(op).status == "cancelled"
+    body = report(store, log, op)
+    assert body["failure"]["cause"] == "cancelled"
+    finished = [r for r in records(log, op) if r["event"] == "attempt_finished"]
+    assert finished[-1]["outcome"] == "cancelled" and finished[-1]["level"] == "warning"
+
+
+def test_long_running_child_is_reported_never_stopped(tmp_path: Path) -> None:
+    world = RealChildWorld(tmp_path, "import time; time.sleep(0.6)")
+    world.install = lambda profile: None  # type: ignore[method-assign]
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(tmp_path / "logs" / "setup")
+    op = queued_setup(store, world, request("cpu", FW)).body["id"]
+    dispatch(_executor(store, world, log, long_running_seconds=0.2), store)
+    events = [r for r in records(log, op) if r["event"] == "child_long_running"]
+    assert events and events[0]["level"] == "warning"
+    exited = [r for r in records(log, op) if r["event"] == "child_exited"]
+    assert exited[0]["exit_code"] == 0  # it ran to its own end
+
+
+def test_log_write_failure_never_changes_the_setup(tmp_path: Path, caplog) -> None:
+    blocker = tmp_path / "logs"
+    blocker.write_text("not a directory", encoding="utf-8")
+    world = World(tmp_path)
+    world.fail["powershell.exe"] = 3
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(blocker / "setup")
+    op = queued_setup(store, world, request("cpu", FW)).body["id"]
+    dispatch(_executor(store, world, log), store)
+    view = store.get_setup(op)
+    assert view.status == "failed" and view.error.code == "process_failed"  # unchanged
+    assert log.write_failures > 0
+    body = report(store, log, op)
+    # The journal still answers the basic question without the file.
+    assert body["failure"]["exit_code"] == 3 and body["failure"]["step_kind"] == "venv_sync"
+    # The directory could not be created (a file is in the way): reported, never guessed.
+    assert body["log"]["state"] == "unavailable" and body["log"]["write_failures"] > 0
+    warnings = [r for r in caplog.records if r.name == "utteran_gui.setup_diagnostics"]
+    assert len([r for r in warnings if "could not be written" in r.getMessage()]) == 1
+
+
+def test_symlinked_log_root_is_refused(tmp_path: Path) -> None:
+    if os.name == "nt":
+        pytest.skip("symlink creation needs privileges on Windows")
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "setup").symlink_to(target, target_is_directory=True)
+    log = SetupLog(tmp_path / "logs" / "setup")
+    op = "setup_" + "a" * 32
+    log.write(op, "error", "x")
+    assert log.write_failures == 1 and list(target.iterdir()) == []
+    assert log.read(op).state == "unavailable"
+
+
+def test_rotation_retention_and_total_bound(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    root = tmp_path / "setup"
+    log = SetupLog(root, max_file_bytes=4096, max_total_bytes=20_000, max_files=6)
+    op = "setup_" + "b" * 32
+    for i in range(200):
+        log.write(op, "info", "step_started", step_id="venv", n=i, filler="z" * 100)
+    assert (root / f"{op}.jsonl").stat().st_size <= 4096
+    assert (root / f"{op}.1.jsonl").exists()
+    assert not any(p.name.endswith(".2.jsonl") for p in root.iterdir())
+    old = root / ("setup_" + "c" * 32 + ".jsonl")
+    old.write_text("{}\n", encoding="utf-8")
+    past = (datetime.now(UTC) - timedelta(days=40)).timestamp()
+    os.utime(old, (past, past))
+    unrelated = root / "notes.txt"
+    unrelated.write_text("kept", encoding="utf-8")
+    for i in range(10):
+        other = "setup_" + f"{i:032x}"
+        log.write(other, "info", "x", filler="y" * 3000)
+    log._prune(root)
+    files = [p for p in root.iterdir() if p.name.endswith(".jsonl")]
+    assert not old.exists() and unrelated.exists()  # only our own names are touched
+    assert len(files) <= 6 and sum(p.stat().st_size for p in files) <= 20_000
+    # A record over the line limit is stored as a bounded, truncated marker.
+    log.write(op, "error", "huge", lines=["e " * 199] * 64, other=["f " * 199] * 64)
+    assert records(log, op)[-1].get("truncated") is True
+
+
+def test_invalid_lines_make_the_log_partial_never_echoed(tmp_path: Path) -> None:
+    root = tmp_path / "setup"
+    log = SetupLog(root)
+    op = "setup_" + "d" * 32
+    log.write(op, "info", "attempt_started", attempt_id="att_" + "1" * 32)
+    with open(root / f"{op}.jsonl", "ab") as handle:
+        handle.write(b'not json PRIVATE\n{"v":1,"operation_id":"setup_other"}\n\xff\xfe\n')
+    read = log.read(op)
+    assert read.state == "partial" and read.invalid == 3 and len(read.records) == 1
+    assert "PRIVATE" not in json.dumps(read.records)
+
+
+# --------------------------------------------------------------------------- 4. B4 smoke
+
+
+class TracingSmokeWorld(SmokeWorld):
+    """The smoke child answers a scripted status line and writes a scripted private trace."""
+
+    def __init__(self, tmp: Path, status: str | None, trace: Any = None, code: int = 0) -> None:
+        super().__init__(tmp)
+        self.status, self.trace, self.code = status, trace, code
+
+    def run(self, argv, *, cwd, env, on_spawn, capture_status, stdin=None, **kw) -> ChildResult:
+        if argv[-2:] != ["utteran.capabilities.smoke", "run"]:
+            return super().run(
+                argv, cwd=cwd, env=env, on_spawn=on_spawn, capture_status=capture_status
+            )
+        assert stdin is not None and "keep_tail" not in kw  # B4 output is never kept
+        on_spawn(FakeProcess())
+        work = Path(json.loads(stdin)["work_dir"])
+        if self.trace is not None:
+            data = self.trace if isinstance(self.trace, bytes) else json.dumps(self.trace).encode()
+            (work / CHILD_TRACE_NAME).write_bytes(data)
+        return ChildResult(self.code, self.status)
+
+
+def _status(outcome: str, evidence: str = "invalidated") -> str:
+    return json.dumps({"schema_version": 1, "outcome": outcome, "evidence": evidence})
+
+
+def _smoke(tmp_path: Path, world: SmokeWorld, settings_value=None):
+    world.install("cpu")
+    _model_ok(world, TURBO)
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(tmp_path / "logs" / "setup")
+    kw = {} if settings_value is None else {"settings": settings_value}
+    op = queued_setup(store, world, verify_request(**kw)).body["id"]
+    ex = smoke_executor(store, world)
+    ex.diagnostics = log
+    dispatch(ex, store)
+    return store, log, op
+
+
+def _trace(**extra: Any) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "outcome": "backend_unavailable",
+        "evidence": "invalidated",
+        "stage": "native_inference",
+        "stages": [
+            {"name": "deployment", "status": "ok", "ms": 12},
+            {"name": "native_load", "status": "ok", "ms": 40},
+            {"name": "native_inference", "status": "failed", "ms": 900},
+        ],
+        "exception": {
+            "types": ["utteran.errors.BackendUnavailableError"],
+            "detail": "native inference failed (exit=3221225477, markers=2)",
+        },
+        "execution": {
+            "recipe_id": "wc-vulkan",
+            "engine": "whisper-cpp",
+            "variant": "vulkan",
+            "device": "gpu",
+            "device_index": 0,
+            "vad": True,
+            "diarization": True,
+            "diarization_device": "cpu",
+        },
+        "issues": [],
+        "elapsed_ms": 1000,
+        **extra,
+    }
+
+
+def test_smoke_failure_keeps_original_outcome_stage_and_exception(tmp_path: Path) -> None:
+    world = TracingSmokeWorld(tmp_path, _status("backend_unavailable"), _trace())
+    store, log, op = _smoke(tmp_path, world)
+    view = store.get_setup(op)
+    step = next(s for s in view.steps if s.kind == "capability_smoke")
+    assert step.reason_code == "smoke_backend_unavailable"  # public grouping unchanged
+    failure = report(store, log, op)["failure"]
+    assert failure["cause"] == "smoke_outcome" and failure["child_outcome"] == "backend_unavailable"
+    assert failure["stage"] == "native_inference" and failure["evidence"] == "invalidated"
+    assert failure["exception_types"] == ["utteran.errors.BackendUnavailableError"]
+    assert "exit=3221225477" in failure["detail"]
+    body = report(store, log, op)
+    assert body["execution"]["variant"] == "vulkan" and body["stages"][-1]["status"] == "failed"
+
+
+@pytest.mark.parametrize("outcome", ["inference_failed", "internal_error", "evidence_write_failed"])
+def test_outcomes_grouped_as_smoke_failed_stay_distinct_privately(tmp_path, outcome) -> None:
+    world = TracingSmokeWorld(tmp_path, _status(outcome), _trace(outcome=outcome))
+    store, log, op = _smoke(tmp_path, world)
+    step = next(s for s in store.get_setup(op).steps if s.kind == "capability_smoke")
+    assert step.reason_code == "smoke_failed"
+    assert report(store, log, op)["failure"]["child_outcome"] == outcome
+
+
+def test_unknown_outcome_and_bad_protocol_are_never_echoed(tmp_path: Path) -> None:
+    world = TracingSmokeWorld(tmp_path, _status("PRIVATE_FUTURE_CODE"), None)
+    store, log, op = _smoke(tmp_path, world)
+    failure = report(store, log, op)["failure"]
+    assert failure["child_outcome"] == "unrecognized" and failure["cause"] == "smoke_outcome"
+    raw = (tmp_path / "logs" / "setup" / f"{op}.jsonl").read_text(encoding="utf-8")
+    assert "PRIVATE_FUTURE_CODE" not in raw
+    for status in ("not json", None, _status("passed") + "\n" + _status("passed")):
+        sub = tmp_path / f"p{abs(hash(status)) % 1000}"
+        sub.mkdir()
+        world = TracingSmokeWorld(sub, status, None)
+        store, log, op = _smoke(sub, world)
+        failure = report(store, log, op)["failure"]
+        assert failure["cause"] == "smoke_protocol_invalid" and failure["child_outcome"] is None
+
+
+def test_nonzero_exit_with_passed_line_is_not_success(tmp_path: Path) -> None:
+    world = TracingSmokeWorld(tmp_path, _status("passed", "recorded"), None, code=1)
+    store, log, op = _smoke(tmp_path, world)
+    assert store.get_setup(op).status == "failed"
+    failure = report(store, log, op)["failure"]
+    assert failure["exit_code"] == 1 and failure["child_outcome"] == "passed"
+
+
+def test_tampered_private_trace_is_validated_and_redacted(tmp_path: Path) -> None:
+    hostile = _trace(
+        stage="../../etc",
+        stages=[{"name": "x; rm", "status": "ok", "ms": 1}] + [_trace()["stages"][0]] * 40,
+        exception={
+            "types": ["Fine", "bad type!", "x" * 500],
+            "detail": f"fail {USER_PATH} {TOKEN} " + "\x1b[2J" + "d" * 5000,
+        },
+        execution={"engine": "whisper-cpp", "device": "../../x y", "evil": "1", "device_index": -5},
+        issues=["venv:profile_missing", "Bad Issue!"],
+        extra_key={"a": 1},
+    )
+    world = TracingSmokeWorld(tmp_path, _status("inference_failed"), hostile)
+    store, log, op = _smoke(tmp_path, world)
+    body = report(store, log, op)
+    failure = body["failure"]
+    assert failure["stage"] is None and failure["exception_types"] == ["Fine"]
+    assert TOKEN not in failure["detail"] and "alice" not in failure["detail"]
+    assert "\x1b" not in failure["detail"] and len(failure["detail"]) <= 1000
+    assert failure["issues"] == ["venv:profile_missing"]
+    assert body["execution"].get("device") is None and "evil" not in body["execution"]
+    assert "device_index" not in body["execution"] and len(body["stages"]) <= 32
+    assert parse_child_trace(b"\xff" * 10) is None and parse_child_trace(b"x" * 40000) is None
+
+
+def test_prompt_in_settings_never_reaches_the_log(tmp_path: Path) -> None:
+    from test_f_setup import asr_settings
+
+    leaky = _trace(exception={"types": ["ValueError"], "detail": "bad prompt"})
+    world = TracingSmokeWorld(tmp_path, _status("inference_failed"), leaky)
+    store, log, op = _smoke(tmp_path, world, asr_settings(initial_prompt=PROMPT))
+    raw = (tmp_path / "logs" / "setup" / f"{op}.jsonl").read_text(encoding="utf-8")
+    assert PROMPT not in raw and PROMPT not in json.dumps(report(store, log, op))
+
+
+def test_retry_attempts_are_separate_and_selected_by_id(tmp_path: Path) -> None:
+    world = TracingSmokeWorld(tmp_path, _status("out_of_memory"), _trace(outcome="out_of_memory"))
+    store, log, op = _smoke(tmp_path, world)
+    failed = store.get_setup(op)
+    obs = world.observer.observe()
+    retried = store.retry_setup(
+        failed.id,
+        failed.revision,
+        IdempotencyScope(f"/api/v1/setup-operations/{failed.id}/retry", key("retry")),
+        fingerprint=obs.fingerprint,
+        credentials=obs.credentials,
+    ).body["id"]
+    world.status, world.trace = _status("passed", "recorded"), None
+    ex = smoke_executor(store, world)
+    ex.diagnostics = log
+    dispatch(ex, store)
+    assert store.get_setup(retried).status == "succeeded"
+    first = report(store, log, op)
+    assert first["failure"]["child_outcome"] == "out_of_memory"
+    second = report(store, log, retried)
+    assert second["failure"] is None and second["attempt_id"] != first["attempt_id"]
+    assert all(r["operation_id"] == retried for r in records(log, retried))
+    # An attempt ID of another operation is not found (no cross-operation reads).
+    from utteran_control.errors import ControlError
+
+    with pytest.raises(ControlError):
+        build_report(store, log, retried, first["attempt_id"])
+
+
+def test_resume_creates_a_second_attempt_with_its_own_records(tmp_path: Path) -> None:
+    from test_b8_setup import PYA, approve, plan, start
+
+    world = World(tmp_path)
+    world.install("cpu")
+    world.credential = True
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(tmp_path / "logs" / "setup")
+    accepted = plan(store, world, request("cpu", FW, PYA))
+    approval = approve(store, world, accepted, tuple(accepted.body["required_agreements"]))
+    op = start(store, world, approval).body["id"]
+    world.token_access = "agreement_required"
+    dispatch(_executor(store, world, log), store)
+    waiting = store.get_setup(op)
+    assert waiting.status == "waiting_user"
+    obs = world.observer.observe()
+    world.token_access = "available"
+    store.resume_setup(
+        op,
+        waiting.revision,
+        IdempotencyScope(f"/api/v1/setup-operations/{op}/resume", key("res")),
+        fingerprint=obs.fingerprint,
+        credentials=obs.credentials,
+    )
+    dispatch(_executor(store, world, log), store)
+    final = store.get_setup(op)
+    assert final.status == "succeeded" and len(final.attempts) == 2
+    a1, a2 = (a.id for a in final.attempts)
+    old = report(store, log, op, a1)
+    assert old["attempt_number"] == 1
+    assert (
+        next(s for s in old["steps"] if s["kind"] == "credential_preflight")["status"] == "pending"
+    )
+    assert report(store, log, op, a2)["failure"] is None
+    # The credential preflight output (with the token) is never kept anywhere.
+    raw = (tmp_path / "logs" / "setup" / f"{op}.jsonl").read_text(encoding="utf-8")
+    assert SECRET not in raw
+
+
+# ------------------------------------------------------------- 5. the B4 child itself
+
+
+def test_core_trace_names_match_the_gui_allowlists() -> None:
+    assert core_smoke.SMOKE_OUTCOMES == CHILD_OUTCOMES
+    assert core_smoke.SMOKE_STAGES == SMOKE_STAGES
+
+
+def _traced(env: Env, settings_value, runtime) -> tuple[Any, dict[str, Any] | None]:
+    trace = core_smoke.SmokeTrace()
+    token = core_smoke._TRACE.set(trace)
+    try:
+        result = env.smoke(settings_value, runtime)
+    finally:
+        core_smoke._TRACE.reset(token)
+    trace.write(result)
+    data = (env.work / CHILD_TRACE_NAME).read_bytes() if trace.work_dir else None
+    return result, None if data is None else parse_child_trace(data)
+
+
+def test_child_trace_records_the_cause_of_an_inference_failure(settings, tmp_path) -> None:
+    env = Env(tmp_path)
+    secret_settings = settings.model_copy(
+        update={"asr": settings.asr.model_copy(update={"initial_prompt": PROMPT})}
+    )
+    error = RuntimeError(f"CUDA failed at {env.model_dir} for {PROMPT} using {TOKEN}")
+    result, trace = _traced(env, secret_settings, FakeRuntime(**{"raise": error}))
+    assert result.outcome == "inference_failed" and result.evidence == "invalidated"
+    assert trace is not None and trace["child_outcome"] == "inference_failed"
+    assert trace["stage"] == "asr_load" and trace["exception_types"] == ["RuntimeError"]
+    for leaked in (str(env.model_dir), PROMPT, TOKEN, str(tmp_path)):
+        assert leaked not in trace["detail"]
+    assert trace["execution"]["recipe_id"] == "fw-cpu" and trace["execution"]["device"] == "cpu"
+    assert {s["name"] for s in trace["stages"]} >= {"deployment", "precheck", "fixture"}
+    # The stdout protocol is unchanged: exactly three keys.
+    assert set(result.to_wire()) == {"schema_version", "outcome", "evidence"}
+
+
+def test_child_trace_for_a_precheck_refusal(settings, tmp_path) -> None:
+    env = Env(tmp_path)
+    for name in ("model.bin", "config.json"):
+        (env.model_dir / name).unlink()
+    result, trace = _traced(env, settings, FakeRuntime())
+    assert result.outcome in {"model_missing", "recipe_unavailable"}
+    assert trace is not None and trace["stage"] in {"precheck", "deployment"}
+    assert trace.get("exception_types") is None
+
+
+def test_child_trace_compute_mismatch_stage(settings, tmp_path) -> None:
+    env = Env(tmp_path)
+    result, trace = _traced(env, settings, FakeRuntime(compute_type="float32"))
+    assert result.outcome == "compute_mismatch"
+    assert trace is not None and trace["stage"] == "compute_check"
+    assert trace["execution"]["observed_compute_type"] == "float32"
+
+
+def test_real_smoke_child_writes_a_private_trace_and_keeps_stdout_strict(
+    settings, tmp_path
+) -> None:
+    """Real `python -m utteran.capabilities.smoke run` on a marked root without a model."""
+    from utteran_paths import DEV_MARKER_CONTENT, DEV_MARKER_NAME
+
+    root = tmp_path / "dev-root"
+    root.mkdir()
+    (root / DEV_MARKER_NAME).write_text(DEV_MARKER_CONTENT, encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    body = dict(
+        schema_version=1,
+        profile_id="cpu",
+        recipe_id="fw-cpu",
+        model_id="tiny",
+        settings=settings.to_wire(),
+        work_dir=str(work),
+    )
+    completed = subprocess.run(
+        [sys.executable, "-B", "-m", "utteran.capabilities.smoke", "run"],
+        input=json.dumps(body).encode(),
+        env={
+            **os.environ,
+            "PYTHONPATH": str(ROOT / "src"),
+            "UTTERAN_DATA_ROOT": str(root),
+            "UTTERAN_PROFILE": "cpu",
+        },
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0 and completed.stderr == b""
+    status = json.loads(completed.stdout)
+    assert set(status) == {"schema_version", "outcome", "evidence"}
+    trace = parse_child_trace((work / CHILD_TRACE_NAME).read_bytes())
+    assert trace is not None and trace["child_outcome"] == status["outcome"]
+    assert trace["stage"] is not None
+    assert str(tmp_path) not in (work / CHILD_TRACE_NAME).read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- 6. HTTP
+
+
+@pytest.fixture
+def report_client(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from test_b7_jobs import SESSION, Env, FakeRunner
+    from utteran_gui.api import SESSION_HEADER, create_app
+    from utteran_gui.job_runtime import JobRuntime, SetupComponents
+    from utteran_gui.operation_queue import OperationQueue
+    from utteran_gui.setup_executor import ProductionStepAdapter
+
+    (tmp_path / "env").mkdir()
+    (tmp_path / "world").mkdir()
+    env = Env(tmp_path / "env", None)
+    world = World(tmp_path / "world")
+    world.install("cpu")
+    log = SetupLog(tmp_path / "logs" / "setup")
+    queue = OperationQueue()
+    runtime = JobRuntime(
+        store_path=env.store.path,
+        settings_path=env.settings_path,
+        legacy_queue=queue,
+        provider=env.provider,
+        runner=FakeRunner(env),
+        job_dir=env.tmp / "jobs",
+        autostart_dispatcher=False,
+        setup=SetupComponents(
+            observer=world.observer,
+            adapter=ProductionStepAdapter(world.cli),
+            runner=world,
+            work_dir=world.tmp,
+            log=log,
+        ),
+    )
+    app = create_app(
+        SESSION,
+        repo_root=ROOT,
+        operation_queue=queue,
+        enable_v1_settings=True,
+        v1_authority="127.0.0.1:8765",
+        v1_store_path=env.settings_path,
+        enable_v1_jobs=True,
+        v1_jobs_runtime=runtime,
+        enable_v1_setup=True,
+        enable_v1_events=True,
+    )
+    with TestClient(
+        app, base_url="http://127.0.0.1:8765", headers={SESSION_HEADER: SESSION}
+    ) as client:
+        yield client, runtime, world, log
+
+
+def test_report_route_is_read_only_authenticated_and_scoped(report_client) -> None:
+    from test_b8_setup import counts
+
+    c, runtime, world, log = report_client
+    store = runtime.store
+    world.fail["download"] = 4
+    op = queued_setup(store, world, request("cpu", FW)).body["id"]
+    other = queued_setup(store, world, request("cpu", FW)).body["id"]
+    if store.queue().dispatch == "paused":  # v1 starts paused; resumed explicitly here
+        store.set_dispatch(store.queue().revision, "running")
+    for _ in range(2):
+        candidate = store.next_dispatchable()
+        runtime.setup_executor.dispatch(*candidate, current_owner())
+    before_db, before_calls = counts(store), list(world.calls)
+    before_log = (log.root / f"{op}.jsonl").read_bytes()
+    response = c.get(f"/api/v1/setup-operations/{op}/report")
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    body = response.json()
+    SetupFailureReport.model_validate(body)
+    assert body["operation_id"] == op and body["failure"]["exit_code"] == 4
+    assert body["failure"]["step_kind"] == "model_download"
+    attempt = body["attempt_id"]
+    assert c.get(f"/api/v1/setup-operations/{op}/report?attempt_id={attempt}").status_code == 200
+    # Read only: no store row, no child, no log line was added by the GETs.
+    assert counts(store) == before_db and world.calls == before_calls
+    assert (log.root / f"{op}.jsonl").read_bytes() == before_log
+    # Scoped: another operation's attempt, malformed IDs, unknown IDs -> 404.
+    other_attempt = c.get(f"/api/v1/setup-operations/{other}/report").json()["attempt_id"]
+    assert other_attempt != attempt
+    for path in (
+        f"/api/v1/setup-operations/{op}/report?attempt_id={other_attempt}",
+        f"/api/v1/setup-operations/{op}/report?attempt_id=../../etc/passwd",
+        "/api/v1/setup-operations/setup_" + "0" * 32 + "/report",
+        "/api/v1/setup-operations/not-an-id/report",
+    ):
+        assert c.get(path).status_code == 404, path
+    # Authenticated like every v1 route.
+    from utteran_gui.api import SESSION_HEADER
+
+    anonymous = c.get(
+        f"/api/v1/setup-operations/{op}/report", headers={SESSION_HEADER: "wrong-session"}
+    )
+    assert anonymous.status_code in {401, 403}
+    # The B9 public diagnostics are unchanged: fixed codes only, no exit code / text.
+    diag = c.get(f"/api/v1/setup-operations/{op}/diagnostics").json()
+    assert set(diag["items"][0]) == {"timestamp", "code", "message_key", "stage", "attempt_id"}
+    assert "exit_code" not in json.dumps(diag) and "output" not in json.dumps(diag)
+
+
+def test_gui_modules_stay_core_free() -> None:
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "import sys, utteran_gui.setup_trace, utteran_gui.setup_report, "
+            "utteran_contracts.setup_report, utteran_contracts.redaction\n"
+            "assert 'utteran' not in sys.modules\n",
+        ],
+        capture_output=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_executor_still_concurrent_safe_with_shared_log(tmp_path: Path) -> None:
+    log = SetupLog(tmp_path / "setup")
+    op = "setup_" + "e" * 32
+
+    def writer(n: int) -> None:
+        for i in range(200):
+            log.write(op, "info", "x", attempt_id="att_" + f"{n:032x}", i=i)
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    read = log.read(op)
+    assert read.state == "available" and len(read.records) == 800
+
+
+def test_successful_setup_has_no_error_records_even_with_expected_nonzero_exits(
+    tmp_path: Path,
+) -> None:
+    """`models verify` exits 1 for a missing model before the download: not an error."""
+    world = World(tmp_path)
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(tmp_path / "logs" / "setup")
+    op = queued_setup(store, world, request("cpu", FW)).body["id"]
+    dispatch(_executor(store, world, log), store)
+    assert store.get_setup(op).status == "succeeded"
+    levels = {(r["level"], r["event"]) for r in records(log, op)}
+    assert not any(level in {"error", "warning"} for level, _ in levels), levels
+    exits = [r["exit_code"] for r in records(log, op) if r["event"] == "child_exited"]
+    assert 1 in exits  # the expected "not verified yet" exit was recorded, as info
+    assert report(store, log, op)["failure"] is None
