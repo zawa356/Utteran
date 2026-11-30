@@ -1580,6 +1580,21 @@ export const ja = {
   "ui3.batch.start": "選択した{count}件を開始",
   "ui3.run.recheck": "もう一度確認",
   "ui3.field.required": "値を入力してください",
+  "ui3.field.engineConflict": "このPresetの設定では選べません（別のPresetで）",
+  "ui3.field.formatsEmpty": "形式が1つもないファイルになるため変更できません",
+  "ui3.field.asr.whisper_cpp.variant": "whisper.cppの実行経路",
+  "ui3.opt.asr.whisper_cpp.variant.vulkan": "Vulkan",
+  "ui3.opt.asr.whisper_cpp.variant.openvino_vulkan": "OpenVINO＋Vulkan",
+  "ui3.opt.asr.whisper_cpp.variant.openvino": "OpenVINO（CPU）",
+  "ui3.inspector.locked": "{count}件は投入済みのため変更しません",
+  "ui3.verify.ready": "実行できる状態になりました。もう一度開始してください。",
+  "ui3.verify.count": "設定 {n}/{total}",
+  "ui3.verify.needed": "この設定（{model}・{device}）の動作確認が必要です。",
+  "ui3.verify.plan": "動作を確認…",
+  "ui3.verify.start": "確認を開始",
+  "ui3.verify.openSetup": "セットアップを開く",
+  "ui3.batch.review": "警告を確認してから開始してください。",
+  "ui3.setup.changeModel": "モデルを変更…",
 } as const;
 
 export type MessageKey = keyof typeof ja;

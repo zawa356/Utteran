@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { choose, expect, SESSION, SESSION_HEADER, isWorksetPath } from "./fixtures";
+import { choose, expect, fillOutput, SESSION, SESSION_HEADER, isWorksetPath } from "./fixtures";
 import { test } from "./isolatedV1";
 import { THREE_COLUMNS_AT, TWO_COLUMNS_AT } from "../src/domain/paneLayout";
 
@@ -111,7 +111,7 @@ test("D4-C shows the real B5/B7 lifecycle from submission to results", async ({ 
   await call("v1-policy-name").locator("input").fill("Synthetic CPU");
   await call("v1-policy-check").click();
   await call("v1-policy-save").click();
-  await call("v1-output-path").locator("input").fill(`${backend.root}/out`);
+  await fillOutput(app, `${backend.root}/out`);
   await call("mode-expert").click();
   for (const name of ["meeting.wav", "other.wav"]) {
     await call("tx-input-path").locator("input").fill(`${backend.root}/in/${name}`);

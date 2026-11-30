@@ -7,6 +7,7 @@ import V1StatusChip from "../../components/V1StatusChip.vue";
 import { useStore } from "../../composables/useStore";
 import { useCodeText, useV1 } from "../../composables/v1";
 import V1Artifacts from "./V1Artifacts.vue";
+import V1Verify from "./V1Verify.vue";
 import { summarize, V1_LANGUAGES } from "../../domain/v1/settings";
 import type { MessageKey } from "../../i18n";
 
@@ -66,6 +67,9 @@ const switchBlocked = computed(() => {
   void s.value;
   return v1.job.switchBlocked();
 });
+
+/** Resolution refused for want of runnable evidence: the frozen effective settings to verify. */
+const verifyScopes = computed(() => (s.value.step === "rejected" && s.value.failedAt === "resolution" && s.value.error?.code === "execution_unavailable" && prepared.value ? [prepared.value.effective] : []));
 
 function langText(code: string): string {
   return (V1_LANGUAGES as readonly string[]).includes(code) ? t(`tx.lang.${code}` as MessageKey) : code;
@@ -178,6 +182,8 @@ watch(needsRecords, (needed) => {
         <ul v-if="s.error.issues.length > 0" class="text-body-2 u-notes" data-testid="v1-rejected-issues">
           <li v-for="i in s.error.issues" :key="i.path + i.code">{{ issue(i) }}</li>
         </ul>
+        <!-- #96 P1: these exact settings may only need a one-time verification -->
+        <V1Verify v-if="verifyScopes.length > 0" :scopes="verifyScopes" />
       </template>
     </template>
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { mdiCheck, mdiUndoVariant } from "@mdi/js";
+import { mdiCheck, mdiMinus, mdiUndoVariant } from "@mdi/js";
 import { computed, ref } from "vue";
 import { useCodeText, useV1 } from "../../composables/v1";
 import type { LeafValue } from "../../domain/v1/settings";
@@ -23,12 +23,12 @@ import type { MessageKey } from "../../i18n";
 
 /**
  * #96: one processing setting, for one of three targets — the common defaults, the files selected
- * in Expert ①, or the file Normal shows. The file target edits its own value when it has one and
- * otherwise the common default (Design Freeze #8/#14). Values come from the same v1 effective
- * settings that B5/B7 receive (Preset → common → file).
+ * in Expert ①, or the file Normal shows. Normal edits only the file on screen (Design Freeze
+ * iteration 4 #14/#8: never the common value, other rows or a submitted snapshot). Values come
+ * from the same v1 effective settings that B5/B7 receive (Preset → common → file).
  */
 export type FieldTarget = { kind: "common" } | { kind: "rows"; ids: readonly string[] } | { kind: "file"; id: string };
-const props = defineProps<{ def: FieldDef; target: FieldTarget }>();
+const props = defineProps<{ def: FieldDef; target: FieldTarget; readonly?: boolean }>();
 const { core, v1, library, inputs } = useV1();
 const { t } = useCodeText();
 
@@ -45,37 +45,60 @@ const view = computed<ValueView>(() => {
   if (props.target.kind === "common") return commonView(preset.value, library.value.screen, props.def.path);
   return rowsView(common.value, rows.value, props.def.path);
 });
-const disabled = computed(() => !preset.value || (props.target.kind !== "common" && rows.value.length === 0));
-/** Normal: the file edits its own value only when it already has one. */
-const fileOwns = (path: string) => props.target.kind === "file" && rows.value[0] !== undefined && rowLeaf(rows.value[0], path) !== undefined;
+/** Rows that may change (accepted/unknown rows keep their frozen values). */
+const editable = computed(() => {
+  void inputs.value;
+  const ids = new Set(core.inputs.editableRows(rows.value.map((r) => r.clientFileId)));
+  return rows.value.filter((r) => ids.has(r.clientFileId));
+});
+const disabled = computed(() => props.readonly || !preset.value || (props.target.kind !== "common" && editable.value.length === 0));
 
-/** Leaves that change together: the speaker count is one choice of three leaves. */
-const groupOf = (path: string): readonly string[] => ((SPEAKER_PATHS as readonly string[]).includes(path) ? SPEAKER_PATHS : [path]);
 const ENGINE_NAMESPACES: Record<string, string> = { "faster-whisper": "/asr/faster_whisper/", "whisper-cpp": "/asr/whisper_cpp/", "openvino-genai": "/asr/openvino_genai/" };
 
-function writeTo(toRows: boolean, path: string, value: LeafValue | undefined) {
-  if (toRows) core.inputs.setRowLeaf(rows.value.map((r) => r.clientFileId), path, value);
+const toRows = computed(() => props.target.kind !== "common");
+function writeTo(path: string, value: LeafValue | undefined, ids?: readonly string[]) {
+  if (toRows.value) core.inputs.setRowLeaf(ids ?? rows.value.map((r) => r.clientFileId), path, value);
   else v1.library.setLeaf(path, value);
 }
 function write(path: string, value: LeafValue | undefined) {
-  // The file edits its own values only when it owns any leaf of the group; else the common ones.
-  const toRows = props.target.kind === "rows" || (props.target.kind === "file" && groupOf(path).some(fileOwns));
-  writeTo(toRows, path, value);
-  if (path === "/asr/backend" && typeof value === "string") {
-    // Settings of another engine would be refused by B5 (inactive_backend_settings): drop the
-    // ones this target set itself, so nothing hidden stays behind.
-    const keep = ENGINE_NAMESPACES[value];
-    const owned = toRows ? rows.value.flatMap((r) => Object.keys(r.overrides.leaves ?? {})) : Object.keys(library.value.screen.leaves ?? {});
-    for (const leafPath of new Set(owned)) {
-      if (Object.values(ENGINE_NAMESPACES).some((ns) => leafPath.startsWith(ns)) && !(keep && leafPath.startsWith(keep))) writeTo(toRows, leafPath, undefined);
-    }
+  writeTo(path, value);
+  if (path === "/asr/backend" && typeof value === "string") switchEngine(value);
+}
+
+/** The settings under this target's own layer (what it inherits). */
+const inherited = computed<Record<string, unknown> | null>(() => {
+  if (!preset.value) return null;
+  return toRows.value ? common.value : preset.value.settings;
+});
+/**
+ * Engine choices that would leave settings of another engine inherited from a lower layer (B5:
+ * inactive_backend_settings). B5 cannot override a whole namespace, so those choices are not
+ * offered here (another Preset is the way); nothing of another layer is removed.
+ */
+function inheritedConflict(engine: string): boolean {
+  if (engine === "auto" || !inherited.value) return false;
+  const asr = inherited.value.asr as Record<string, unknown> | undefined;
+  return Object.entries(ENGINE_NAMESPACES).some(([other, ns]) => {
+    if (other === engine) return false;
+    const value = asr?.[ns.split("/")[2]!];
+    return value !== null && value !== undefined && (typeof value !== "object" || Object.keys(value as object).length > 0);
+  });
+}
+/** A changed engine: this target's own settings of other engines go, and the model follows. */
+function switchEngine(engine: string) {
+  const keep = ENGINE_NAMESPACES[engine];
+  const owned = toRows.value ? rows.value.flatMap((r) => Object.keys(r.overrides.leaves ?? {})) : Object.keys(library.value.screen.leaves ?? {});
+  for (const leafPath of new Set(owned)) {
+    if (Object.values(ENGINE_NAMESPACES).some((ns) => leafPath.startsWith(ns)) && !(keep && leafPath.startsWith(keep))) writeTo(leafPath, undefined);
   }
+  const choices = modelChoices(engine);
+  const current = toRows.value
+    ? rows.value.map((r) => String(((rowEffective(common.value!, r).asr as Record<string, unknown>) ?? {}).model))
+    : [String((((common.value ?? {}) as Record<string, Record<string, unknown>>).asr ?? {}).model)];
+  if (current.some((m) => !choices.includes(m))) writeTo("/asr/model", choices[0]);
 }
 function reset() {
-  for (const path of props.def.kind === "speakers" ? SPEAKER_PATHS : [props.def.path]) {
-    if (props.target.kind === "common") v1.library.setLeaf(path, undefined);
-    else core.inputs.setRowLeaf(rows.value.map((r) => r.clientFileId), path, undefined);
-  }
+  for (const path of props.def.kind === "speakers" ? SPEAKER_PATHS : [props.def.path]) writeTo(path, undefined);
 }
 const canReset = computed(() => {
   const group = props.def.kind === "speakers" ? SPEAKER_PATHS : [props.def.path];
@@ -97,7 +120,10 @@ const backend = computed<string | null>(() => {
   const set = new Set(rows.value.map((r) => of(rowEffective(common.value!, r))));
   return set.size === 1 ? [...set][0]! : null;
 });
-const items = computed(() => optionsFor(props.def, backend.value).map((value) => ({ title: optionLabel(value), value })));
+const items = computed(() => optionsFor(props.def, backend.value).map((value) => {
+  const blocked = props.def.path === "/asr/backend" && inheritedConflict(value);
+  return { title: optionLabel(value), value, props: { disabled: blocked, subtitle: blocked ? t("ui3.field.engineConflict") : undefined } };
+}));
 const modelItems = computed(() => modelChoices(backend.value));
 const mixedText = computed(() => (view.value.mixed ? t("ui3.field.mixed") : undefined));
 
@@ -123,12 +149,30 @@ const numberError = computed(() => {
   return parseNumber(props.def, raw) === null ? [t("ui3.field.invalidNumber")] : [];
 });
 
-// ---- formats (at least one)
-const formats = computed<readonly string[]>(() => (Array.isArray(view.value.value) ? (view.value.value as readonly string[]) : []));
+// ---- formats (at least one). With several files each file keeps its own set: a chip adds the
+// format to every file that lacks it, or (when every file has it) removes it from each.
+const formatError = ref(false);
+const formatSets = computed<readonly (readonly string[])[]>(() => {
+  if (!common.value) return [];
+  if (!toRows.value) return [Array.isArray(view.value.value) ? (view.value.value as readonly string[]) : []];
+  return editable.value.map((r) => (((rowEffective(common.value!, r).output as Record<string, unknown>).formats as string[]) ?? []));
+});
+const formatState = (f: string): "all" | "some" | "none" => {
+  const sets = formatSets.value;
+  const n = sets.filter((x) => x.includes(f)).length;
+  return n === 0 ? "none" : n === sets.length ? "all" : "some";
+};
 function toggleFormat(f: string) {
-  const on = !formats.value.includes(f);
-  const next = (props.def.options ?? []).filter((x) => (x === f ? on : formats.value.includes(x)));
-  if (next.length > 0) write(props.def.path, next);
+  const remove = formatState(f) === "all";
+  const order = props.def.options ?? [];
+  const nextOf = (set: readonly string[]) => order.filter((x) => (x === f ? !remove : set.includes(x)));
+  if (formatSets.value.some((set) => nextOf(set).length === 0)) {
+    formatError.value = true;
+    return;
+  }
+  formatError.value = false;
+  if (!toRows.value) return write(props.def.path, nextOf(formatSets.value[0] ?? []));
+  editable.value.forEach((r, i) => writeTo(props.def.path, nextOf(formatSets.value[i]!), [r.clientFileId]));
 }
 
 // ---- model
@@ -150,23 +194,41 @@ const mode = computed<SpeakerMode | null>(() => {
   }
   return speakerMode(speakerSettings.value);
 });
-const speaker = (name: "num_speakers" | "min_speakers" | "max_speakers") => {
-  const d = speakerSettings.value?.diarization as Record<string, unknown> | undefined;
-  return typeof d?.[name] === "number" ? (d[name] as number) : null;
+const speakerValues = (name: "num_speakers" | "min_speakers" | "max_speakers") => {
+  const sets = toRows.value && common.value ? rows.value.map((r) => rowEffective(common.value!, r)) : speakerSettings.value ? [speakerSettings.value] : [];
+  return sets.map((x) => {
+    const d = x.diarization as Record<string, unknown> | undefined;
+    return typeof d?.[name] === "number" ? (d[name] as number) : null;
+  });
 };
+/** The one value of a count leaf, or null when unset or mixed (`speakerMixed` tells which). */
+const speaker = (name: "num_speakers" | "min_speakers" | "max_speakers") => {
+  const values = speakerValues(name);
+  return values.length > 0 && values.every((v) => v === values[0]) ? values[0]! : null;
+};
+const speakerMixed = (name: "num_speakers" | "min_speakers" | "max_speakers") => new Set(speakerValues(name)).size > 1;
 function setMode(next: SpeakerMode) {
   const [num, min, max] = SPEAKER_PATHS;
-  if (!num || !min || !max) return;
-  if (next === "auto") [num, min, max].forEach((p) => write(p, null));
-  if (next === "fixed") {
-    write(num, speaker("num_speakers") ?? 2);
-    write(min, null);
-    write(max, null);
-  }
-  if (next === "range") {
-    write(num, null);
-    write(min, speaker("min_speakers") ?? 1);
-    write(max, speaker("max_speakers") ?? 4);
+  if (!num || !min || !max || next === mode.value) return;
+  // Per file: a file already in the chosen mode keeps its own counts (nothing else is lost).
+  const targets: (readonly string[] | undefined)[] = toRows.value ? editable.value.map((r) => [r.clientFileId]) : [undefined];
+  for (const ids of targets) {
+    const row = ids ? rows.value.find((r) => r.clientFileId === ids[0]) : undefined;
+    const settings = row && common.value ? rowEffective(common.value, row) : speakerSettings.value;
+    const d = (settings?.diarization ?? {}) as Record<string, unknown>;
+    const n = (k: string) => (typeof d[k] === "number" ? (d[k] as number) : null);
+    if (settings && speakerMode(settings) === next) continue;
+    if (next === "auto") [num, min, max].forEach((p) => writeTo(p, null, ids));
+    if (next === "fixed") {
+      writeTo(num, n("num_speakers") ?? 2, ids);
+      writeTo(min, null, ids);
+      writeTo(max, null, ids);
+    }
+    if (next === "range") {
+      writeTo(num, null, ids);
+      writeTo(min, n("min_speakers") ?? 1, ids);
+      writeTo(max, n("max_speakers") ?? 4, ids);
+    }
   }
 }
 const speakerDef = { ...props.def, min: 1, max: 100, integer: true };
@@ -263,18 +325,20 @@ const speakerModes = computed(() => (["auto", "fixed", "range"] as const).map((v
             v-for="f in def.options"
             :key="f"
             label
-            variant="outlined"
-            :color="formats.includes(f) ? 'primary' : undefined"
-            :prepend-icon="formats.includes(f) ? mdiCheck : undefined"
+            :variant="formatState(f) === 'some' ? 'tonal' : 'outlined'"
+            :color="formatState(f) !== 'none' ? 'primary' : undefined"
+            :prepend-icon="formatState(f) === 'all' ? mdiCheck : formatState(f) === 'some' ? mdiMinus : undefined"
             :disabled="disabled"
-            :aria-pressed="formats.includes(f)"
+            :aria-pressed="formatState(f) === 'all' ? 'true' : formatState(f) === 'some' ? 'mixed' : 'false'"
             :data-testid="`format-${f}`"
-            :data-selected="formats.includes(f)"
+            :data-selected="formatState(f) === 'all'"
+            :data-state="formatState(f)"
             @click="toggleFormat(f)"
           >
             {{ f.toUpperCase() }}
           </v-chip>
         </div>
+        <p v-if="formatError" class="text-caption text-error" role="status" data-testid="format-empty">{{ t("ui3.field.formatsEmpty") }}</p>
       </fieldset>
       <div v-else-if="def.kind === 'speakers'" class="u-speakers" :data-testid="`field-${key}`">
         <v-select
@@ -296,14 +360,16 @@ const speakerModes = computed(() => (["auto", "fixed", "range"] as const).map((v
           min="1"
           max="100"
           :model-value="String(speaker('num_speakers') ?? '')"
+          :placeholder="speakerMixed('num_speakers') ? t('ui3.field.mixed') : undefined"
+          persistent-placeholder
           density="compact"
           hide-details
           data-testid="field-speakers-num"
           @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[0], v)"
         />
         <template v-if="mode === 'range'">
-          <v-text-field :label="t('ui3.field.speakersMin')" type="number" min="1" max="100" :model-value="String(speaker('min_speakers') ?? '')" density="compact" hide-details data-testid="field-speakers-min" @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[1], v)" />
-          <v-text-field :label="t('ui3.field.speakersMax')" type="number" min="1" max="100" :model-value="String(speaker('max_speakers') ?? '')" density="compact" hide-details data-testid="field-speakers-max" @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[2], v)" />
+          <v-text-field :label="t('ui3.field.speakersMin')" type="number" min="1" max="100" :model-value="String(speaker('min_speakers') ?? '')" :placeholder="speakerMixed('min_speakers') ? t('ui3.field.mixed') : undefined" persistent-placeholder density="compact" hide-details data-testid="field-speakers-min" @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[1], v)" />
+          <v-text-field :label="t('ui3.field.speakersMax')" type="number" min="1" max="100" :model-value="String(speaker('max_speakers') ?? '')" :placeholder="speakerMixed('max_speakers') ? t('ui3.field.mixed') : undefined" persistent-placeholder density="compact" hide-details data-testid="field-speakers-max" @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[2], v)" />
         </template>
       </div>
     </div>

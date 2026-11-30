@@ -85,6 +85,8 @@ const readiness = computed(() =>
 );
 const verifiable = computed(() => readiness.value?.candidates.find((c) => c.verifiable) ?? null);
 
+const changingModel = ref(false);
+
 // ---- steps
 const STEPS = ["welcome", "environment", "features", "review", "run", "done"] as const;
 type Step = (typeof STEPS)[number];
@@ -334,9 +336,25 @@ onMounted(() => {
               <v-btn value="custom" size="small" data-testid="fsetup-mode-switch-custom">{{ t("fs.mode.custom") }}</v-btn>
             </v-btn-toggle>
           </div>
-          <p v-if="!custom" data-testid="fsetup-standard-summary">
-            {{ t("fs.choice.standard", { profile: t(`fs.profile.${choice.profile}` as MessageKey), model: choice.primary }) }}
-          </p>
+          <template v-if="!custom">
+            <div class="u-row">
+              <p data-testid="fsetup-standard-summary">
+                {{ t("fs.choice.standard", { profile: t(`fs.profile.${choice.profile}` as MessageKey), model: choice.primary }) }}
+              </p>
+              <v-btn variant="text" size="small" :disabled="running" data-testid="fsetup-change-model" @click="changingModel = !changingModel">{{ t("ui3.setup.changeModel") }}</v-btn>
+            </div>
+            <!-- Design Freeze #30: the standard setup shows the recommendation and lets the model change. -->
+            <v-radio-group
+              v-if="changingModel"
+              :model-value="choice.primary"
+              density="compact"
+              hide-details
+              data-testid="fsetup-standard-models"
+              @update:model-value="(m: unknown) => typeof m === 'string' && setup.edit({ primary: m, models: [m] })"
+            >
+              <v-radio v-for="m in workerModels" :key="m" :label="m" :value="m" :data-testid="`fsetup-standard-model-${m}`" />
+            </v-radio-group>
+          </template>
           <template v-else>
             <v-select
               :label="t('fs.choice.profile')"

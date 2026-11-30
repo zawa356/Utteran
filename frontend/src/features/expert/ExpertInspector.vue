@@ -19,7 +19,7 @@ import V1SettingField, { type FieldTarget } from "../transcribe/V1SettingField.v
  * same v1 settings B5/B7 receive (Preset → common → file); fields of another engine stay hidden.
  */
 type Target = "common" | "selection";
-const { library, inputs } = useV1();
+const { core, library, inputs } = useV1();
 const { t } = useI18n();
 const selectedRows = computed(() => inputs.value.rows.filter((r) => r.selected));
 const selected = computed(() => selectedRows.value.length);
@@ -33,6 +33,11 @@ watch(selected, (now, before) => {
 const preset = computed(() => library.value.preset.item);
 const fieldTarget = computed<FieldTarget>(() => (target.value === "common" ? { kind: "common" } : { kind: "rows", ids: selectedRows.value.map((r) => r.clientFileId) }));
 const ids = computed(() => selectedRows.value.map((r) => r.clientFileId));
+/** Selected files that keep their frozen settings (submitted or with an unknown outcome). */
+const locked = computed(() => {
+  void inputs.value;
+  return ids.value.length - core.inputs.editableRows(ids.value).length;
+});
 
 /** The engine every target file uses (null = mixed or unknown: only engine-neutral fields). */
 const backend = computed<string | null>(() => {
@@ -90,6 +95,7 @@ const showFields = computed(() => preset.value && (target.value === "common" || 
     </div>
 
     <div class="u-cat-body u-stack" role="region" :aria-label="t(`ui3.cat.${category}` as MessageKey)" :data-testid="`category-panel-${category}`">
+      <p v-if="target === 'selection' && locked > 0" class="text-caption" role="status" data-testid="inspector-locked">{{ t("ui3.inspector.locked", { count: locked }) }}</p>
       <p v-if="target === 'selection' && selected === 0" class="text-body-2" data-testid="inspector-no-selection">{{ t("ui3.inspector.noSelection") }}</p>
       <p v-else-if="!preset && category !== 'advanced'" class="text-body-2" data-testid="inspector-no-preset">{{ t("ui3.settings.needPreset") }}</p>
       <template v-if="showFields">

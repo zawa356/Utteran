@@ -10,13 +10,15 @@ import V1SettingField, { type FieldTarget } from "../transcribe/V1SettingField.v
 /**
  * Design Freeze Normal "設定" card (#8/#14/#31): the effective values of the file on screen —
  * language, speaker diarization and output formats; the model under "details". An edit changes
- * the file's own value when it has one, otherwise the common default. Preset/Policy and the
+ * only that file (never the common value, other rows or a submitted job). Preset/Policy and the
  * environment are reachable under details and open by themselves only when a start needs them.
  */
 const { library, inputs } = useV1();
 const { t } = useI18n();
 const primary = computed(() => inputs.value.rows.find((r) => r.clientFileId === inputs.value.primaryId) ?? null);
+// Normal edits only the file on screen; without a file the defaults are shown read-only.
 const target = computed<FieldTarget>(() => (primary.value ? { kind: "file", id: primary.value.clientFileId } : { kind: "common" }));
+const readonly = computed(() => !primary.value);
 const basic = [field("/asr/language"), field("/diarization/enabled"), field("/output/formats")];
 const model = field("/asr/model");
 
@@ -44,14 +46,14 @@ watch([needsLibrary, settled], ([needed, ready]) => {
     <div class="u-fcard__head"><h2 id="normal-settings-heading" class="u-fcard__title">{{ t("ui3.normal.settings") }}</h2></div>
     <div class="u-fields-wrap">
       <div class="u-fields">
-        <V1SettingField v-for="def in basic" :key="def.path" :class="{ 'u-field--wide': def.kind === 'formats' }" :def="def" :target="target" />
+        <V1SettingField v-for="def in basic" :key="def.path" :class="{ 'u-field--wide': def.kind === 'formats' }" :def="def" :target="target" :readonly="readonly" />
       </div>
     </div>
     <v-expansion-panels v-model="open" multiple variant="accordion" flat class="u-fold">
       <v-expansion-panel value="details" data-testid="normal-details">
         <v-expansion-panel-title data-testid="normal-details-toggle">{{ t("ui3.normal.details") }}</v-expansion-panel-title>
         <v-expansion-panel-text>
-          <V1SettingField :def="model" :target="target" />
+          <V1SettingField :def="model" :target="target" :readonly="readonly" />
         </v-expansion-panel-text>
       </v-expansion-panel>
       <v-expansion-panel value="library" data-testid="normal-library" :data-needed="needsLibrary">

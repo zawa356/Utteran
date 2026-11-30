@@ -150,9 +150,19 @@ export async function revealLibrary(page: Page): Promise<void> {
   else await openNormalDetails(page);
 }
 
-/** UI-3 #96: the common output folder — Normal "ファイル" card, Expert ② common › output. */
+/**
+ * UI-3 #96: the output folder a start will use. Normal edits only the file on screen (its own
+ * folder); without a file — and in Expert — it is the common default (Expert ② common › output).
+ */
 export async function fillOutput(page: Page, folder: string): Promise<void> {
   const mode = await page.locator("[data-mode]").first().getAttribute("data-mode");
-  if (mode === "expert") await inspectorCategory(page, "common", "output");
+  if (mode !== "expert" && (await page.getByTestId("row-output").count()) > 0) {
+    await page.getByTestId("row-output-custom").click();
+    await page.getByTestId("row-output-path").locator("input").fill(folder);
+    return;
+  }
+  if (mode !== "expert") await page.getByTestId("mode-expert").click();
+  await inspectorCategory(page, "common", "output");
   await page.getByTestId("v1-output-path").locator("input").fill(folder);
+  if (mode !== "expert") await page.getByTestId("mode-normal").click();
 }

@@ -513,6 +513,28 @@ export class InputCollectionController {
     return ids.length;
   }
 
+  /**
+   * #96 (v1, Normal): a newly added file takes over the settings of the file shown before it
+   * (Design Freeze iteration 4 #14). Only rows without own settings yet are filled; the common
+   * values, other rows and submitted snapshots are untouched.
+   */
+  inheritSettings(fromId: string, toIds: readonly string[]): number {
+    const from = this.row(fromId);
+    if (!from) return 0;
+    const targets = this.editableRows(toIds).filter((id) => {
+      const row = this.row(id);
+      return row !== null && id !== fromId && Object.keys(row.overrides).length === 0 && row.output.kind === "inherit";
+    });
+    this.updateRows(targets, (row) => ({ ...row, overrides: Object.freeze({ ...from.overrides }), output: from.output.kind === "custom" ? { kind: "custom", path: from.output.path } : { kind: "inherit" } }));
+    return targets.length;
+  }
+
+  /** #96 (v1): the rows of `ids` that may still change (accepted/unknown/sending rows are frozen). */
+  editableRows(ids: readonly string[]): string[] {
+    const want = new Set(ids);
+    return this.store.get().rows.filter((r) => want.has(r.clientFileId) && !isLocked(this.statusOf(r))).map((r) => r.clientFileId);
+  }
+
   /** #96 (v1): the output folder of these unlocked rows (custom path, or follow the common one). */
   setRowOutput(rowIds: readonly string[], output: OutputChoice): number {
     const editable = new Set(this.store.get().rows.filter((r) => !isLocked(this.statusOf(r))).map((r) => r.clientFileId));

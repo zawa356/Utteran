@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, watch } from "vue";
 import { useCore, useI18n } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
 import EnvironmentPanel from "../environment/EnvironmentPanel.vue";
@@ -7,7 +7,6 @@ import TranscribeInput from "../transcribe/TranscribeInput.vue";
 import TranscribeJob from "../transcribe/TranscribeJob.vue";
 import TranscribeOptions from "../transcribe/TranscribeOptions.vue";
 import V1Job from "../transcribe/V1Job.vue";
-import V1OutputFolder from "../transcribe/V1OutputFolder.vue";
 import V1RowOutput from "../transcribe/V1RowOutput.vue";
 import WorksetBar from "../transcribe/WorksetBar.vue";
 import NormalSettingsCard from "./NormalSettingsCard.vue";
@@ -22,11 +21,21 @@ const { t } = useI18n();
 const core = useCore();
 const v1 = core.apiMode === "v1-dev";
 const inputs = useStore(core.inputs.store);
-/** The file on screen with its own output folder (else the common folder is shown and edited). */
-const primaryCustom = computed(() => {
-  const row = inputs.value.rows.find((r) => r.clientFileId === inputs.value.primaryId);
-  return row && row.output.kind === "custom" ? row.clientFileId : null;
-});
+const shell = useStore(core.shell.store);
+/** Normal edits only the file on screen: its output folder too (the default is set in Settings). */
+const primaryId = computed(() => inputs.value.primaryId);
+// A file added in Normal takes over the settings of the file shown before it (iteration 4 #14).
+if (v1) {
+  watch(
+    () => [inputs.value.primaryId, inputs.value.rows.map((r) => r.clientFileId).join("|")] as const,
+    ([now], [before, beforeRows]) => {
+      if (shell.value.mode !== "normal" || !now || !before || now === before) return;
+      const known = new Set((beforeRows ?? "").split("|"));
+      const added = inputs.value.rows.map((r) => r.clientFileId).filter((id) => !known.has(id));
+      if (added.includes(now) && known.has(before)) core.inputs.inheritSettings(before, added);
+    },
+  );
+}
 </script>
 
 <template>
@@ -38,8 +47,7 @@ const primaryCustom = computed(() => {
         <v-card class="u-fcard" tag="section" aria-labelledby="normal-file-heading" data-testid="normal-file">
           <div class="u-fcard__head"><h2 id="normal-file-heading" class="u-fcard__title">{{ t("ui3.normal.file") }}</h2></div>
           <TranscribeInput bare />
-          <V1RowOutput v-if="primaryCustom" :ids="[primaryCustom]" />
-          <V1OutputFolder v-else />
+          <V1RowOutput v-if="primaryId" :ids="[primaryId]" />
         </v-card>
         <NormalSettingsCard />
       </div>

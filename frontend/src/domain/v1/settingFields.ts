@@ -7,7 +7,7 @@
 import type { JsonObject, PresetV1 } from "../../api/v1Resources";
 import { OUTPUT_FORMATS_V1 } from "../../api/v1Resources";
 import type { InputRow } from "../inputCollection";
-import { ASR_MODELS, NATIVE_MODELS } from "./setup";
+import { NATIVE_MODELS, WORKER_MODELS } from "./setup";
 import { canonical, commonOverrides, effectiveSettings, fileOverrides, leaf, type LeafValue, type ScreenDifferences, V1_LANGUAGES } from "./settings";
 
 export const CATEGORIES = ["asr", "prompt", "diarization", "output", "advanced"] as const;
@@ -35,8 +35,8 @@ export interface FieldDef {
 /** Model candidates for the engine in use (whisper.cpp uses its native models). */
 export function modelChoices(backend: string | null): readonly string[] {
   if (backend === "whisper-cpp") return NATIVE_MODELS;
-  if (backend === null || backend === "auto") return [...new Set([...ASR_MODELS, ...NATIVE_MODELS])];
-  return ASR_MODELS;
+  if (backend === null || backend === "auto") return [...new Set([...WORKER_MODELS, ...NATIVE_MODELS])];
+  return WORKER_MODELS;
 }
 
 /** Choices a backend accepts (faster-whisper refuses word timestamps "never" in its declaration). */
@@ -47,7 +47,9 @@ export function optionsFor(def: FieldDef, backend: string | null): readonly stri
 }
 
 export const FIELDS: readonly FieldDef[] = [
-  { path: "/asr/backend", category: "asr", kind: "select", options: ["auto", "faster-whisper", "whisper-cpp", "openvino-genai"] },
+  // The engines the v1 worker runs (OpenVINO GenAI has no worker; whisper.cpp's OpenVINO route is a variant).
+  { path: "/asr/backend", category: "asr", kind: "select", options: ["auto", "faster-whisper", "whisper-cpp"] },
+  { path: "/asr/whisper_cpp/variant", category: "asr", kind: "select", options: ["vulkan", "openvino_vulkan", "openvino"], backends: ["whisper-cpp"] },
   { path: "/asr/model", category: "asr", kind: "model" },
   { path: "/asr/language", category: "asr", kind: "select", options: V1_LANGUAGES },
   { path: "/asr/faster_whisper/compute_type", category: "asr", kind: "select", options: ["auto", "int8", "int8_float32", "int8_float16", "float16", "float32"], backends: ["faster-whisper"] },
