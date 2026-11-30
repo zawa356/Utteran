@@ -265,6 +265,27 @@ if ($LASTEXITCODE -ne 0) { throw "GUI environment sync failed ($LASTEXITCODE)" }
 - GUI 側は `fastapi`・`uvicorn`・`pywebview` 等の軽量パッケージを入れる（uv cache にあれば再取得なし、なければ取得が発生）。
 - 他の profile（cpu／cuda／vulkan）は変更しない（その profile で Setup するときに同じ手順を行う）。
 
+**新 clone の frontend ビルド（必須、#102 再レビュー）**: 新 UI の bundle（`src/utteran_gui/web-next`）は Git に含まれず、
+`setup.ps1` は npm を実行しない。未生成だと `--next-ui-v1` の画面は 503（`next_ui_assets_missing`）になり、新しい
+「詳細」表示も使えない。GUI Python の import 元を確認しても画面側の反映は保証されないため、ここでビルドする。
+
+```powershell
+node --version                                   # v22.12 以上 23 未満（frontend/package.json の engines）
+Set-Location "$New\frontend"
+npm.cmd ci
+if ($LASTEXITCODE -ne 0) { throw "npm ci failed ($LASTEXITCODE)" }
+npm.cmd run build
+if ($LASTEXITCODE -ne 0) { throw "frontend build failed ($LASTEXITCODE)" }
+Set-Location $New
+# bundle の存在確認（サーバーが起動時に検査するのと同じ 2 点）
+if (-not (Test-Path "$New\src\utteran_gui\web-next\index.html" -PathType Leaf) -or
+    -not (Test-Path "$New\src\utteran_gui\web-next\assets" -PathType Container)) { throw "next UI bundle missing" }
+(Get-Item "$New\src\utteran_gui\web-next\index.html").LastWriteTime   # 今回のビルド時刻であること
+```
+
+`npm.cmd ci` は npm registry からの取得を伴う（npm cache にあれば再取得なし）。Node のバージョンが範囲外なら止まって
+報告する（範囲外の Node での結果は CI と区別して記録する）。
+
 ### 6.5 実行コードの確認（起動前、必須）
 
 ```powershell
@@ -287,7 +308,11 @@ $env:UTTERAN_SETUP_DEBUG  = "1"                  # 任意: 秘匿化済みの出
 ```
 
 1. Setup 画面で失敗済みの操作の［再試行］を押す（承認済み計画の新 operation。検証済み工程は再利用され再取得しない）。
-   共有キューが停止中なら、画面の［キューの実行を再開］を**明示的に**押す（待機中のジョブも動き出す点に注意）。
+   共有キューが停止中のときは、**再開する前に**次を確認する。［キューの実行を再開］は Setup だけでなく、同じ root で
+   待機している既存の文字起こしジョブもすべて動かす。
+   - 「キュー」画面で、この Setup 以外に待機・保留中の項目がないこと（Setup 画面に「前に n 件の処理が待っています。」が表示されていないこと）。
+   - 他の項目がある場合は**再開しない**。オーナーが明示的に了承した場合だけ再開する（了承の有無を記録する）。
+   - 条件を満たすときだけ、画面の［キューの実行を再開］を押す。
 2. 失敗したら「詳細」を開き、判明している原因・失敗した処理段階・結果コード・終了コード・メッセージ・実行対象を確認する。
    ［診断情報をコピー］→ メモ帳に貼り付けて `"$Backup\copied-diagnostics.txt"` に保存。
 3. GUI を終了してからファイルを集める（旧版で失敗した operation には診断ログがなく「ログファイルはありません」となるのが正しい）。
@@ -339,3 +364,13 @@ vulkan_devices=…, …)` の組合せなら、[Intel 受入](intel-windows-acce
 Setup 系 E2E 3 spec 17 passed、ruff・format・mypy（Linux／win32）・schema 8 種・`uv lock --check`・PowerShell BOM 合格。
 POSIX 専用の symlink／FIFO 試験は Windows CI では skip（Windows の reparse 判定は stub 試験で全 OS 実行）。
 最終 HEAD の CI は PR #102 に記録する。**Windows／Intel 実機は NOT_RUN、#101 の根本原因は未特定、総合 CONDITIONAL**。
+
+### 8.1 #102 再レビュー（2026-11-30、[review 6108299863](https://github.com/zawa356/Utteran/pull/102#pullrequestreview-6108299863)）後の補足
+
+- Windows pytest の setup エラー 2 件（`PYTEST_CURRENT_TEST` の 32,767 文字制限）: 不正 trace 10 種の parametrize に短い固定 ID
+  （`evidence-list` … `oversized-json`）を付けた。入力データ・期待結果・件数（10＋14 ケース）は不変、Windows skip の追加なし。
+  他の試験の長い ID は既存のもの（最長 1,871 文字、Windows CI で合格済み）で変更していない。
+- §6.4 に新 clone の frontend ビルド（Node 22 の確認、`npm.cmd ci`／`npm.cmd run build` の終了コード、bundle の存在確認）を追加。
+- §6.6 にキュー再開前の確認（他の待機項目がないこと、ある場合はオーナーの明示了承がある場合だけ）を追加。
+- 実機の手順（§6）は引き続き**未実施**。
+
