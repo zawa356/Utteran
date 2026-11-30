@@ -39,7 +39,32 @@
 
 ### 00.3 独立レビューと対応
 
-（§00.5の結果とあわせて記載）
+| 指摘 | 対応 |
+|---|---|
+| P2: 投入後もロック行の表示・編集可否が更新されない（台帳storeを購読していない） | 設定欄・インスペクタが台帳（gate）storeも購読。ロック行は編集対象・形式の集計から外れ、件数を表示 |
+| P2: Expertで単件とバッチの検証パネルがreadinessの1枠を共有し、片方が空表示になる | 自分の設定のreadinessがない時は「再確認」を表示（明示操作で問い合わせ直す）。枠の多重化は未対応（同時に2つの拒否が並ぶ時だけ、再確認1回で回復） |
+| P2: 検証成功後もnot readyだと次の操作がない | operation終了後は理由と「動作を確認…」を再表示（再計画は明示操作） |
+| P2: 標準Setupで選んだモデルが後から終わった検出で置き換わる | モデル/主モデルの編集も「人が選んだ」扱いにし、検出結果で上書きしない（Vitest追加） |
+| P2: 開始由来の検証対象が残り、Setup画面の計画に混ざる | 計画の破棄・結果の閉じる・Setup画面を開いた時（計画/operationがない場合）に検証対象を破棄して標準へ戻す（Vitest追加） |
+| P3: エンジン変更で有効なモデルまで置換 | 候補外のモデルの行だけを変更 |
+| P3: 形式の拒否表示が別の選択に残る | 対象の行が変わったら消す |
+| P3: 「モデルを変更…」に`aria-expanded` | 追加 |
+| P3（未変更）: 形式の追加/解除は行ごとに値を固定する | 他の欄と同じ書込み規則。共通と同じ値でも行の値として保持（リセットで共通に戻る） |
+| P3（未変更）: 継承は表示中ファイルが新しい行に変わった時だけ | 追加は常に新しい行を表示するため現状で成立。workset読込・削除・Expertでは継承しないことを確認 |
+
+### 00.5 試験結果（Linux cloud・headless Chromium・合成store/runner/B4証拠）
+
+| ゲート | 結果 |
+|---|---|
+| lint / typecheck / build | 合格 |
+| Vitest | 61 files / **702 passed** |
+| 製品E2E（legacy＋v1、HEAD `73e26fe`のbuild） | **186 passed・0 failed**・4 skipped（比較撮影spec）。追加 `final-review.v1.spec.ts` FR-01〜06 |
+| 最終レビューで変わった既存E2E | s5a: Normalの言語変更は`common_overrides`ではなく`files[0].overrides`に入る（P2-2の意図した変更） |
+| public history scan（worktree）/ delta（`49910cf`..HEAD） | blocking 0 / new_blocking 0 |
+| PowerShell BOM | 合格（9件） |
+| Python（ruff・mypy・pytest） | 本修正でPython/schemaは未変更。CIで確認 |
+
+比較画像: [owner専用の非公開Artifact](https://claude.ai/artifact/HPKuz4Z5kZFToAtSthS6SQ)に「最終レビュー修正」の10画面を追加（`UI3_RECOVERY_SHOTS=<folder>`で`final-review.v1.spec.ts`が撮影）。
 
 ### 00.4 残件（総合CONDITIONAL、#96はcloseしない）
 

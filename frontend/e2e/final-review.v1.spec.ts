@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { choose, expect, inspectorCategory } from "./fixtures";
 import { test } from "./isolatedV1";
@@ -10,6 +11,15 @@ import { test } from "./isolatedV1";
  * settings digest, exactly like B4. Headless Chromium: NOT a WebView2, GPU or real-model acceptance.
  */
 test.use({ setupE2e: true });
+
+/** Only with `UI3_RECOVERY_SHOTS=<folder>`: images of the changed screens (git-ignored). */
+async function snap(app: Page, name: string): Promise<void> {
+  const folder = process.env.UI3_RECOVERY_SHOTS;
+  if (!folder) return;
+  mkdirSync(`ui3-recovery/${folder}`, { recursive: true });
+  await app.waitForTimeout(300);
+  await app.screenshot({ path: `ui3-recovery/${folder}/product-final-${name}.png`, animations: "disabled", fullPage: true });
+}
 
 /** The standard first setup (synthetic CUDA), as F-01: plan → explicit start → resume → defaults. */
 async function firstSetup(app: Page): Promise<void> {
@@ -64,16 +74,19 @@ test("FR-01 (P1) a changed language without evidence: one verification of exactl
   await app.getByTestId("v1-start").click();
   await expect(app.getByTestId("v1-verify")).toBeVisible();
   await expect(app.getByTestId("v1-verify-needed")).toBeVisible();
+  await snap(app, "normal-verify-needed");
   // Nothing was submitted, planned or started on its own.
   expect(writes.filter((w) => w === "/api/v1/jobs").length).toBe(jobsBefore);
   expect(writes.filter((w) => w.startsWith("/api/v1/setup-plans")).length).toBe(plansBefore);
   await app.getByTestId("v1-verify-plan").click();
   await expect(app.getByTestId("v1-verify-review")).toBeVisible();
+  await snap(app, "normal-verify-review");
   expect(writes.filter((w) => w === "/api/v1/setup-operations").length).toBe(opsBefore);
   await app.getByTestId("v1-verify-start").click();
   await expect(app.getByTestId("v1-verify-operation")).toBeVisible();
   await resumeIfPaused(app, "v1-verify-queue-resume");
   await expect(app.getByTestId("v1-verify-ready")).toBeVisible({ timeout: 20_000 });
+  await snap(app, "normal-verify-ready");
   // Never submitted automatically: the person starts again.
   expect(writes.filter((w) => w === "/api/v1/jobs").length).toBe(jobsBefore);
   await app.getByTestId("v1-start").click();
@@ -91,6 +104,7 @@ test("FR-02 (P2-2) Normal edits only the file on screen; the next new file takes
   // b inherits a's language and output folder
   await expect(app.getByTestId("field-asr.language")).toContainText(/English|英語/);
   await expect(app.getByTestId("row-output-path").locator("input")).toHaveValue(`${backend.root}/out-a`);
+  await snap(app, "normal-inherited");
   // Expert: the common default is unchanged; both rows carry their own value.
   await app.getByTestId("mode-expert").click();
   await inspectorCategory(app, "common", "asr");
@@ -114,6 +128,7 @@ test("FR-03 (P2-4) several files: format chips add/remove per file, mixed is sho
   await txt.click();
   await app.getByTestId("tx-list-select-all").click();
   await expect(txt).toHaveAttribute("data-state", "some");
+  await snap(app, "expert-formats-mixed");
   // adding to both keeps every other format of each file
   await txt.click();
   await expect(txt).toHaveAttribute("data-state", "all");
@@ -123,6 +138,7 @@ test("FR-03 (P2-4) several files: format chips add/remove per file, mixed is sho
   await expect(app.getByTestId("format-empty")).toHaveCount(0);
   await srt.click();
   await expect(app.getByTestId("format-empty")).toBeVisible();
+  await snap(app, "expert-formats-empty");
   await expect(srt).toHaveAttribute("data-state", "all");
 });
 
@@ -142,6 +158,7 @@ test("FR-04 (P1/P2-1) several files with different settings: only the scope with
   await app.getByTestId("v1-batch-start").click();
   await expect(app.getByTestId("v1-verify")).toBeVisible();
   await expect(app.getByTestId("v1-verify-count")).toHaveCount(0); // one scope only (meeting.wav is verified)
+  await snap(app, "expert-batch-verify");
   await app.getByTestId("v1-verify-plan").click();
   await app.getByTestId("v1-verify-start").click();
   await resumeIfPaused(app, "v1-verify-queue-resume");
@@ -150,6 +167,7 @@ test("FR-04 (P1/P2-1) several files with different settings: only the scope with
   await app.getByTestId("v1-batch-start").click();
   // The resolution shows what will run for every file before (or as) it is sent.
   await expect(app.getByTestId("v1-batch-accepted").or(app.getByTestId("v1-batch-review"))).toBeVisible();
+  await snap(app, "expert-batch-after-verify");
   if (await app.getByTestId("v1-batch-review").isVisible()) {
     await expect(app.getByTestId("v1-batch-route")).toHaveCount(2);
     await app.getByTestId("v1-batch-submit").click();
@@ -170,6 +188,7 @@ test("FR-05 (P2-3) an engine whose settings are inherited from the common layer 
   const fw = app.getByRole("option", { name: /faster-whisper/ });
   await expect(fw).toHaveClass(/v-list-item--disabled/);
   await expect(fw).toContainText(/共通設定|common defaults/);
+  await snap(app, "expert-engine-conflict");
   await app.keyboard.press("Escape");
 });
 
@@ -182,6 +201,7 @@ test("FR-06 the standard setup can change its model before the plan", async ({ a
   await app.getByTestId("fsetup-standard-models").getByRole("radio", { name: /^large-v3$/ }).check();
   await expect(app.getByTestId("fsetup-standard-summary")).toContainText("large-v3");
   await expect(app.getByTestId("fsetup-standard-summary")).not.toContainText("large-v3-turbo");
+  await snap(app, "setup-standard-model");
   await app.getByTestId("fsetup-step-features").click();
   await app.getByTestId("fsetup-plan").click();
   await expect(app.getByTestId("fsetup-changes")).toContainText("large-v3");
