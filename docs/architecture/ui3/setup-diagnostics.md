@@ -124,10 +124,10 @@ DB schema・control store layout は変更しない（journal は既存列のま
 
 | 区分 | 結果 |
 |---|---|
-| 新規 pytest `tests/test_setup_diagnostics_101.py` | 31 passed。実子 process（stdout/stderr 同時 約 3.4 MB ずつ・exit 7、venv 失敗 exit 9、起動失敗 FileNotFoundError、長時間子の警告）、未知 outcome・不正 JSON・JSON 2 行・exit≠0 の passed、改ざん trace、取消、unconfirmed、ログ書込失敗、symlink root、ローテーション/保持/総量、不正行、4 thread 同時書込、retry（別 operation）と resume（同 operation の 2 attempt）の分離、prompt／token／パスの非混入、実 B4 子（`python -m utteran.capabilities.smoke run`）の trace と stdout 厳密性、HTTP（認証・404 範囲・読取専用・B9 不変）、GUI module の core 非 import |
-| 既存 pytest（`-m "not requires_model"`） | 最終結果は PR 本文に記録（途中計測: 2064 passed / 14 skipped / 1 xfailed） |
+| 新規 pytest `tests/test_setup_diagnostics_101.py` | 32 passed。正常 Setup で error/warning が 0 件（`models verify` の想定内 exit 1 は info）、実子 process（stdout/stderr 同時 約 3.4 MB ずつ・exit 7、venv 失敗 exit 9、起動失敗 FileNotFoundError、長時間子の警告）、未知 outcome・不正 JSON・JSON 2 行・exit≠0 の passed、改ざん trace、取消、unconfirmed、ログ書込失敗、symlink root、ローテーション/保持/総量、不正行、4 thread 同時書込、retry（別 operation）と resume（同 operation の 2 attempt）の分離、prompt／token／パスの非混入、実 B4 子（`python -m utteran.capabilities.smoke run`）の trace と stdout 厳密性、HTTP（認証・404 範囲・読取専用・B9 不変）、GUI module の core 非 import |
+| 全 pytest（`-m "not requires_model"`、Linux／Python 3.11） | 2066 passed / 13 skipped / 1 xfailed（既存 xfail・Windows 専用 skip は従来どおり） |
 | Vitest | 62 files / 710 tests passed（controller の取り違え防止・再読込、DTO parse 拒否、コピー文の非機密性、i18n 同数） |
-| Playwright（headless Chromium、`--setup-e2e`） | 新規 `e2e/setup-diagnostics.v1.spec.ts` 4 件: D-01 smoke 失敗→詳細→コピー→ローカルログ→再試行成功、D-02 実子 venv 失敗（英語、exit 2、秘匿化行）、D-03 正常時に詳細なし・report 未取得、D-04 V1Verify 失敗→詳細→再試行。全 E2E の結果は PR 本文 |
+| Playwright（headless Chromium、`--setup-e2e`） | 新規 `e2e/setup-diagnostics.v1.spec.ts` 4 件: D-01 smoke 失敗→詳細→コピー→ローカルログ→再試行成功、D-02 実子 venv 失敗（英語、exit 2、秘匿化行）、D-03 正常時に詳細なし・report 未取得、D-04 V1Verify 失敗→詳細→再試行。全 E2E 190 passed / 4 skipped（executor 最終修正前）、最終修正後に Setup 系 3 spec 17 件を再実行し passed |
 | その他 | ruff／format、mypy（Linux・win32）、schema 8 種 `--check`、`uv lock --check`、PowerShell BOM、`public_history_scan --worktree`（blocking 0）、`npm run audit:prod` |
 
 合成 fixture（`tools/ui2/synthetic_setup.py` の `fail-verify` trace・`fail-venv` 子）は実際の Intel 失敗を再現したものではない。
