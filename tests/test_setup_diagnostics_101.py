@@ -886,7 +886,11 @@ HOSTILE_TRACES: list[Any] = [
 ]
 
 
-@pytest.mark.parametrize("hostile", HOSTILE_TRACES)
+# Short explicit IDs: a long value in the test ID would exceed the Windows env var limit
+# (PYTEST_CURRENT_TEST, 32767 characters).
+@pytest.mark.parametrize(
+    "hostile", HOSTILE_TRACES, ids=[f"h{i}" for i in range(len(HOSTILE_TRACES))]
+)
 def test_parse_child_trace_never_raises(hostile: Any) -> None:
     data = hostile if isinstance(hostile, bytes) else json.dumps(hostile).encode()
     result = parse_child_trace(data)
@@ -901,7 +905,7 @@ def _verify_dirs(world: World) -> list[Path]:
     return sorted(world.tmp.glob("utteran-setup-verify-*"))
 
 
-@pytest.mark.parametrize("hostile", HOSTILE_TRACES[:7])
+@pytest.mark.parametrize("hostile", HOSTILE_TRACES[:7], ids=[f"h{i}" for i in range(7)])
 @pytest.mark.parametrize("passed", [True, False])
 def test_broken_trace_keeps_the_protocol_result_and_cleanup(tmp_path, hostile, passed) -> None:
     data = hostile if isinstance(hostile, bytes) else json.dumps(hostile).encode()
