@@ -216,4 +216,53 @@ test("FRS-04 (#103 P2-2) a verification plan that fails (error, then unknown) st
   // Back discards the plan and returns to the overview.
   await app.getByTestId("fsetup-discard").click();
   await expect(app.getByTestId("setup-page")).toBeVisible();
+
+  // #103 re-review P2-2: while a verification plan is being created, Back/Close are unavailable and
+  // the late answer is shown in this same review (never discarded underneath or shown elsewhere).
+  let releasePlan: () => void = () => undefined;
+  const planHeld = new Promise<void>((resolve) => { releasePlan = resolve; });
+  await app.route(plans, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await planHeld;
+    await route.continue();
+  });
+  await app.getByTestId("fsetup-verify").click();
+  await expect(app.getByTestId("fsetup-plan-pending")).toBeVisible();
+  await expect(app.getByTestId("fsetup-discard")).toBeDisabled();
+  await expect(app.getByTestId("wizard-close")).toBeDisabled();
+  releasePlan();
+  await expect(app.getByTestId("fsetup-review")).toBeVisible();
+  await expect(app.getByTestId("fsetup-discard")).toBeEnabled();
+  await app.unroute(plans);
+  await app.getByTestId("fsetup-discard").click();
+  await expect(app.getByTestId("setup-page")).toBeVisible();
+
+  // #103 re-review P2-1: while the operation list is being (re)read on opening the page, no new setup
+  // and no quick test are offered; a failed read keeps them unavailable until Check again succeeds.
+  const list = (url: URL) => url.pathname === "/api/v1/setup-operations";
+  let releaseList: () => void = () => undefined;
+  const listHeld = new Promise<void>((resolve) => { releaseList = resolve; });
+  let failList = false;
+  await app.route(list, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await listHeld;
+    if (failList) return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "service_unavailable" } }) });
+    await route.continue();
+  });
+  await app.getByTestId("nav-transcribe").click();
+  await app.getByTestId("nav-setup").click();
+  await expect(app.getByTestId("env-setup")).toBeDisabled();
+  await app.getByTestId("fsetup-ready-check").click();
+  await expect(app.getByTestId("fsetup-verify")).toBeDisabled();
+  failList = true;
+  releaseList();
+  await expect(app.getByTestId("fsetup-recovery-error")).toBeVisible();
+  await expect(app.getByTestId("env-setup")).toBeDisabled();
+  await expect(app.getByTestId("fsetup-verify")).toBeDisabled();
+  failList = false;
+  await app.getByTestId("fsetup-recovery-retry").click();
+  await expect(app.getByTestId("fsetup-recovery-error")).toHaveCount(0);
+  await expect(app.getByTestId("env-setup")).toBeEnabled();
+  await expect(app.getByTestId("fsetup-verify")).toBeEnabled();
+  await app.unroute(list);
 });

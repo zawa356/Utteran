@@ -53,7 +53,7 @@ onMounted(() => bootSetup(core));
         <v-btn variant="tonal" :prepend-icon="mdiRadar" :loading="detecting" :disabled="detecting" data-testid="setup-redetect" @click="redetect">{{ t("fs.diag.redetect") }}</v-btn>
         <v-btn variant="tonal" color="primary" :prepend-icon="mdiWrenchOutline" :disabled="recoveryUnknown" data-testid="env-setup" @click="openWizard">{{ t("ui3.setup.open") }}</v-btn>
       </div>
-      <RecoveryError v-if="recoveryUnknown" />
+      <RecoveryError v-if="recoveryUnknown && state.recovery.phase === 'error'" />
       <div class="p-profiles" data-testid="env-profiles">
         <ConfigCard @setup="openWizard" @verify="openWizard" />
         <MachineCard />

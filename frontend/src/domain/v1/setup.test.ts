@@ -456,12 +456,30 @@ describe("SetupController", () => {
     expect(failing.controller.store.get().operationError).not.toBeNull();
   });
 
+  it("#103 P2-1: before the first recovery answers, the state is unknown", () => {
+    const { controller } = make();
+    expect(controller.store.get().recovery.phase).toBe("idle");
+    expect(controller.recoveryUnknown()).toBe(true);
+  });
+
   it("#103 P2-1: a failed recovery is 'unknown' (no new setup), and Check again recovers the running operation", async () => {
     const { api, controller } = make();
     const calls: string[] = [];
     api.listOperations = () => Promise.reject(new ApiError({ kind: "network", retryable: true }));
     await controller.recover();
     expect(controller.store.get().recovery.phase).toBe("error");
+    expect(controller.recoveryUnknown()).toBe(true);
+    // #103 re-review: a re-check in flight is still unknown (the guard is not released early).
+    let release: (items: SetupOperation[]) => void = () => undefined;
+    api.listOperations = () => new Promise((resolve) => { release = resolve; });
+    const again = controller.recover();
+    expect(controller.store.get().recovery.phase).toBe("pending");
+    expect(controller.recoveryUnknown()).toBe(true);
+    release([]);
+    await again;
+    expect(controller.recoveryUnknown()).toBe(false);
+    api.listOperations = () => Promise.reject(new ApiError({ kind: "network", retryable: true }));
+    await controller.recover();
     expect(controller.recoveryUnknown()).toBe(true);
     // The retry is a GET only: no plan and no start is sent.
     api.listOperations = async () => {

@@ -491,10 +491,14 @@ export class SetupController {
     }
   }
 
-  /** True while the server's setup state is not known (recovery failed and nothing is shown). */
+  /**
+   * True until the server confirmed whether a setup operation exists (#103 re-review P2-1): the
+   * recovery read has not answered yet, is being re-checked, or failed — and no operation is shown.
+   * Setup screens offer no new plan, start or re-verification meanwhile.
+   */
   recoveryUnknown(): boolean {
     const state = this.store.get();
-    return state.recovery.phase === "error" && state.operation === null;
+    return state.operation === null && state.recovery.phase !== "done";
   }
 
   /**

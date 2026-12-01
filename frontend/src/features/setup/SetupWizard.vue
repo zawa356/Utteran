@@ -87,12 +87,19 @@ const startUnknown = computed(() => state.value.start.unknown);
  * First run: until the controller's first recovery answered, an unfinished operation may still be
  * on the server — a neutral loading state, no welcome and no "Later" (owner review of F-04).
  */
-const recovering = computed(() => props.firstRun === true && !state.value.recovered && op.value === null);
-/** #103 P2-1: the recovery read failed and nothing is shown: no new setup until it is checked again. */
+/**
+ * #103 P2-1 (and re-review): until the server confirmed whether an operation exists — first read,
+ * re-check, or a failed read — no new setup is offered. Pending: a neutral loading line; failed: the
+ * error and "Check again". First run hides "Later" only while the read is pending (owner review of
+ * F-04); after a failed read, leaving stays possible.
+ */
 const recoveryUnknown = computed(() => {
   void state.value;
   return setup.recoveryUnknown() && state.value.plan.plan === null && !state.value.start.unknown;
 });
+const recoveryFailed = computed(() => recoveryUnknown.value && state.value.recovery.phase === "error");
+const recovering = computed(() => recoveryUnknown.value && !recoveryFailed.value);
+const editStep = computed(() => current.value === "welcome" || current.value === "environment" || current.value === "features");
 const running = computed(() => op.value !== null && !isTerminal(op.value));
 const acting = computed(() => state.value.action.phase === "pending");
 const canStart = computed(() => {
@@ -114,6 +121,8 @@ async function makePlan(): Promise<void> {
 }
 /** Back from the review: the plan is discarded (a new one is made from the edited choice). */
 async function discard(): Promise<void> {
+  // #103 re-review P2-2: never while a plan is being created (its late answer would land elsewhere).
+  if (state.value.plan.phase === "pending" || state.value.start.phase === "pending" || setup.startUnknown()) return;
   const wasVerify = verifying.value;
   await setup.discardPlan();
   if (wasVerify) {
@@ -154,11 +163,11 @@ onMounted(() => {
       <span class="text-body-medium" data-testid="fsetup-step-label">{{ position }}</span>
     </header>
     <div class="p-wizard__body">
-      <div v-if="recovering" role="status" class="u-stack u-tight p-wizard__page" data-testid="fsetup-recovering">
+      <div v-if="recovering && editStep" role="status" class="u-stack u-tight p-wizard__page" data-testid="fsetup-recovering">
         <v-progress-linear indeterminate color="primary" :aria-label="t('ui3.setup.recovering')" />
         <span class="text-body-medium">{{ t("ui3.setup.recovering") }}</span>
       </div>
-      <RecoveryError v-else-if="recoveryUnknown && (current === 'welcome' || current === 'environment' || current === 'features')" />
+      <RecoveryError v-else-if="recoveryFailed && editStep" />
       <WizardWelcome v-else-if="current === 'welcome'" />
       <WizardEnvironment v-else-if="current === 'environment'" />
       <WizardFeatures v-else-if="current === 'features'" />
@@ -166,13 +175,13 @@ onMounted(() => {
       <WizardRun v-else-if="current === 'run'" :first-run="firstRun" />
       <WizardDone v-else :first-run="firstRun" />
     </div>
-    <footer v-if="!recovering" class="p-wizard__foot" data-testid="fsetup-footer">
+    <footer v-if="!(firstRun && recovering && editStep)" class="p-wizard__foot" data-testid="fsetup-footer">
       <template v-if="current !== 'done'">
-        <v-btn v-if="firstRun && !running" variant="text" :disabled="state.start.phase === 'pending' || startUnknown" data-testid="wizard-close" @click="close">{{ t("ui3.firstRun.later") }}</v-btn>
+        <v-btn v-if="firstRun && !running" variant="text" :disabled="state.start.phase === 'pending' || startUnknown || state.plan.phase === 'pending'" data-testid="wizard-close" @click="close">{{ t("ui3.firstRun.later") }}</v-btn>
         <v-btn v-else-if="!running" variant="text" :disabled="closeDisabled" data-testid="wizard-close" @click="close">{{ t("common.close") }}</v-btn>
       </template>
       <v-spacer />
-      <template v-if="!recoveryUnknown && (current === 'welcome' || current === 'environment' || current === 'features')">
+      <template v-if="!recoveryUnknown && editStep">
         <v-btn v-if="index > 0" variant="outlined" :prepend-icon="mdiArrowLeft" :disabled="startUnknown" data-testid="fsetup-back" @click="back">{{ t("ui3.setup.back") }}</v-btn>
         <v-btn v-if="current !== 'features'" color="primary" :append-icon="mdiArrowRight" data-testid="fsetup-next" @click="next">{{ t("ui3.setup.next") }}</v-btn>
         <v-btn
@@ -188,7 +197,7 @@ onMounted(() => {
         </v-btn>
       </template>
       <template v-else-if="current === 'review'">
-        <v-btn variant="outlined" :prepend-icon="mdiArrowLeft" :disabled="state.start.phase === 'pending' || startUnknown" data-testid="fsetup-discard" @click="discard">{{ t("ui3.setup.back") }}</v-btn>
+        <v-btn variant="outlined" :prepend-icon="mdiArrowLeft" :disabled="state.start.phase === 'pending' || startUnknown || state.plan.phase === 'pending'" data-testid="fsetup-discard" @click="discard">{{ t("ui3.setup.back") }}</v-btn>
         <v-btn color="primary" :prepend-icon="mdiPlay" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-start" @click="setup.confirmAndStart()">{{ t("fs.review.start") }}</v-btn>
       </template>
       <template v-else-if="current === 'run' && op">

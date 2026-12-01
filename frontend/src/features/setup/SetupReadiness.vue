@@ -29,6 +29,11 @@ const pending = computed(() => state.value.readiness.phase === "pending");
 const verifiable = computed(() => (readiness.value?.state === "not_ready" ? (readiness.value.candidates.find((c) => c.verifiable) ?? null) : null));
 const verifyBlocked = computed(() => verifyRefusal(library.value.preset.item?.settings ?? null));
 const running = computed(() => state.value.operation !== null && !isTerminal(state.value.operation));
+/** #103 re-review P2-1: no re-verification until the server confirmed whether an operation exists. */
+const recoveryUnknown = computed(() => {
+  void state.value;
+  return setup.recoveryUnknown();
+});
 const issues = computed(() => {
   const r = readiness.value;
   if (!r || r.state === "ready") return [];
@@ -41,7 +46,7 @@ const issues = computed(() => {
  */
 async function verify(): Promise<void> {
   const candidate = verifiable.value;
-  if (!candidate) return;
+  if (!candidate || setup.recoveryUnknown()) return;
   emit("verify");
   await setup.prepareVerification(candidate.profileId as ProfileKind);
 }
@@ -74,7 +79,7 @@ async function verify(): Promise<void> {
     </p>
     <ErrorAlert v-if="state.readiness.phase === 'error' && state.readiness.error" :error="state.readiness.error" :title="t('fs.ready.failed')" testid="fsetup-ready-error" />
     <div v-if="selection" class="u-row">
-      <v-btn v-if="verifiable && !running" color="primary" variant="tonal" :disabled="verifyBlocked !== null || state.start.unknown" data-testid="fsetup-verify" @click="verify">{{ t("fs.ready.verify") }}</v-btn>
+      <v-btn v-if="verifiable && !running" color="primary" variant="tonal" :disabled="verifyBlocked !== null || state.start.unknown || recoveryUnknown || state.plan.phase === 'pending'" data-testid="fsetup-verify" @click="verify">{{ t("fs.ready.verify") }}</v-btn>
       <v-btn variant="text" :disabled="pending" data-testid="fsetup-ready-check" @click="setup.checkReadiness()">{{ readiness ? t("fs.ready.check") : t("fs.ready.checkFirst") }}</v-btn>
     </div>
     <p v-if="verifiable && verifyBlocked" class="text-body-medium" data-testid="fsetup-verify-blocked">{{ code("fs.verifyBlocked", verifyBlocked) }}</p>
