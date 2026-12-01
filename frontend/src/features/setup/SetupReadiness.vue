@@ -35,9 +35,15 @@ const issues = computed(() => {
   const codes = [...new Set([...r.candidates.flatMap((c) => c.issues.map((i) => i.split(":")[1] ?? i)), ...r.reasonCodes])];
   return codes.map((c) => code("fs.issue", c, "fs.code.other"));
 });
+/**
+ * #103 P2-2: the wizard opens first, so planning, a failed plan (with retry) and its review are shown
+ * in one place; nothing starts until the person presses Start there.
+ */
 async function verify(): Promise<void> {
   const candidate = verifiable.value;
-  if (candidate && (await setup.prepareVerification(candidate.profileId as ProfileKind))) emit("verify");
+  if (!candidate) return;
+  emit("verify");
+  await setup.prepareVerification(candidate.profileId as ProfileKind);
 }
 </script>
 

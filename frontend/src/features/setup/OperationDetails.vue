@@ -12,9 +12,15 @@ import { useSetupText } from "./useSetupText";
  */
 const props = defineProps<{ op: SetupOperation }>();
 const core = useCore();
-const state = useStore(core.v1!.setup.store);
+const setup = core.v1!.setup;
+const state = useStore(setup.store);
+const planMissing = computed(() => state.value.operationPlan.id === props.op.planId && state.value.operationPlan.phase === "error");
 const { t, stepName, stepStatus, stepTarget, time } = useSetupText();
-const plan = computed(() => state.value.plan.plan);
+// #103 P2-1: after a reload the reviewed plan is gone; the operation's own plan is read for display.
+const plan = computed(() => {
+  void state.value;
+  return setup.planFor(props.op);
+});
 const rows = computed(() => props.op.steps.map((s) => ({ ...s, target: stepTarget(props.op, plan.value, s.stepId) })));
 </script>
 
@@ -52,6 +58,7 @@ const rows = computed(() => props.op.steps.map((s) => ({ ...s, target: stepTarge
         <dt>{{ t("fs.detail.updated") }}</dt>
         <dd>{{ time(op.updatedAt) }}</dd>
       </dl>
+      <p v-if="planMissing" class="text-body-medium" data-testid="fsetup-op-plan-missing">{{ t("fs.opPlan.unavailable") }}</p>
       <v-table density="compact" class="p-plan mt-2" data-testid="fsetup-op-details-steps">
         <thead>
           <tr>

@@ -12,6 +12,7 @@ import WizardEnvironment from "./WizardEnvironment.vue";
 import WizardFeatures from "./WizardFeatures.vue";
 import WizardReview from "./WizardReview.vue";
 import WizardRun from "./WizardRun.vue";
+import RecoveryError from "./RecoveryError.vue";
 import WizardWelcome from "./WizardWelcome.vue";
 
 /**
@@ -49,6 +50,11 @@ const initial = (): EditStep => (state.value.plan.plan || state.value.start.unkn
 const uiStep = ref<EditStep>(initial());
 const current = computed<Step>(() => {
   const o = op.value;
+  const reviewed = state.value.plan.plan;
+  // #103 P2-2: a re-verification planned from a finished result (Done) or the Setup page shows its
+  // own review — pending, failed (with retry) or ready — until its operation exists.
+  const planning = state.value.plan.phase === "pending" || state.value.plan.phase === "error" || state.value.start.unknown;
+  if (verifying.value && (!o || isTerminal(o)) && ((reviewed && (!o || o.planId !== reviewed.id)) || (!reviewed && planning))) return "review";
   if (o) return o.status === "succeeded" ? "done" : "run";
   if (verifying.value) return "review";
   if (uiStep.value === "review") return state.value.plan.plan || state.value.start.unknown ? "review" : "features";
@@ -82,6 +88,11 @@ const startUnknown = computed(() => state.value.start.unknown);
  * on the server — a neutral loading state, no welcome and no "Later" (owner review of F-04).
  */
 const recovering = computed(() => props.firstRun === true && !state.value.recovered && op.value === null);
+/** #103 P2-1: the recovery read failed and nothing is shown: no new setup until it is checked again. */
+const recoveryUnknown = computed(() => {
+  void state.value;
+  return setup.recoveryUnknown() && state.value.plan.plan === null && !state.value.start.unknown;
+});
 const running = computed(() => op.value !== null && !isTerminal(op.value));
 const acting = computed(() => state.value.action.phase === "pending");
 const canStart = computed(() => {
@@ -147,6 +158,7 @@ onMounted(() => {
         <v-progress-linear indeterminate color="primary" :aria-label="t('ui3.setup.recovering')" />
         <span class="text-body-medium">{{ t("ui3.setup.recovering") }}</span>
       </div>
+      <RecoveryError v-else-if="recoveryUnknown && (current === 'welcome' || current === 'environment' || current === 'features')" />
       <WizardWelcome v-else-if="current === 'welcome'" />
       <WizardEnvironment v-else-if="current === 'environment'" />
       <WizardFeatures v-else-if="current === 'features'" />
@@ -160,7 +172,7 @@ onMounted(() => {
         <v-btn v-else-if="!running" variant="text" :disabled="closeDisabled" data-testid="wizard-close" @click="close">{{ t("common.close") }}</v-btn>
       </template>
       <v-spacer />
-      <template v-if="current === 'welcome' || current === 'environment' || current === 'features'">
+      <template v-if="!recoveryUnknown && (current === 'welcome' || current === 'environment' || current === 'features')">
         <v-btn v-if="index > 0" variant="outlined" :prepend-icon="mdiArrowLeft" :disabled="startUnknown" data-testid="fsetup-back" @click="back">{{ t("ui3.setup.back") }}</v-btn>
         <v-btn v-if="current !== 'features'" color="primary" :append-icon="mdiArrowRight" data-testid="fsetup-next" @click="next">{{ t("ui3.setup.next") }}</v-btn>
         <v-btn

@@ -62,6 +62,10 @@ const tokenPresent = computed(() => token.value.status?.configured === true);
       <span class="text-body-medium">{{ t("fs.plan.creating") }}</span>
     </div>
     <ErrorAlert v-if="state.plan.phase === 'error' && state.plan.error" :error="state.plan.error" :title="t('fs.plan.failed')" testid="fsetup-plan-error" />
+    <!-- #103 P2-2: a failed (or unknown) verification plan stays here with an explicit retry. -->
+    <div v-if="verifying && !plan && state.plan.phase === 'error'" class="u-row">
+      <v-btn variant="tonal" color="primary" :disabled="state.plan.phase !== 'error'" data-testid="fsetup-plan-retry" @click="setup.createPlan()">{{ t("common.retry") }}</v-btn>
+    </div>
     <section v-if="plan" class="u-stack" :aria-label="t('ui3.setup.step.review')" data-testid="fsetup-review">
       <p v-if="verifying" class="text-body-medium" data-testid="fsetup-verify-review">{{ t("fs.verify.review", { model: assetName(plan.verification?.modelRef), profile: profileName(plan.profileKind) }) }}</p>
       <v-table density="compact" class="p-plan" data-testid="fsetup-changes">

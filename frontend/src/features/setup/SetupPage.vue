@@ -6,6 +6,7 @@ import { useStore } from "../../composables/useStore";
 import { bootSetup } from "./bootSetup";
 import ConfigCard from "./ConfigCard.vue";
 import MachineCard from "./MachineCard.vue";
+import RecoveryError from "./RecoveryError.vue";
 import SetupWizard from "./SetupWizard.vue";
 import { useSetupText } from "./useSetupText";
 
@@ -25,6 +26,11 @@ const manual = ref(false);
 const active = computed(() => state.value.operation !== null || state.value.plan.plan !== null || state.value.plan.phase === "pending" || state.value.start.unknown);
 const open = computed(() => manual.value || active.value);
 const diag = computed(() => state.value.diagnostics.data);
+/** #103 P2-1: the server's setup state is unknown (recovery failed): show it, offer no new setup. */
+const recoveryUnknown = computed(() => {
+  void state.value;
+  return setup.recoveryUnknown();
+});
 const detecting = computed(() => state.value.diagnostics.phase === "pending" || diag.value?.phase === "running");
 
 function openWizard(): void {
@@ -45,8 +51,9 @@ onMounted(() => bootSetup(core));
         <h1 id="setup-heading" class="u-heading">{{ t("section.setup") }}</h1>
         <v-spacer />
         <v-btn variant="tonal" :prepend-icon="mdiRadar" :loading="detecting" :disabled="detecting" data-testid="setup-redetect" @click="redetect">{{ t("fs.diag.redetect") }}</v-btn>
-        <v-btn variant="tonal" color="primary" :prepend-icon="mdiWrenchOutline" data-testid="env-setup" @click="openWizard">{{ t("ui3.setup.open") }}</v-btn>
+        <v-btn variant="tonal" color="primary" :prepend-icon="mdiWrenchOutline" :disabled="recoveryUnknown" data-testid="env-setup" @click="openWizard">{{ t("ui3.setup.open") }}</v-btn>
       </div>
+      <RecoveryError v-if="recoveryUnknown" />
       <div class="p-profiles" data-testid="env-profiles">
         <ConfigCard @setup="openWizard" @verify="openWizard" />
         <MachineCard />

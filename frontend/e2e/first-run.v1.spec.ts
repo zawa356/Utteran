@@ -1,5 +1,6 @@
+import { unlinkSync, writeFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { expect, SESSION } from "./fixtures";
+import { choose, expect, SESSION } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -108,4 +109,111 @@ test("FRS-02 plan → review → explicit Start → run → Done → transcripti
   await expect(app.getByTestId("fsetup-ready-unknown")).toBeVisible();
   await app.getByTestId("fsetup-ready-check").click();
   await expect(app.getByTestId("fsetup-ready-yes")).toBeVisible();
+});
+
+async function untilRunning(app: Page): Promise<void> {
+  const paused = app.getByTestId("fsetup-queue-paused");
+  const moving = app.locator('[data-testid="fsetup-operation"]:not([data-status="queued"])');
+  await expect(paused.or(moving)).toBeVisible();
+  if (await paused.isVisible()) await app.getByTestId("fsetup-queue-resume").click();
+  await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", "running", { timeout: 20_000 });
+}
+
+test("FRS-03 (#103 P2-1) a failed recovery read is shown with Check again; it then restores the running setup and its step targets", async ({ app, backend }) => {
+  writeFileSync(`${backend.root}/setup/hold-download`, "x");
+  await firstRunShell(app);
+  await app.getByTestId("fsetup-next").click();
+  await app.getByTestId("fsetup-detect").click();
+  await expect(app.getByTestId("fsetup-recommendation")).toBeVisible();
+  await app.getByTestId("fsetup-next").click();
+  await app.getByTestId("fsetup-plan").click();
+  await app.getByTestId("fsetup-start").click();
+  await untilRunning(app);
+  // The restart reads the operation list; it fails once (GET only is blocked).
+  const list = (url: URL) => url.pathname === "/api/v1/setup-operations";
+  let blocked = 0;
+  await app.route(list, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    blocked += 1;
+    await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "service_unavailable" } }) });
+  });
+  const posts: string[] = [];
+  app.on("request", (r) => {
+    if (r.method() === "POST" && new URL(r.url()).pathname.startsWith("/api/v1/setup")) posts.push(new URL(r.url()).pathname);
+  });
+  await app.reload();
+  await expect(app.locator('[data-first-run="wizard"]')).toBeVisible();
+  await expect(app.getByTestId("fsetup-recovery-error")).toBeVisible();
+  await expect(app.getByTestId("fsetup-recovery-alert")).toBeVisible();
+  // No new setup is offered as if nothing ran; leaving stays possible.
+  await expect(app.getByTestId("fsetup-mode-standard")).toHaveCount(0);
+  await expect(app.getByTestId("fsetup-next")).toHaveCount(0);
+  await expect(app.getByTestId("wizard-close")).toBeVisible();
+  expect(blocked).toBeGreaterThan(0);
+  await app.unroute(list);
+  await app.getByTestId("fsetup-recovery-retry").click();
+  await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", "running");
+  await expect(app.getByTestId("fsetup-recovery-error")).toHaveCount(0);
+  // UX-022 after the reload: the step names still carry their targets (the operation's plan, display only).
+  await expect(app.getByTestId("fsetup-op-steps")).toContainText("large-v3-turbo の準備");
+  expect(posts).toEqual([]);
+  // Clean up: cooperative cancel at the next step boundary.
+  await app.getByTestId("fsetup-cancel").click();
+  unlinkSync(`${backend.root}/setup/hold-download`);
+  await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", "cancelled", { timeout: 20_000 });
+});
+
+test("FRS-04 (#103 P2-2) a verification plan that fails (error, then unknown) stays in the wizard with Retry; nothing starts by itself", async ({ app, request }) => {
+  // A finished first setup creates the defaults.
+  await app.getByTestId("fsetup-next").click();
+  await app.getByTestId("fsetup-detect").click();
+  await expect(app.getByTestId("fsetup-recommendation")).toBeVisible();
+  await app.getByTestId("fsetup-next").click();
+  await app.getByTestId("fsetup-plan").click();
+  await app.getByTestId("fsetup-start").click();
+  const paused = app.getByTestId("fsetup-queue-paused");
+  await expect(paused.or(app.locator('[data-testid="fsetup-operation"]:not([data-status="queued"])'))).toBeVisible();
+  if (await paused.isVisible()) await app.getByTestId("fsetup-queue-resume").click();
+  await expect(app.getByTestId("fsetup")).toHaveAttribute("data-step", "done", { timeout: 20_000 });
+  await app.getByTestId("wizard-done").click();
+  // A Preset with only another language has no evidence yet: readiness offers "Quick test…".
+  const presets = (await (await request.get("/api/v1/presets", { headers: AUTH })).json()) as { items: { id: string; settings: Record<string, unknown> }[] };
+  const settings = JSON.parse(JSON.stringify(presets.items[0]!.settings)) as { asr: { language: string } };
+  settings.asr.language = "en";
+  const created = await request.post("/api/v1/presets", {
+    headers: { ...AUTH, Origin: new URL(app.url()).origin, "Idempotency-Key": "frs04-verify-preset" },
+    data: { schema_version: 1, name: "FRS-04 English", settings },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  await app.reload();
+  await choose(app, "v1-preset-select", /FRS-04 English/);
+  await app.getByTestId("nav-setup").click();
+  await app.getByTestId("fsetup-ready-check").click();
+  await expect(app.getByTestId("fsetup-verify")).toBeVisible();
+  // 1) The plan POST fails with a known server error: the wizard stays open with the error and Retry.
+  const plans = (url: URL) => url.pathname === "/api/v1/setup-plans";
+  await app.route(plans, (route) => route.request().method() === "POST"
+    ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal_error" } }) })
+    : route.continue());
+  await app.getByTestId("fsetup-verify").click();
+  await expect(app.getByTestId("fsetup")).toHaveAttribute("data-entry", "verify");
+  await expect(app.getByTestId("fsetup-plan-error")).toBeVisible();
+  await expect(app.getByTestId("fsetup-plan-retry")).toBeVisible();
+  await expect(app.getByTestId("fsetup-start")).toBeDisabled();
+  // 2) The retry is lost on the way (outcome unknown): still in the wizard, still nothing started.
+  await app.unroute(plans);
+  await app.route(plans, (route) => (route.request().method() === "POST" ? route.abort("connectionreset") : route.continue()));
+  await app.getByTestId("fsetup-plan-retry").click();
+  await expect(app.getByTestId("fsetup")).toHaveAttribute("data-entry", "verify");
+  await expect(app.getByTestId("fsetup-plan-error")).toBeVisible();
+  // 3) The next retry reaches the server: the review is shown and waits for the explicit Start.
+  await app.unroute(plans);
+  await app.getByTestId("fsetup-plan-retry").click();
+  await expect(app.getByTestId("fsetup-review")).toBeVisible();
+  await expect(app.getByTestId("fsetup-verify-review")).toBeVisible();
+  const ops = (await (await request.get("/api/v1/setup-operations", { headers: AUTH })).json()) as { items: { status: string }[] };
+  expect(ops.items.filter((o) => o.status !== "succeeded")).toEqual([]);
+  // Back discards the plan and returns to the overview.
+  await app.getByTestId("fsetup-discard").click();
+  await expect(app.getByTestId("setup-page")).toBeVisible();
 });

@@ -34,6 +34,11 @@ const loadError = computed(() => {
   const l = library.value;
   return l.presets.error ?? l.policies.error ?? (l.preset.phase === "error" ? l.preset.error : null) ?? (l.policy.phase === "error" ? l.policy.error : null);
 });
+const setupState = useStore(core.v1!.setup.store);
+const setupUnknown = computed(() => {
+  void setupState.value;
+  return core.v1!.setup.recoveryUnknown();
+});
 const empty = computed(() => library.value.presets.items.length === 0 && library.value.policies.items.length === 0);
 const facts = computed(() => {
   const settings = preset.value?.settings;
@@ -71,7 +76,7 @@ const facts = computed(() => {
       <template v-else>
         <p class="text-body-medium" data-testid="setup-config-none">{{ t("fs.config.none") }}</p>
         <div class="u-row">
-          <v-btn color="primary" data-testid="env-action-setup" @click="emit('setup')">{{ t("ui3.setup.open") }}</v-btn>
+          <v-btn color="primary" :disabled="setupUnknown" data-testid="env-action-setup" @click="emit('setup')">{{ t("ui3.setup.open") }}</v-btn>
         </div>
       </template>
     </div>

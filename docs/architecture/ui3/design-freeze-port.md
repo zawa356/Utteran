@@ -140,7 +140,14 @@ Expert（共通/選択×5カテゴリ・1100/640px）、Setup（初回のよう�
 再読み込み・プリセット/実行ポリシー・版・実行環境・簡易試験・共通設定・（推奨））。legacy と共有する env.*・settings.profile・common.details・
 tx.input.clear は v1用キーへ分岐し legacy の文言は不変。
 
-### 5.4 #100 UX 対応状況（今回の表示範囲）
+### 5.4 オーナーレビュー #103（CONDITIONAL、P2×2）の限定修正
+
+| 指摘 | 対応 | 検証 |
+|---|---|---|
+| P2-1 復元（`listOperations`）失敗が見えず新規導線へ進む | `SetupState.recovery`（pending/done/error）を追加し、失敗時は対象・原因・コード・「再確認」（GETのみ）を表示。ようこそ以降の新規導線と Setup ページの「セットアップ…」を出さない/無効化。初回の「あとで」・OS終了は妨げない。復元した operation の計画は `operationPlan` として**表示専用**に `getPlan` で取得し工程の対象名に使う（承認・開始・再試行には使わない、取得失敗は明示） | Vitest 2件（失敗→再確認で running を復元、POSTなし／表示専用plan・取得失敗）。E2E **FRS-03**（GET 503→表示→再確認→running と「large-v3-turbo の準備」、setup POST 0件） |
+| P2-2 実行可否からの再検証の計画作成失敗が消える | 「簡易試験…」は先にウィザードを開いてから計画を作る。verify モードでは計画中/失敗/unknown/計画済みを review に保持（Done の旧 operation より優先、自分の operation ができたら実行/完了）。失敗時はエラーと明示の「再試行」（同じ intent の再送）、開始は明示のまま | E2E **FRS-04**（500→エラーと再試行、接続断＝unknown→再試行、成功→review、自動開始なし、戻るで一覧へ） |
+
+### 5.5 #100 UX 対応状況（今回の表示範囲）
 
 | 状態 | UX |
 |---|---|

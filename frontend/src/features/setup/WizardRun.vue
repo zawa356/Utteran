@@ -24,7 +24,11 @@ const setup = core.v1!.setup;
 const state = useStore(setup.store);
 const { t, code, stepName, stepStatus, stepTarget } = useSetupText();
 const op = computed(() => state.value.operation!);
-const plan = computed(() => state.value.plan.plan);
+// #103 P2-1: after a reload the reviewed plan is gone; the operation's own plan is read for display.
+const plan = computed(() => {
+  void state.value;
+  return setup.planFor(op.value);
+});
 const name = (s: StepProgressView) => stepName(s.kind, stepTarget(op.value, plan.value, s.stepId));
 const ICON: Record<StepProgressView["status"], string> = {
   pending: mdiCircleOutline,
