@@ -295,7 +295,7 @@ if (-not (Test-Path "$New\src\utteran_gui\web-next\index.html" -PathType Leaf) -
     Tee-Object "$Backup\origin-profile-after.json"
 ```
 
-両方が `"ok": true`、`"trees"` の SHA ＝ `expected_head` ＝ `$Pr`、`diagnostics_revision` が 2 であること。
+両方が `"ok": true`、`"trees"` の SHA ＝ `expected_head` ＝ `$Pr`、`diagnostics_revision` が 3 であること（§9 の恒久修正で 2→3）。
 どちらかが false なら**再試行せず止まり**、出力を報告する（旧コードのまま再試行しても新しい診断は出ない）。
 
 ### 6.6 起動・再試行・取得
@@ -347,7 +347,7 @@ vulkan_devices=…, …)` の組合せなら、[Intel 受入](intel-windows-acce
 - Windows／Intel 実機、WebView2、実モデル・実 GPU での動作、Windows ACL、Windows の symlink/junction 実挙動: **NOT_RUN**。
 - #102 で追加した §6 の反映手順（`setup.ps1` による profile／GUI の同期、`check_runtime_origin.py` の Windows 出力、robocopy の除外指定）: **実機未実施**。Cloud で確認したのは Linux の editable 参照先の挙動だけ。
 - POSIX 専用の symlink／FIFO 境界試験は Windows では skip。Windows の reparse 判定は lstat 属性の stub 試験のみで、実 junction／mount point は未確認。
-- #101 の根本原因・Setup 合格: **未解決**（本件で推測修正はしていない）。
+- #101 の根本原因・Setup 合格: 根本原因（private staging のパス表現不一致）は §9 で特定・修正。**元の TEMP/TMP での Windows 実機 Setup・実音声文字起こしは NOT_RUN**（§9.5）で、#101 は未クローズ。
 - 追加の timeout／子の停止は導入していない（長時間は警告のみ）。Setup 子の hang 対策は別判断。
 - 診断エクスポート全般・修復・初期化、#100 の他 UX 課題は対象外。
 
@@ -373,4 +373,86 @@ POSIX 専用の symlink／FIFO 試験は Windows CI では skip（Windows の re
 - §6.4 に新 clone の frontend ビルド（Node 22 の確認、`npm.cmd ci`／`npm.cmd run build` の終了コード、bundle の存在確認）を追加。
 - §6.6 にキュー再開前の確認（他の待機項目がないこと、ある場合はオーナーの明示了承がある場合だけ）を追加。
 - 実機の手順（§6）は引き続き**未実施**。
+
+## 9. #101 恒久修正: private whisper.cpp staging のパス表現統一（2026-12-01、オーナー承認、0.1.72 据え置き）
+
+指示: [PR #102 コメント 7296296455](https://github.com/zawa356/Utteran/pull/102#issuecomment-7296296455)。基点 `5ec9d51`。
+実機証拠（[7295775687](https://github.com/zawa356/Utteran/pull/102#issuecomment-7295775687)・[7295974127](https://github.com/zawa356/Utteran/pull/102#issuecomment-7295974127)）:
+`stage=native_inference`、`child_outcome=inference_failed`、`exception_types=ValueError`、`detail` に `is not in the subpath of`。
+TEMP/TMP を専用 ASCII ディレクトリにしたときだけ Setup 6/6 が完了した（暫定回避。製品解決ではない）。
+
+### 9.1 根本原因
+
+`WhisperCppBackend.transcribe()` の private 経路（B4 smoke・v1 worker）は、`tempfile.TemporaryDirectory()` の**字句表現**
+（`%TEMP%` の綴りのまま）を root とし、ASR モデル・音声・出力を root からの相対引数にして、子を root を cwd として起動する。
+VAD だけは `build_command()` → `_resolve_vad_model()` が `settings.vad_model.expanduser().resolve()` を返し、その文字列を
+`Path(...).relative_to(temporary_path)` で相対化していた。`Path.resolve()` は Windows では 8.3 短縮名を長い名前に、junction や
+symlink を実体に展開する（POSIX では symlink の TMPDIR を展開する）。TEMP が別名を含むと、解決済みの VAD パスは未解決の root
+配下に見えず `ValueError: ... is not in the subpath of ...` になる。例外は native 子の起動前（0 ms）に起き、smoke の子は
+プロトコル上の `inference_failed` を報告して exit 0 で終わる — 実機の観測と一致する。ASR モデルは root から字句的に作るので
+影響を受けず、VAD 無効なら起きない。
+
+- 再現（Cloud、Linux、実別名）: TMPDIR を symlink にすると、修正前のコードで実機と同じ `is not in the subpath of` が出る
+  （`tests/test_whisper_cpp_private_staging_101.py` の修正前実行で 11 件失敗）。
+- Windows の 8.3 短縮名・junction の実別名による再現: Windows CI の同じ試験で実施（別名を作れない runner では
+  `NOT_RUN:` 理由付き skip）。**実機の TEMP の具体的な短縮名／別名の形と、実機での例外発生行は未確認**（ログは公開しない方針）。
+  上記の機序と、ASCII・別名なしの TEMP で成功した事実は整合するが、実機の綴りでの直接確認ではない。
+
+### 9.2 修正（`src/utteran/asr/whisper_cpp.py`）
+
+- private 経路の VAD 引数を、`build_command()` が出力した解決済みの綴りから作らない。自分で staging した
+  `temporary_path / "vad-model" / <name>` を、ASR モデルと同じ字句 root に束縛した相対パス（`vad-model/<name>`）として渡す。
+- 新しい `_private_relative(path, root)` を ASR モデルと VAD の両方に使う: root から作った子であること（`..`・空・root 自身を拒否）、
+  root と子を**同じ方法で解決した形同士**で比べて物理的にも root 配下であること、子が symlink でない通常ファイルであること、
+  元のパスと同一ファイル（`samefile`）であることを確認する。外れたら固定文言 `BackendUnavailableError("private staging path
+  outside root")`（パスを含まない）で fail closed し、子を起動しない。`os.path.relpath` で境界を無条件に緩めない、絶対パスに戻さない。
+- 変えていないもの: private stdin transport（引数は stdin、argv は `--utteran-stdin` のみ）、cwd（字句 root のまま）、GPU identity
+  （Vulkan 名・OpenVINO LUID）、route 照合、`openvino` の `--no-gpu`、VAD 必須（private で VAD モデル欠如は `ModelNotFoundError`）、
+  CPU fallback なし、B4 証拠・ready 判定、話者分離、秘密保護。non-private（従来 CLI）経路の引数（絶対パス）も不変。
+  恒久的な TEMP 変更はしない。
+
+### 9.3 `log.state=partial` / `invalid_records=1`（別原因、同じ PR の診断機能の欠陥として限定修正）
+
+実機 report の `invalid_records=1` は本障害とは**別原因**。話者分離の工程 target `pyannote:pyannote/speaker-diarization-community-1`
+の `pyannote/speaker-diarization-community-1` がちょうど 40 文字で、書込み時の自由文秘匿化（40 文字以上の連続を `<long>` に置換）が
+`pyannote:<long>` に変え、読込み時の識別子検証（`[A-Za-z0-9._:/+-]`）が `step_started` record を不正として捨てていた。
+community-1 を含む全 attempt で 1 件ずつ発生する。原因の診断値（smoke_result）は失われていなかった。
+
+修正: `utteran_contracts.redaction.redact_identifier()` を追加し、計画・カタログ識別子（`target`／`recipe_id`／`model_ref`／
+`engine`、および `execution` の文字列値）は「識別子の形で、区切りごとの部分が 32 文字未満で、`<long>` 以外の秘匿化規則
+（URL・`hf_`・資格情報代入・パス等）が一つも当たらない」場合だけそのまま保存し、それ以外は値ごと捨てる（部分秘匿の値は残さない）。
+読込み側の検証・再秘匿化は不変。自由文（`detail`・出力行）の秘匿化は不変。
+
+### 9.4 試験（Cloud、合成。実 GPU・実モデルではない）
+
+`tests/test_whisper_cpp_private_staging_101.py`（native 子だけを合成 runner に置換。staging・command 構築・相対引数・境界検査は製品コード）:
+
+| 区分 | 内容 | Linux | Windows CI |
+|---|---|---|---|
+| 別名 TEMP（VAD 有／無） | symlink TMPDIR・junction・8.3 短縮名（長い日本語名ディレクトリ）。cwd は字句 root、引数はすべて相対、絶対パスが子に渡らない | symlink 実施、junction／短縮名は `NOT_RUN` skip | 3 種とも実施（作れない場合は `NOT_RUN` skip、`-rs` で理由表示） |
+| Unicode TEMP | `vulkan`／`openvino_vulkan`／`openvino`（`--no-gpu`・OpenVINO IR 同梱 staging） | 実施 | 実施 |
+| non-private 経路 | 別名 TEMP で絶対引数・cwd なし・`--no-gpu` なし（従来どおり） | symlink のみ | 3 種 |
+| 境界外拒否 | 外部・`..`・root 自身・ディレクトリ・欠如、staging ディレクトリ／ファイルの symlink、transcribe 中に VAD staging が外を指す場合は子を起動しない、固定文言にパスなし | 実施 | symlink 権限がなければ `NOT_RUN` skip |
+| 解決済み綴りの無視 | `_resolve_vad_model` が別の綴り（短縮名相当）を返しても引数は `vad-model/<name>` | 実施 | 実施 |
+
+`tests/test_setup_diagnostics_101.py`: community-1 target・execution の往復で `invalid=0`、token・Windows／POSIX パス・不透明な長い連続・
+資格情報代入・空白を含む値は保存されず `<long>`／`<path>` も残らない（7 件）。
+
+修正前のコードでは上の whisper.cpp 試験 11 件・診断試験 7 件が失敗することを確認した。全体の結果・HEAD・CI は PR #102 に記録する。
+
+### 9.5 Windows Intel 実機の受入（**NOT_RUN**、オーナー／実機担当へ引継ぎ）
+
+Cloud からは実機を利用できない。受入は「元の TEMP/TMP」での次の全項目。暫定回避（ASCII 専用 TEMP）での成功は恒久修正 PASS としない。
+
+1. §6.1〜6.4 の手順で失敗記録を保全し、新 clone（PR #102 の最終 HEAD）へ GUI／`intel` profile を同期する。
+2. **TEMP/TMP を元の値へ戻す**（暫定対策の専用 ASCII パスを使わない）。新しい PowerShell で `[IO.Path]::GetTempPath()` と
+   `$env:TEMP`・`$env:TMP` が元の値であることを確認し、値は公開しない。可能なら非公開の記録に「短縮名（`~` を含む）か」
+   「junction／リダイレクトか」の別だけ残す（`cmd /c "for %I in ("%TEMP%") do @echo %~sI"` と `Get-Item $env:TEMP | Select LinkType`）。
+3. §6.5: `check_runtime_origin.py` が GUI／profile とも `"ok": true`、SHA が最終 HEAD、`diagnostics_revision` が **3**
+   （本修正で 2→3。profile 側は `utteran.asr.whisper_cpp` の import 元も確認対象に追加）。
+4. 同一構成（wc-vulkan／base／Silero VAD／community-1 XPU）で Setup を再試行し、capability smoke 成功、実行可否 `wc-vulkan / gpu`
+   が実行可能になることを確認する。診断 report が出る場合は `log.state=available`・`invalid_records=0` であること。
+5. 新 UI から実音声 fixture（合成または同意済みの非機密音声）を文字起こしし、成果物（5 形式のうち少なくとも既定形式）と
+   実行 route（encoder／decoder＝vulkan、話者分離 XPU）を確認する。
+6. 結果を PASS／FAIL／BLOCKED／NOT_RUN で #102・#101 に固定値の要約として記録する（生ログ・画像・パスは貼らない）。
 
