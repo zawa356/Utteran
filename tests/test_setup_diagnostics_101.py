@@ -445,6 +445,25 @@ def test_plan_identifiers_round_trip_without_invalid_records(tmp_path: Path) -> 
     assert smoke["execution"]["diarization_model"] == COMMUNITY[len("pyannote:") :]
 
 
+def test_only_known_catalog_identifiers_are_exempt_from_the_long_rule() -> None:
+    from utteran_contracts.setup import SETUP_MODELS
+    from utteran_gui.setup_trace import _KNOWN_IDENTIFIERS
+
+    long_known = [v for v in _KNOWN_IDENTIFIERS if redact_text(v, limit=len(v)) != v]
+    assert COMMUNITY in long_known  # the case that produced invalid_records=1
+    assert set(_KNOWN_IDENTIFIERS) == {
+        value
+        for model in SETUP_MODELS.values()
+        for value in (model.ref, model.model_id, model.repository_id)
+    }
+    for value in long_known:
+        assert redact_identifier(value) is None  # without the catalog: dropped
+        assert redact_identifier(value, known=_KNOWN_IDENTIFIERS) == value
+    unknown = "pyannote:pyannote/speaker-diarization-community-2"
+    assert redact_identifier(unknown, known=_KNOWN_IDENTIFIERS) is None
+    assert redact_identifier("whisper-cpp:base") == "whisper-cpp:base"
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -452,6 +471,11 @@ def test_plan_identifiers_round_trip_without_invalid_records(tmp_path: Path) -> 
         pytest.param(USER_PATH, id="windows-path"),
         pytest.param(POSIX_PATH, id="posix-path"),
         pytest.param("org/" + "Q7x" * 14, id="opaque-run"),
+        # #102 review P2: separator-delimited parts under 32 characters, 41 characters in
+        # all - redact_text masks it as <long>, so it must not be kept as an identifier.
+        pytest.param("A" * 20 + "-" + "B" * 20, id="opaque-with-separator"),
+        pytest.param("org/" + "-".join(["Q7x9k"] * 8), id="opaque-many-separators"),
+        pytest.param("pyannote:" + "a1b2" * 10, id="prefixed-opaque"),
         pytest.param("token:" + "abcdefgh", id="assignment"),
         pytest.param("has space", id="space"),
     ],
@@ -474,6 +498,7 @@ def test_identifier_fields_are_kept_verbatim_or_dropped_never_partial(
     raw = (tmp_path / "setup" / f"{op}.jsonl").read_text(encoding="utf-8")
     read = log.read(op)
     assert read.invalid == 0 and "target" not in read.records[0]
+    assert "model_id" not in read.records[0]["execution"]
     assert value not in raw and "<long>" not in raw and "<path>" not in raw
     assert redact_identifier(value) is None
 

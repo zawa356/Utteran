@@ -419,9 +419,12 @@ symlink を実体に展開する（POSIX では symlink の TMPDIR を展開す�
 community-1 を含む全 attempt で 1 件ずつ発生する。原因の診断値（smoke_result）は失われていなかった。
 
 修正: `utteran_contracts.redaction.redact_identifier()` を追加し、計画・カタログ識別子（`target`／`recipe_id`／`model_ref`／
-`engine`、および `execution` の文字列値）は「識別子の形で、区切りごとの部分が 32 文字未満で、`<long>` 以外の秘匿化規則
-（URL・`hf_`・資格情報代入・パス等）が一つも当たらない」場合だけそのまま保存し、それ以外は値ごと捨てる（部分秘匿の値は残さない）。
-読込み側の検証・再秘匿化は不変。自由文（`detail`・出力行）の秘匿化は不変。
+`engine`、および `execution` の文字列値）は値ごと「そのまま保存」か「破棄」のどちらかにする（部分秘匿の値は残さない）。
+保存するのは、識別子の形で `redact_text` が値を変えないもの（従来も保存されていた値）と、既知のセットアップカタログ
+（`SETUP_MODELS` の ref・model_id・repository_id。core カタログとの drift は既存試験で検査）に完全一致するものだけ。
+`<long>` 規則の例外はこの既知値に限る（#102 review P2 で、当初の「区切りごとの部分が 32 文字未満なら許容」を廃止。
+`"A"*20 + "-" + "B"*20` のような区切り入りの不透明な値は破棄し、永続 JSONL に残らない）。読込み側の検証・再秘匿化、
+自由文（`detail`・出力行）の秘匿化は不変。
 
 ### 9.4 試験（Cloud、合成。実 GPU・実モデルではない）
 
@@ -435,8 +438,9 @@ community-1 を含む全 attempt で 1 件ずつ発生する。原因の診断�
 | 境界外拒否 | 外部・`..`・root 自身・ディレクトリ・欠如、staging ディレクトリ／ファイルの symlink、transcribe 中に VAD staging が外を指す場合は子を起動しない、固定文言にパスなし | 実施 | symlink 権限がなければ `NOT_RUN` skip |
 | 解決済み綴りの無視 | `_resolve_vad_model` が別の綴り（短縮名相当）を返しても引数は `vad-model/<name>` | 実施 | 実施 |
 
-`tests/test_setup_diagnostics_101.py`: community-1 target・execution の往復で `invalid=0`、token・Windows／POSIX パス・不透明な長い連続・
-資格情報代入・空白を含む値は保存されず `<long>`／`<path>` も残らない（7 件）。
+`tests/test_setup_diagnostics_101.py`: community-1 target・execution の往復で `invalid=0`、既知カタログ値だけが `<long>` 規則の例外であること、
+token・Windows／POSIX パス・不透明な長い連続（区切りなし／区切り入り 3 種）・資格情報代入・空白を含む値は target・execution とも
+保存されず `<long>`／`<path>` も残らない（11 件。review P2 の区切り入りケースは P2 修正前のコードで失敗）。
 
 修正前のコードでは上の whisper.cpp 試験 11 件・診断試験 7 件が失敗することを確認した。全体の結果・HEAD・CI は PR #102 に記録する。
 

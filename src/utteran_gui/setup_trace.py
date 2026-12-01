@@ -41,6 +41,7 @@ from typing import Any, get_args
 
 from utteran_contracts.redaction import redact_identifier, redact_lines, redact_text
 from utteran_contracts.setup import (
+    SETUP_MODELS,
     EvidenceKind,
     SetupErrorCode,
     StepKind,
@@ -74,6 +75,14 @@ _FILE = re.compile(r"^(setup_[0-9a-f]{32})(\.1)?\.jsonl$")
 _DETAIL_KEYS = frozenset({"detail"})
 # Plan/catalog identifiers: kept verbatim or dropped, never free-text redacted (#101/#102).
 _IDENTIFIER_KEYS = frozenset({"target", "recipe_id", "model_ref", "engine"})
+# The only values exempt from the 40+ character ``<long>`` rule: the fixed setup catalog
+# (model ref, model id, repository id; drift-tested against the core catalog). An unknown
+# long value is dropped, never kept (#102 review P2).
+_KNOWN_IDENTIFIERS = frozenset(
+    value
+    for model in SETUP_MODELS.values()
+    for value in (model.ref, model.model_id, model.repository_id)
+)
 _LEVELS = {
     "debug": logging.DEBUG,
     "info": logging.INFO,
@@ -763,7 +772,7 @@ class SetupLog:
             if value is None:
                 continue
             if key in _IDENTIFIER_KEYS:
-                identifier = redact_identifier(value)
+                identifier = redact_identifier(value, known=_KNOWN_IDENTIFIERS)
                 if identifier is not None:
                     record[key] = identifier
             elif key == "execution" and isinstance(value, Mapping):
@@ -915,7 +924,7 @@ def _clean_identifiers(values: Mapping[str, Any]) -> dict[str, Any]:
     clean: dict[str, Any] = {}
     for key, value in clean_execution(values).items():
         if isinstance(value, str):
-            identifier = redact_identifier(value)
+            identifier = redact_identifier(value, known=_KNOWN_IDENTIFIERS)
             if identifier is not None:
                 clean[key] = identifier
         else:
