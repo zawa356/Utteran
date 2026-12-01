@@ -1,5 +1,7 @@
 # UI-3-0 — 第5案で設計確定した隔離プロトタイプ
 
+> **2026-12-01 最新入口:** [全体ロードマップ #17](https://github.com/zawa356/Utteran/issues/17) / [束H #105](https://github.com/zawa356/Utteran/issues/105)。main `f859a5d6345f4a824de5c43f6b8f1baa77688d78`（0.1.69、未リリース）と、最新実機検証対象の [Draft #103](https://github.com/zawa356/Utteran/pull/103) `0ba180a95d2763ef37f9eb9a6ed74a3e03132cb6`（0.1.73）を区別する。後者のコードレビュー・合成CIはPASS。2026-12-01実機は既存root・通常TEMP/TMPのSetup簡易試験/ready PASS、GUI実ジョブ/診断性 FAIL。実機受入中断。 [Design Freeze移植](design-freeze-port.md)、[#100 UX台帳](https://github.com/zawa356/Utteran/issues/100)、[#96](https://github.com/zawa356/Utteran/issues/96)、[#104](https://github.com/zawa356/Utteran/issues/104)、[#22](https://github.com/zawa356/Utteran/issues/22)。H1/H3で実装・Freeze適合・UX残件を確認する。Windows native再出力は #95 以降の候補で無効。以下の過去記録の「有効化」「未受入」「未着手」は当時の状態。
+
 追補（2026-11-30、0.1.72 据え置き）。[#101 Setup 診断（Cloud 先行）](setup-diagnostics.md)。失敗工程・元の B4 結果コード・exit code・例外型・秘匿化済み要約を private に記録し、SetupWizard／V1Verify の「詳細」から参照・コピーする。Intel 実機の失敗原因は未特定、実機は NOT_RUN。
 
 追補（2026-11-25、0.1.71 未リリース）。[束F 新GUIセットアップ・環境診断・ハードウェア検出](f-setup.md)。B8 setup から B4 証拠を記録し、readiness を確認する。CUDA・Windows 実機は未受入（#22）。

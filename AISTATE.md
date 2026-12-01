@@ -1,5 +1,12 @@
 # AI 作業状態
 
+## 束H 安定化方針（2026-12-01、計画・実機受入中断）
+
+- [全体ロードマップ #17](https://github.com/zawa356/Utteran/issues/17) / [束H #105](https://github.com/zawa356/Utteran/issues/105) を現在の作業入口・進捗正本とする。次は H1（全体レビュー/技術負債/正本点検）、H2〜H7は待機。[program roadmap](docs/architecture/program/roadmap-2026-11-16.md)。
+- main `f859a5d6345f4a824de5c43f6b8f1baa77688d78`（0.1.69、未リリース）と、最新実機検証対象の [Draft #103](https://github.com/zawa356/Utteran/pull/103) `0ba180a95d2763ef37f9eb9a6ed74a3e03132cb6`（0.1.73）を区別する。後者のコードレビュー・合成CIはPASS。2026-12-01実機は既存root・通常TEMP/TMPのSetup簡易試験/ready PASS、GUI実ジョブ/診断性 FAIL。実機受入中断。
+- [#104](https://github.com/zawa356/Utteran/issues/104) の診断・実ジョブ障害をH1/H2へ、[#100](https://github.com/zawa356/Utteran/issues/100)/[#96](https://github.com/zawa356/Utteran/issues/96) のUXをH3へ、[#22](https://github.com/zawa356/Utteran/issues/22)の実機をH6へ。全数点検・必要最小限の改修。GUIから該当ログへ到達できればよく、全情報のGUI集約は不要。
+- これは計画・記録更新のみ。版変更・実装・実機再受入・merge/公開は未実施。以下は当時の履歴。
+
 ## #96 Design Freeze UI 移植（2026-12-01、0.1.73）
 
 - [正式指示](https://github.com/zawa356/Utteran/issues/96#issuecomment-7296322768)・[順序変更](https://github.com/zawa356/Utteran/issues/96#issuecomment-7297390132)・[開始条件](https://github.com/zawa356/Utteran/issues/96#issuecomment-7297807222)。基点 #102 `ac03cfa`、branch `claude/design-freeze-ui-port`（stacked Draft、base `claude/setup-diagnostics`）。
