@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { choose, expect, SESSION, SESSION_HEADER, fillOutput, revealLibrary } from "./fixtures";
+import { choose, expect, SESSION, SESSION_HEADER, fillOutput, leaveFirstRun, revealLibrary } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -343,6 +343,7 @@ test.describe("restart", () => {
     try {
       const first = await serve(root, directory, false);
       let page = await browser.newPage();
+      await leaveFirstRun(page);
       await page.goto(`${first.url}/launch?session=${SESSION}`);
       await saved(page);
       await addTyped(page, input(root, "meeting.wav"));
@@ -354,6 +355,7 @@ test.describe("restart", () => {
 
       const second = await serve(root, directory, true);
       page = await browser.newPage();
+      await leaveFirstRun(page);
       await page.goto(`${second.url}/launch?session=${SESSION}`);
       await saved(page);
       await expect(page.locator("[data-mode]").first()).toHaveAttribute("data-mode", "expert");

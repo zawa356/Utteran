@@ -1,5 +1,11 @@
 # AI 作業状態
 
+## #96 Design Freeze UI 移植（2026-12-01、0.1.73）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/96#issuecomment-7296322768)・[順序変更](https://github.com/zawa356/Utteran/issues/96#issuecomment-7297390132)・[開始条件](https://github.com/zawa356/Utteran/issues/96#issuecomment-7297807222)。基点 #102 `ac03cfa`、branch `claude/design-freeze-ui-port`（stacked Draft、base `claude/setup-diagnostics`）。
+- `--next-ui-v1` の表示層を試作第5案へ移植（初回シェル・Setup・Normal・Expert・キュー・結果/履歴・設定）。[移植記録](docs/architecture/ui3/design-freeze-port.md)。Python/API/B4〜B9・legacy は不変。
+- Windows Intel 実機の総合受入（#101 恒久修正・新UI全体）は本移植の最終HEADで実機担当がまとめて実施。#96/#100/#101/#22 は open のまま。
+
 ## #101 Setup失敗の恒久修正（2026-12-01、PR #102、0.1.72据え置き）
 
 - オーナー承認の[作業指示](https://github.com/zawa356/Utteran/pull/102#issuecomment-7296296455)。基点 `5ec9d51`、branch `claude/setup-diagnostics`（Draft #102、base `claude/ui-design-recovery`）。

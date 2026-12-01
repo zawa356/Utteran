@@ -69,7 +69,7 @@ async function listsLoaded(page: Page): Promise<void> {
 async function useSaved(page: Page, presetName = "S5-A 合成"): Promise<void> {
   await listsLoaded(page);
   await choose(page, "v1-preset-select", new RegExp(presetName));
-  await expect(page.getByTestId("v1-preset-frozen")).toContainText("revision 1");
+  await expect(page.getByTestId("v1-preset-frozen")).toContainText("版 1");
   await choose(page, "v1-policy-select", /CPU only/);
   await expect(page.getByTestId("v1-policy-frozen")).toBeVisible();
 }
@@ -94,7 +94,7 @@ test("first start: empty store, nothing created implicitly; explicit Preset/Poli
   // Loading the screen and adding an input only read.
   await addInput(app, input("meeting.wav"));
   expect(writes(seen).filter((l) => l.includes("/api/v1/"))).toEqual([]);
-  await expect(app.getByTestId("v1-missing")).toContainText("Preset");
+  await expect(app.getByTestId("v1-missing")).toContainText("プリセット");
 
   await createPreset(app, "S5-A 合成");
   await app.getByTestId("v1-policy-create-open").click();
@@ -245,9 +245,9 @@ test("cooperative cancel: requested first, cancelled only when GET says so; no f
   // dispatch_started → launch_confirmed is (correctly) a 412 that is re-read, never resent.
   await expect(app.getByTestId("v1-job-reason")).toContainText("起動を確認", { timeout: 20_000 });
   await app.getByTestId("v1-cancel").click();
-  await expect(app.getByTestId("v1-cancel-state")).toContainText(/取消を要求しました|ジョブは終了しています/);
+  await expect(app.getByTestId("v1-cancel-state")).toContainText(/キャンセルを要求しました|ジョブは終了しています/);
   await expect(app.getByTestId("v1-cancel-state")).toBeVisible();
-  await expect(app.getByTestId("v1-status")).toHaveText(/取消済み/, { timeout: 20_000 });
+  await expect(app.getByTestId("v1-status")).toHaveText(/キャンセル済み/, { timeout: 20_000 });
   const cancel = seen.find((r) => line(r).endsWith("/cancel"))!;
   expect(JSON.parse(cancel.postData()!)).toEqual({ schema_version: 1, mode: "cooperative" });
   expect((await cancel.allHeaders())["if-match"]).toMatch(/^"\d+"$/);

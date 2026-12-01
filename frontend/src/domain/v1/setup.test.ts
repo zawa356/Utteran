@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api/errors";
 import type { MutationIntent } from "../../api/idempotency";
 import type { Diagnostics, Readiness, SetupApi, SetupDefaults, SetupOperation, SetupPlan, SetupReport } from "../../api/setup";
@@ -437,6 +437,80 @@ describe("SetupController", () => {
     await controller.retryDefaults();
     expect(controller.store.get().defaults.phase).toBe("created");
     expect(defaults).toEqual(["pre_1", "pol_1"]);
+  });
+
+  it("#96: `recovered` turns true after the first recover() answers, also when it fails or finds nothing", async () => {
+    const empty = make();
+    expect(empty.controller.store.get().recovered).toBe(false);
+    await empty.controller.recover();
+    expect(empty.controller.store.get().recovered).toBe(true);
+    const running = make();
+    running.api.list = [operation("running")];
+    await running.controller.recover();
+    expect(running.controller.store.get()).toMatchObject({ recovered: true, operation: { status: "running" } });
+    running.controller.dispose();
+    const failing = make();
+    failing.api.listOperations = () => Promise.reject(new Error("offline"));
+    await failing.controller.recover();
+    expect(failing.controller.store.get().recovered).toBe(true);
+    expect(failing.controller.store.get().operationError).not.toBeNull();
+  });
+
+  it("#103 P2-1: before the first recovery answers, the state is unknown", () => {
+    const { controller } = make();
+    expect(controller.store.get().recovery.phase).toBe("idle");
+    expect(controller.recoveryUnknown()).toBe(true);
+  });
+
+  it("#103 P2-1: a failed recovery is 'unknown' (no new setup), and Check again recovers the running operation", async () => {
+    const { api, controller } = make();
+    const calls: string[] = [];
+    api.listOperations = () => Promise.reject(new ApiError({ kind: "network", retryable: true }));
+    await controller.recover();
+    expect(controller.store.get().recovery.phase).toBe("error");
+    expect(controller.recoveryUnknown()).toBe(true);
+    // #103 re-review: a re-check in flight is still unknown (the guard is not released early).
+    let release: (items: SetupOperation[]) => void = () => undefined;
+    api.listOperations = () => new Promise((resolve) => { release = resolve; });
+    const again = controller.recover();
+    expect(controller.store.get().recovery.phase).toBe("pending");
+    expect(controller.recoveryUnknown()).toBe(true);
+    release([]);
+    await again;
+    expect(controller.recoveryUnknown()).toBe(false);
+    api.listOperations = () => Promise.reject(new ApiError({ kind: "network", retryable: true }));
+    await controller.recover();
+    expect(controller.recoveryUnknown()).toBe(true);
+    // The retry is a GET only: no plan and no start is sent.
+    api.listOperations = async () => {
+      calls.push("list");
+      return [operation("running")];
+    };
+    await controller.recover();
+    expect(calls).toEqual(["list"]);
+    expect(api.calls.filter((c) => c === "createPlan" || c === "start" || c === "approve")).toEqual([]);
+    expect(controller.store.get()).toMatchObject({ recovery: { phase: "done", error: null }, operation: { status: "running" } });
+    expect(controller.recoveryUnknown()).toBe(false);
+    controller.dispose();
+  });
+
+  it("#103 P2-1: a recovered operation reads its own plan for display only (step targets), never for approval", async () => {
+    const { api, controller } = make();
+    api.list = [operation("running")];
+    await controller.recover();
+    await vi.waitFor(() => expect(controller.store.get().operationPlan.phase).toBe("done"));
+    const op = controller.store.get().operation!;
+    expect(controller.planFor(op)?.id).toBe(op.planId);
+    // The reviewed plan (approval/start) stays empty.
+    expect(controller.store.get().plan.plan).toBeNull();
+    controller.dispose();
+    const failing = make();
+    failing.api.list = [operation("running")];
+    failing.api.getPlan = () => Promise.reject(new ApiError({ kind: "not_found", status: 404 }));
+    await failing.controller.recover();
+    await vi.waitFor(() => expect(failing.controller.store.get().operationPlan.phase).toBe("error"));
+    expect(failing.controller.planFor(failing.controller.store.get().operation)).toBeNull();
+    failing.controller.dispose();
   });
 
   it("a setup that succeeded while the screen was closed is found and its defaults are finished", async () => {

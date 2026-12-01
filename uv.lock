@@ -4034,7 +4034,7 @@ wheels = [
 
 [[package]]
 name = "utteran"
-version = "0.1.72"
+version = "0.1.73"
 source = { editable = "." }
 dependencies = [
     { name = "huggingface-hub" },

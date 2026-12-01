@@ -8,10 +8,11 @@ import V1LibrarySettings from "../transcribe/V1LibrarySettings.vue";
 import V1SettingField, { type FieldTarget } from "../transcribe/V1SettingField.vue";
 
 /**
- * Design Freeze Normal "設定" card (#8/#14/#31): the effective values of the file on screen —
- * language, speaker diarization and output formats; the model under "details". An edit changes
- * only that file (never the common value, other rows or a submitted job). Preset/Policy and the
- * environment are reachable under details and open by themselves only when a start needs them.
+ * Design Freeze Normal "設定" card (prototype `normal/NormalSettingsCard.vue`): the effective values
+ * of the file on screen — language, speaker diarization and output formats; the model and the
+ * speaker count under "詳細". An edit changes only that file (never the common value, other rows
+ * or a submitted job). The Preset/Policy a start uses and the execution environment are folded
+ * inside "詳細" too, and open by themselves only when a start needs them.
  */
 const { library, inputs } = useV1();
 const { t } = useI18n();
@@ -20,7 +21,7 @@ const primary = computed(() => inputs.value.rows.find((r) => r.clientFileId === 
 const target = computed<FieldTarget>(() => (primary.value ? { kind: "file", id: primary.value.clientFileId } : { kind: "common" }));
 const readonly = computed(() => !primary.value);
 const basic = [field("/asr/language"), field("/diarization/enabled"), field("/output/formats")];
-const model = field("/asr/model");
+const detail = [field("/asr/model"), field("/diarization/num_speakers")];
 
 const needsLibrary = computed(() => {
   const l = library.value;
@@ -36,39 +37,59 @@ const settled = computed(() => {
     && l.preset.phase !== "pending" && l.policy.phase !== "pending";
 });
 const open = ref<string[]>([]);
+const inner = ref<string[]>([]);
+// Opened by itself when a start needs it; it never closes on its own.
 watch([needsLibrary, settled], ([needed, ready]) => {
-  if (needed && ready && !open.value.includes("library")) open.value = [...open.value, "library"];
+  if (!needed || !ready) return;
+  if (!open.value.includes("details")) open.value = [...open.value, "details"];
+  if (!inner.value.includes("library")) inner.value = [...inner.value, "library"];
 }, { immediate: true });
 </script>
 
 <template>
-  <v-card class="u-fcard" tag="section" aria-labelledby="normal-settings-heading" data-testid="normal-settings">
-    <div class="u-fcard__head"><h2 id="normal-settings-heading" class="u-fcard__title">{{ t("ui3.normal.settings") }}</h2></div>
-    <div class="u-fields-wrap">
-      <div class="u-fields">
-        <V1SettingField v-for="def in basic" :key="def.path" :class="{ 'u-field--wide': def.kind === 'formats' }" :def="def" :target="target" :readonly="readonly" />
+  <v-card class="p-card" tag="section" aria-labelledby="normal-settings-heading" data-testid="normal-settings">
+    <div class="p-card__head"><h2 id="normal-settings-heading" class="p-card__title">{{ t("ui3.normal.settings") }}</h2></div>
+    <div class="p-fields-wrap">
+      <div class="p-fields--compact" data-testid="settings-fields-normal">
+        <V1SettingField v-for="def in basic" :key="def.path" :class="{ 'u-field--full': def.kind === 'formats' }" :def="def" :target="target" :readonly="readonly" />
       </div>
     </div>
-    <v-expansion-panels v-model="open" multiple variant="accordion" flat class="u-fold">
-      <v-expansion-panel value="details" data-testid="normal-details">
-        <v-expansion-panel-title data-testid="normal-details-toggle">{{ t("ui3.normal.details") }}</v-expansion-panel-title>
-        <v-expansion-panel-text>
-          <V1SettingField :def="model" :target="target" :readonly="readonly" />
-        </v-expansion-panel-text>
-      </v-expansion-panel>
-      <v-expansion-panel value="library" data-testid="normal-library" :data-needed="needsLibrary">
-        <v-expansion-panel-title data-testid="normal-library-toggle">
-          {{ t("ui3.normal.library") }}
-          <v-chip v-if="needsLibrary && settled" size="x-small" color="warning" variant="tonal" class="ml-2" data-testid="normal-library-needed">{{ t("ui3.normal.detailsNeeded") }}</v-chip>
+    <v-expansion-panels v-model="open" multiple variant="accordion" flat>
+      <v-expansion-panel value="details" data-testid="normal-details" :data-needed="needsLibrary && settled">
+        <v-expansion-panel-title data-testid="normal-details-toggle">
+          {{ t("ui3.normal.details") }}
+          <v-chip v-if="needsLibrary && settled" color="warning" variant="tonal" class="ml-2" data-testid="normal-details-needed">{{ t("ui3.normal.detailsNeeded") }}</v-chip>
         </v-expansion-panel-title>
         <v-expansion-panel-text>
           <div class="u-stack">
-            <V1LibrarySettings />
-            <v-divider />
-            <EnvironmentPanel />
+            <div class="p-fields-wrap">
+              <div class="p-fields--compact">
+                <V1SettingField v-for="def in detail" :key="def.path" :def="def" :target="target" :readonly="readonly" />
+              </div>
+            </div>
+            <v-expansion-panels v-model="inner" multiple variant="accordion" flat class="p-editor__fold">
+              <v-expansion-panel value="library" data-testid="normal-library" :data-needed="needsLibrary">
+                <v-expansion-panel-title data-testid="normal-library-toggle">
+                  {{ t("ui3.normal.library") }}
+                  <v-chip v-if="needsLibrary && settled" color="warning" variant="tonal" class="ml-2" data-testid="normal-library-needed">{{ t("ui3.normal.detailsNeeded") }}</v-chip>
+                </v-expansion-panel-title>
+                <v-expansion-panel-text><V1LibrarySettings /></v-expansion-panel-text>
+              </v-expansion-panel>
+              <v-expansion-panel value="environment" data-testid="normal-environment">
+                <v-expansion-panel-title data-testid="normal-environment-toggle">{{ t("ui3.inspector.environment") }}</v-expansion-panel-title>
+                <v-expansion-panel-text><EnvironmentPanel /></v-expansion-panel-text>
+              </v-expansion-panel>
+            </v-expansion-panels>
           </div>
         </v-expansion-panel-text>
       </v-expansion-panel>
     </v-expansion-panels>
   </v-card>
 </template>
+
+<style scoped>
+/* Output formats always take a full row (prototype `.p-fields--compact > [data-testid="field-formats"]`). */
+.u-field--full {
+  grid-column: 1 / -1;
+}
+</style>

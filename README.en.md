@@ -6,8 +6,10 @@ utteran is a local desktop app and CLI that creates speaker-aware transcripts fr
 It exports SRT, VTT, JSON, plain text, and Markdown without sending the recording to a cloud
 transcription API.
 
-> Current development version: `0.1.72` (unreleased).
+> Current development version: `0.1.73` (unreleased).
 > The development-only v1 UI saves and restores named worksets automatically. See the [E-B specification](docs/architecture/ui3/e-b-worksets.md).
+> **0.1.73 (#96 Design Freeze UI port, unreleased)**: the `--next-ui-v1` display layer now follows the Design Freeze iteration 5 (first-run shell, Setup, Normal, Expert, queue, results and history, settings). Not yet checked on real Windows hardware. See the [port record](docs/architecture/ui3/design-freeze-port.md).
+>
 > **0.1.72 (bundle F, unreleased)**: the Setup page of `--next-ui-v1` checks this computer (GPU, driver, VC++, GPU runtime), runs a standard or custom setup (review the plan → start → progress, cancel, retry, resume), records the run verification (B4 evidence) and shows whether jobs can run. CUDA readiness is not confirmed on real hardware yet. See the [bundle F specification](docs/architecture/ui3/f-setup.md).
 > **0.1.70 (E-C2b, unreleased)**: re-export on Windows (local NTFS only), with safe file operations done by the Rust core (internal wheel); output inside a Git checkout is always refused on Windows. Windows hardware acceptance is still pending. See the [E-C2a ADR](docs/architecture/ui3/e-c2a-rust-safe-fs.md).
 >

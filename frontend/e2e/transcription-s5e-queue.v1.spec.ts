@@ -272,7 +272,7 @@ isolatedTest("D2A-01/03/05/06: real B7 data as a table + detail; B7 order, place
   // Names are this page's basenames; the stage is not provided by the API.
   await expect(rowOf(app, ids[0]!).getByTestId("queue-row-name")).toHaveText("slow-meeting.wav");
   await expect(rowOf(app, ids[1]!).getByTestId("queue-row-name")).toHaveText("meeting.wav");
-  for (const id of ids) await expect(rowOf(app, id).getByTestId("queue-row-stage")).toHaveText("未提供");
+  for (const id of ids) await expect(rowOf(app, id).getByTestId("queue-row-stage")).toHaveText("不明");
   // #96: no standing notes; the table and the controls carry the meaning.
   await expect(app.getByTestId("queue-stage-note")).toHaveCount(0);
   await expect(app.getByTestId("queue-ops-note")).toHaveCount(0);
@@ -799,7 +799,7 @@ test("D2B-03/04/06: branch selection, held blockers, complete permutation protec
   });
   await app.getByTestId("queue-hold").click(); await settled(app); expect(hold!.postDataJSON()).toEqual({ schema_version: 1, held: true }); expect(items[4]!.blockers).toEqual(["capability_unavailable"]);
   await expect(app.getByTestId("queue-hold")).toContainText("解除"); await rowOf(app, jid(6)).click();
-  await expect(app.getByTestId("queue-up")).toBeDisabled(); await expect(app.getByTestId("queue-up-reason")).toContainText("跨ぐ");
+  await expect(app.getByTestId("queue-up")).toBeDisabled(); await expect(app.getByTestId("queue-up-reason")).toContainText("またいで");
   let put: Request | null = null;
   await app.route("**/api/v1/queue/order", async route => { put = route.request(); await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(queue), headers: { ETag: '"10"' } }); });
   await app.getByTestId("queue-down").click(); await settled(app);

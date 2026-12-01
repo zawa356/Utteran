@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { choose, expect, fillOutput, SESSION, SESSION_HEADER, isWorksetPath } from "./fixtures";
+import { expect, fillOutput, SESSION, SESSION_HEADER, isWorksetPath } from "./fixtures";
 import { test } from "./isolatedV1";
 import { THREE_COLUMNS_AT, TWO_COLUMNS_AT } from "../src/domain/paneLayout";
 
@@ -55,7 +55,7 @@ for (const [i, { width, height, dpr }] of modes.entries()) {
         const mode = app.getByTestId("app-ready");
         if (width < 1000) await app.getByTestId("top-nav-menu").click();
         await app.getByTestId("nav-settings").click();
-        await choose(app, "settings-accent", accent === "green" ? /^(Green|緑)$/ : /^(Blue|青)$/);
+        await app.getByTestId(`settings-accent-${accent}`).click();
         await expect(mode).toHaveAttribute("data-accent", accent);
         await expect(mode).toHaveClass(new RegExp(accent === "green" ? `v-theme--green-${theme}` : `v-theme--${theme}`));
         await expect(app.locator("html")).toHaveAttribute("lang", language);

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import type { APIRequestContext, Page, Request } from "@playwright/test";
-import { choose, expect, openSingleJobTools, SESSION, SESSION_HEADER, revealLibrary, fillOutput } from "./fixtures";
+import { choose, expect, leaveFirstRun, openSingleJobTools, SESSION, SESSION_HEADER, revealLibrary, fillOutput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -282,6 +282,7 @@ test.describe("restart", () => {
     try {
       const first = await serve(root, directory, false);
       let page = await browser.newPage();
+      await leaveFirstRun(page);
       const seen = recordApi(page);
       await page.goto(`${first.url}/launch?session=${SESSION}`);
       await expect(page.getByTestId("app-ready")).toBeVisible();
@@ -295,6 +296,7 @@ test.describe("restart", () => {
 
       const second = await serve(root, directory, true);
       page = await browser.newPage();
+      await leaveFirstRun(page);
       await page.goto(`${second.url}/launch?session=${SESSION}`);
       await expect(page.getByTestId("app-ready")).toBeVisible();
       await page.getByTestId("mode-expert").click();

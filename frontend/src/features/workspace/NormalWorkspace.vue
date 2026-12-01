@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { computed, watch } from "vue";
+import { watch } from "vue";
 import { useCore, useI18n } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
 import EnvironmentPanel from "../environment/EnvironmentPanel.vue";
 import TranscribeInput from "../transcribe/TranscribeInput.vue";
 import TranscribeJob from "../transcribe/TranscribeJob.vue";
 import TranscribeOptions from "../transcribe/TranscribeOptions.vue";
-import V1Job from "../transcribe/V1Job.vue";
-import V1RowOutput from "../transcribe/V1RowOutput.vue";
 import WorksetBar from "../transcribe/WorksetBar.vue";
+import NormalFileCard from "./NormalFileCard.vue";
+import NormalRunCard from "./NormalRunCard.vue";
 import NormalSettingsCard from "./NormalSettingsCard.vue";
 
 /**
@@ -22,8 +22,6 @@ const core = useCore();
 const v1 = core.apiMode === "v1-dev";
 const inputs = useStore(core.inputs.store);
 const shell = useStore(core.shell.store);
-/** Normal edits only the file on screen: its output folder too (the default is set in Settings). */
-const primaryId = computed(() => inputs.value.primaryId);
 // A file added in Normal takes over the settings of the file shown before it (iteration 4 #14).
 if (v1) {
   watch(
@@ -39,22 +37,15 @@ if (v1) {
 </script>
 
 <template>
-  <section v-if="v1" class="u-page u-normal-layout" aria-labelledby="transcribe-heading" data-testid="normal-workspace">
-    <h1 id="transcribe-heading" class="u-sr-only">{{ t("transcribe.title") }}</h1>
-    <WorksetBar compact class="u-workset-strip" />
-    <div class="u-normal-grid">
-      <div class="u-normal-col">
-        <v-card class="u-fcard" tag="section" aria-labelledby="normal-file-heading" data-testid="normal-file">
-          <div class="u-fcard__head"><h2 id="normal-file-heading" class="u-fcard__title">{{ t("ui3.normal.file") }}</h2></div>
-          <TranscribeInput bare />
-          <V1RowOutput v-if="primaryId" :ids="[primaryId]" />
-        </v-card>
+  <section v-if="v1" class="p-home" aria-labelledby="transcribe-heading" data-testid="normal-workspace">
+    <h1 id="transcribe-heading" class="p-sr-only">{{ t("transcribe.title") }}</h1>
+    <WorksetBar compact class="mb-3" />
+    <div class="p-home__grid">
+      <div class="p-home__col">
+        <NormalFileCard />
         <NormalSettingsCard />
       </div>
-      <v-card class="u-fcard" tag="section" aria-labelledby="normal-run-heading" data-testid="normal-run">
-        <div class="u-fcard__head"><h2 id="normal-run-heading" class="u-fcard__title">{{ t("ui3.normal.run") }}</h2></div>
-        <V1Job bare />
-      </v-card>
+      <NormalRunCard />
     </div>
   </section>
   <section v-else class="u-page u-stack" aria-labelledby="transcribe-heading" data-testid="normal-workspace">
@@ -68,26 +59,16 @@ if (v1) {
 </template>
 
 <style scoped>
-.u-normal-layout {
-  max-width: 1180px;
-  padding: 12px 20px 20px;
+/*
+ * D4-A: the two columns follow the width actually available to this page, not only the window
+ * width of the prototype's media query (`.p-home__grid` stacks below 880 px either way).
+ */
+.p-home {
   container-type: inline-size;
 }
-.u-normal-grid {
-  display: grid;
-  align-items: start;
-  gap: 16px;
-  grid-template-columns: minmax(0, 1fr);
-}
-.u-normal-col > * + * {
-  margin-top: 16px;
-}
-.u-workset-strip {
-  margin-bottom: 12px;
-}
-@container (min-width: 880px) {
-  .u-normal-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+@container (max-width: 879px) {
+  .p-home__grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

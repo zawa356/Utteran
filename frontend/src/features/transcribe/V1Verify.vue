@@ -104,12 +104,11 @@ async function verify() {
         <ul v-if="plan.changes.some((c) => c.action !== 'reuse')" class="text-body-2 u-notes" data-testid="v1-verify-changes">
           <li v-for="(c, i) in plan.changes.filter((x) => x.action !== 'reuse')" :key="i">{{ t(`fs.change.${c.kind}.${c.action}` as MessageKey, { id: c.id }) }}</li>
         </ul>
-        <v-alert v-if="plan.missingCredentials.length" type="warning" density="compact" data-testid="v1-verify-credential">{{ t("fs.review.credentialMissing") }}</v-alert>
+        <v-alert v-if="plan.missingCredentials.length" type="warning" data-testid="v1-verify-credential">{{ t("fs.review.credentialMissing") }}</v-alert>
         <v-checkbox
           v-if="plan.requiredAgreements.length"
           :label="t('fs.choice.agreement')"
           :model-value="state.choice.agreementAccepted"
-          density="compact"
           hide-details
           data-testid="v1-verify-agreement"
           @update:model-value="(on: boolean | null) => setup.acceptVerificationAgreement(on === true)"
@@ -129,7 +128,7 @@ async function verify() {
           <p class="text-caption">{{ t("fs.op.queuePaused") }}</p>
           <div class="u-row"><v-btn variant="outlined" :loading="state.queue.phase === 'pending'" data-testid="v1-verify-queue-resume" @click="setup.resumeDispatch()">{{ t("fs.op.queueResume") }}</v-btn></div>
         </div>
-        <v-alert v-if="op.error" type="error" density="compact" data-testid="v1-verify-op-error">{{ text("fs.opError", op.error.code) }}</v-alert>
+        <v-alert v-if="op.error" type="error" data-testid="v1-verify-op-error">{{ text("fs.opError", op.error.code) }}</v-alert>
         <SetupFailureDetails v-if="op.error || op.recoveryRequired" :op="op" testid="v1-verify-failure" />
         <div class="u-row">
           <v-btn v-if="running" variant="text" :loading="state.action.phase === 'pending'" data-testid="v1-verify-op-cancel" @click="setup.act('cancel')">{{ t("fs.op.cancel") }}</v-btn>

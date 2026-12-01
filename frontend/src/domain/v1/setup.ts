@@ -87,6 +87,21 @@ export interface SetupState {
    * `operation id + attempt id`: an answer for another operation or attempt is never shown.
    */
   report: { phase: Phase; data: SetupReport | null; error: ApiError | null; key: string | null };
+  /**
+   * #103 review P2-1: the last recovery read (`listOperations`). `error` = the server state is not
+   * known: no new setup is offered as if nothing were running; the person retries (GET only).
+   */
+  recovery: { phase: Phase; error: ApiError | null };
+  /**
+   * #103 review P2-1: the plan an operation was started from, read for DISPLAY ONLY (step targets
+   * after a reload). Never used for approval, start or retry; keyed by the operation's plan id.
+   */
+  operationPlan: { phase: Phase; plan: SetupPlan | null; error: ApiError | null; id: string | null };
+  /**
+   * #96: the first `recover()` has answered (or failed). Until then an unfinished operation may
+   * still be found on the server, so the first-run window shows neither the welcome nor "Later".
+   */
+  recovered: boolean;
 }
 
 /** The report key of an operation's newest attempt (null when it never started). */
@@ -176,6 +191,9 @@ export class SetupController {
     verifiedSettings: null,
     queue: { dispatch: null, revision: null, ahead: 0, phase: "idle", error: null },
     report: { phase: "idle", data: null, error: null, key: null },
+    recovered: false,
+    recovery: { phase: "idle", error: null },
+    operationPlan: { phase: "idle", plan: null, error: null, id: null },
   });
   private reportGeneration = 0;
   private readonly queueOwner = Symbol("setup-dispatch");
@@ -441,13 +459,16 @@ export class SetupController {
 
   /** Reload / reconnect: show the newest unfinished operation, if any (server is the truth). */
   async recover(): Promise<void> {
+    this.store.patch({ recovery: { phase: "pending", error: null } });
     try {
       const items = await this.api.listOperations();
+      this.store.patch({ recovery: { phase: "done", error: null } });
       const open = items.filter((op) => !TERMINAL_SETUP.has(op.status)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const current = this.store.get().operation;
       const pick = open[0] ?? null;
       if (pick && (!current || isTerminal(current) || current.id !== pick.id || pick.revision > current.revision || pick.status !== current.status)) {
         this.store.patch({ operation: pick, operationError: null });
+        void this.loadOperationPlan(pick);
         this.schedule();
         return;
       }
@@ -459,10 +480,50 @@ export class SetupController {
       const view = await this.api.getDefaults(done.id);
       if (view.state !== "pending") return;
       this.store.patch({ operation: done, operationError: null });
+      void this.loadOperationPlan(done);
       await this.settle(done);
     } catch (error) {
-      this.store.patch({ operationError: toApiError(error) });
+      const apiError = toApiError(error);
+      if (this.store.get().recovery.phase === "pending") this.store.patch({ recovery: { phase: "error", error: apiError } });
+      this.store.patch({ operationError: apiError });
+    } finally {
+      if (!this.store.get().recovered) this.store.patch({ recovered: true });
     }
+  }
+
+  /**
+   * True until the server confirmed whether a setup operation exists (#103 re-review P2-1): the
+   * recovery read has not answered yet, is being re-checked, or failed — and no operation is shown.
+   * Setup screens offer no new plan, start or re-verification meanwhile.
+   */
+  recoveryUnknown(): boolean {
+    const state = this.store.get();
+    return state.operation === null && state.recovery.phase !== "done";
+  }
+
+  /**
+   * Display only: the plan of a recovered operation (its step targets). The reviewed plan of this
+   * session already matches and is used as is; a failed read is shown as "not known".
+   */
+  async loadOperationPlan(op: SetupOperation): Promise<void> {
+    const state = this.store.get();
+    if (state.plan.plan?.id === op.planId) return;
+    if (state.operationPlan.id === op.planId && state.operationPlan.phase !== "error") return;
+    this.store.patch({ operationPlan: { phase: "pending", plan: null, error: null, id: op.planId } });
+    try {
+      const plan = await this.api.getPlan(op.planId);
+      if (this.store.get().operationPlan.id === op.planId) this.store.patch({ operationPlan: { phase: "done", plan, error: null, id: op.planId } });
+    } catch (error) {
+      if (this.store.get().operationPlan.id === op.planId) this.store.patch({ operationPlan: { phase: "error", plan: null, error: toApiError(error), id: op.planId } });
+    }
+  }
+
+  /** The plan for showing `op`'s steps: the reviewed plan when it matches, else the display copy. */
+  planFor(op: SetupOperation | null): SetupPlan | null {
+    if (!op) return null;
+    const state = this.store.get();
+    if (state.plan.plan?.id === op.planId) return state.plan.plan;
+    return state.operationPlan.id === op.planId ? state.operationPlan.plan : null;
   }
 
   private schedule(): void {

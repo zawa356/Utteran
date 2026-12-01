@@ -55,7 +55,7 @@ async function savePolicy() {
   <section class="u-stack" :aria-label="t('v1.lib.title')" data-testid="v1-settings" :data-lists="`${library.presets.phase}/${library.policies.phase}`">
     <!-- Preset -->
     <ErrorAlert v-if="library.presets.phase === 'error' && library.presets.error" :error="library.presets.error" testid="v1-presets-error" @retry="v1.library.loadList('preset')" />
-    <v-alert v-if="library.presets.truncated" type="warning" density="compact" data-testid="v1-presets-truncated">{{ t("v1.lib.truncated") }}</v-alert>
+    <v-alert v-if="library.presets.truncated" type="warning" data-testid="v1-presets-truncated">{{ t("v1.lib.truncated") }}</v-alert>
     <p v-if="library.presets.phase === 'done' && library.presets.items.length === 0" class="text-body-2" data-testid="v1-presets-empty">{{ t("v1.lib.presetEmpty") }}</p>
     <div class="u-row">
       <v-select
@@ -68,9 +68,9 @@ async function savePolicy() {
         data-testid="v1-preset-select"
         @update:model-value="(v: string | null) => v1.library.select('preset', v)"
       />
-      <v-btn variant="text" size="small" :loading="library.presets.phase === 'pending'" data-testid="v1-lib-reload" @click="v1.library.load()">{{ t("v1.lib.reload") }}</v-btn>
+      <v-btn variant="text" :loading="library.presets.phase === 'pending'" data-testid="v1-lib-reload" @click="v1.library.load()">{{ t("v1.lib.reload") }}</v-btn>
     </div>
-    <v-alert v-if="library.preset.ref && !library.preset.item && library.preset.missing" type="error" density="compact" data-testid="v1-preset-ref-missing">{{ t("v1.lib.refMissing", { revision: library.preset.ref.revision }) }}</v-alert>
+    <v-alert v-if="library.preset.ref && !library.preset.item && library.preset.missing" type="error" data-testid="v1-preset-ref-missing">{{ t("v1.lib.refMissing", { revision: library.preset.ref.revision }) }}</v-alert>
     <ErrorAlert v-else-if="library.preset.phase === 'error' && library.preset.error" :error="library.preset.error" :title="t('v1.lib.selectFailed')" testid="v1-preset-select-error" />
     <div v-if="preset && presetSummary" class="u-stack" data-testid="v1-preset-frozen">
       <p class="text-body-2 u-break" data-testid="v1-preset-summary">
@@ -80,16 +80,16 @@ async function savePolicy() {
         {{ presetSummary.diarization ? t("v1.lib.diarizationOn") : t("v1.lib.diarizationOff") }} · {{ presetSummary.prompt ? t("ui3.lib.promptSet") : t("ui3.lib.promptNone") }} · {{ t("ea.savedTerms", { count: presetSummary.glossary }) }}
       </p>
       <PresetManager :preset="preset" />
-      <v-alert v-if="library.preset.newerRevision !== null" type="info" density="compact" data-testid="v1-preset-newer">
+      <v-alert v-if="library.preset.newerRevision !== null" type="info" data-testid="v1-preset-newer">
         {{ t("v1.lib.newer", { revision: library.preset.newerRevision }) }}
         <template #append>
-          <v-btn variant="text" size="small" data-testid="v1-preset-adopt" @click="v1.library.adoptNewer('preset')">{{ t("v1.lib.adopt") }}</v-btn>
+          <v-btn variant="text" data-testid="v1-preset-adopt" @click="v1.library.adoptNewer('preset')">{{ t("v1.lib.adopt") }}</v-btn>
         </template>
       </v-alert>
-      <v-alert v-if="library.preset.missing" type="error" density="compact" data-testid="v1-preset-missing">{{ t("v1.lib.missing") }}</v-alert>
+      <v-alert v-if="library.preset.missing" type="error" data-testid="v1-preset-missing">{{ t("v1.lib.missing") }}</v-alert>
     </div>
     <div class="u-row">
-      <v-btn variant="outlined" size="small" data-testid="v1-preset-create-open" :disabled="library.createPreset.phase === 'pending'" @click="toggleCreatePreset">{{ t("v1.create.presetOpen") }}</v-btn>
+      <v-btn variant="outlined" data-testid="v1-preset-create-open" :disabled="library.createPreset.phase === 'pending'" @click="toggleCreatePreset">{{ t("v1.create.presetOpen") }}</v-btn>
     </div>
     <v-card v-if="presetForm.open" variant="outlined" class="pa-3 u-stack" data-testid="v1-preset-create">
       <v-text-field v-model="presetForm.name" :label="t('v1.create.name')" maxlength="120" :disabled="presetForm.confirm" autocomplete="off" hide-details="auto" data-testid="v1-preset-name" />
@@ -104,7 +104,7 @@ async function savePolicy() {
             :label="f"
             :model-value="presetForm.formats.includes(f)"
             :disabled="presetForm.confirm"
-            density="compact"
+           
             hide-details
             :data-testid="`v1-preset-format-${f}`"
             @update:model-value="(on: boolean | null) => togglePresetFormat(f, on === true)"
@@ -123,7 +123,7 @@ async function savePolicy() {
         <li v-for="i in presetIssues" :key="i">{{ t(`v1.create.issue.${i}` as MessageKey) }}</li>
       </ul>
       <template v-if="presetForm.confirm">
-        <v-alert type="info" density="compact" data-testid="v1-preset-confirm">
+        <v-alert type="info" data-testid="v1-preset-confirm">
           <p>{{ t("v1.create.confirmTitle") }}</p>
           <p class="u-break">{{ t("v1.lib.summary", { backend: presetPreview.backend, model: presetPreview.model, language: langText(presetPreview.language), formats: presetPreview.formats.join(", ") }) }}</p>
           <ul class="u-notes text-caption">
@@ -143,11 +143,11 @@ async function savePolicy() {
       <ul v-if="library.createPreset.error?.issues.length" class="text-caption u-notes" data-testid="v1-preset-create-issues">
         <li v-for="i in library.createPreset.error.issues" :key="i.path + i.code">{{ reason(i.code) }} ({{ i.path }})</li>
       </ul>
-      <v-alert v-if="library.createPreset.phase === 'unknown'" type="warning" density="compact" data-testid="v1-preset-create-unknown">
+      <v-alert v-if="library.createPreset.phase === 'unknown'" type="warning" data-testid="v1-preset-create-unknown">
         {{ t("v1.create.unknown") }}
         <template #append>
-          <v-btn variant="text" size="small" data-testid="v1-preset-create-recheck" @click="v1.library.recheckCreate('preset')">{{ t("v1.unknown.recheck") }}</v-btn>
-          <v-btn variant="text" size="small" data-testid="v1-preset-create-dismiss" @click="v1.library.dismissCreate('preset')">{{ t("v1.unknown.acknowledge") }}</v-btn>
+          <v-btn variant="text" data-testid="v1-preset-create-recheck" @click="v1.library.recheckCreate('preset')">{{ t("v1.unknown.recheck") }}</v-btn>
+          <v-btn variant="text" data-testid="v1-preset-create-dismiss" @click="v1.library.dismissCreate('preset')">{{ t("v1.unknown.acknowledge") }}</v-btn>
         </template>
       </v-alert>
     </v-card>
@@ -155,7 +155,7 @@ async function savePolicy() {
     <!-- Policy -->
     <h3 class="u-subheading">{{ t("v1.lib.policy") }}</h3>
     <ErrorAlert v-if="library.policies.phase === 'error' && library.policies.error" :error="library.policies.error" testid="v1-policies-error" @retry="v1.library.loadList('policy')" />
-    <v-alert v-if="library.policies.truncated" type="warning" density="compact" data-testid="v1-policies-truncated">{{ t("v1.lib.truncated") }}</v-alert>
+    <v-alert v-if="library.policies.truncated" type="warning" data-testid="v1-policies-truncated">{{ t("v1.lib.truncated") }}</v-alert>
     <p v-if="library.policies.phase === 'done' && library.policies.items.length === 0" class="text-body-2" data-testid="v1-policies-empty">{{ t("v1.lib.policyEmpty") }}</p>
     <v-select
       :label="t('v1.lib.policy')"
@@ -167,26 +167,26 @@ async function savePolicy() {
       data-testid="v1-policy-select"
       @update:model-value="(v: string | null) => v1.library.select('policy', v)"
     />
-    <v-alert v-if="library.policy.ref && !library.policy.item && library.policy.missing" type="error" density="compact" data-testid="v1-policy-ref-missing">{{ t("v1.lib.refMissing", { revision: library.policy.ref.revision }) }}</v-alert>
+    <v-alert v-if="library.policy.ref && !library.policy.item && library.policy.missing" type="error" data-testid="v1-policy-ref-missing">{{ t("v1.lib.refMissing", { revision: library.policy.ref.revision }) }}</v-alert>
     <ErrorAlert v-else-if="library.policy.phase === 'error' && library.policy.error" :error="library.policy.error" :title="t('v1.lib.selectFailed')" testid="v1-policy-select-error" />
     <div v-if="policy" data-testid="v1-policy-frozen">
       <p class="text-body-2 u-break">{{ t("v1.lib.itemTitle", { name: policy.name, revision: policy.revision }) }}</p>
-      <p class="text-caption">{{ t("v1.lib.policySummary", { mode: policy.mode, profiles: policy.allowedProfileIds.join(", ") || t("v1.lib.anyProfile"), fallback: policy.fallback }) }}</p>
-      <v-alert v-if="library.policy.newerRevision !== null" type="info" density="compact" data-testid="v1-policy-newer">
+      <p class="text-caption">{{ t("v1.lib.policySummary", { mode: t(`v1.lib.mode.${policy.mode}` as MessageKey), profiles: policy.allowedProfileIds.join(", ") || t("v1.lib.anyProfile"), fallback: t(`v1.lib.fallback.${policy.fallback}` as MessageKey) }) }}</p>
+      <v-alert v-if="library.policy.newerRevision !== null" type="info" data-testid="v1-policy-newer">
         {{ t("v1.lib.newer", { revision: library.policy.newerRevision }) }}
         <template #append>
-          <v-btn variant="text" size="small" @click="v1.library.adoptNewer('policy')">{{ t("v1.lib.adopt") }}</v-btn>
+          <v-btn variant="text" @click="v1.library.adoptNewer('policy')">{{ t("v1.lib.adopt") }}</v-btn>
         </template>
       </v-alert>
-      <v-alert v-if="library.policy.missing" type="error" density="compact" data-testid="v1-policy-missing">{{ t("v1.lib.missing") }}</v-alert>
+      <v-alert v-if="library.policy.missing" type="error" data-testid="v1-policy-missing">{{ t("v1.lib.missing") }}</v-alert>
     </div>
     <div class="u-row">
-      <v-btn variant="outlined" size="small" data-testid="v1-policy-create-open" @click="policyForm.open = !policyForm.open">{{ t("v1.create.policyOpen") }}</v-btn>
+      <v-btn variant="outlined" data-testid="v1-policy-create-open" @click="policyForm.open = !policyForm.open">{{ t("v1.create.policyOpen") }}</v-btn>
     </div>
     <v-card v-if="policyForm.open" variant="outlined" class="pa-3 u-stack" data-testid="v1-policy-create">
       <v-text-field v-model="policyForm.name" :label="t('v1.create.name')" maxlength="120" :disabled="policyForm.confirm" autocomplete="off" hide-details="auto" data-testid="v1-policy-name" />
       <template v-if="policyForm.confirm">
-        <v-alert type="info" density="compact" data-testid="v1-policy-confirm">{{ t("v1.create.policyContent") }}</v-alert>
+        <v-alert type="info" data-testid="v1-policy-confirm">{{ t("v1.create.policyContent") }}</v-alert>
         <div class="u-row">
           <v-btn color="primary" :loading="library.createPolicy.phase === 'pending'" :disabled="policyForm.name.trim() === '' || library.createPolicy.phase === 'unknown'" data-testid="v1-policy-save" @click="savePolicy">{{ t("v1.create.save") }}</v-btn>
           <v-btn variant="text" :disabled="library.createPolicy.phase === 'pending'" @click="policyForm.confirm = false">{{ t("v1.create.back") }}</v-btn>
@@ -196,11 +196,11 @@ async function savePolicy() {
         <v-btn variant="outlined" :disabled="policyForm.name.trim() === ''" data-testid="v1-policy-check" @click="policyForm.confirm = true">{{ t("v1.create.check") }}</v-btn>
       </div>
       <ErrorAlert v-if="library.createPolicy.phase === 'rejected' && library.createPolicy.error" :error="library.createPolicy.error" :title="t('v1.create.rejected')" testid="v1-policy-create-rejected" />
-      <v-alert v-if="library.createPolicy.phase === 'unknown'" type="warning" density="compact" data-testid="v1-policy-create-unknown">
+      <v-alert v-if="library.createPolicy.phase === 'unknown'" type="warning" data-testid="v1-policy-create-unknown">
         {{ t("v1.create.unknown") }}
         <template #append>
-          <v-btn variant="text" size="small" data-testid="v1-policy-create-recheck" @click="v1.library.recheckCreate('policy')">{{ t("v1.unknown.recheck") }}</v-btn>
-          <v-btn variant="text" size="small" @click="v1.library.dismissCreate('policy')">{{ t("v1.unknown.acknowledge") }}</v-btn>
+          <v-btn variant="text" data-testid="v1-policy-create-recheck" @click="v1.library.recheckCreate('policy')">{{ t("v1.unknown.recheck") }}</v-btn>
+          <v-btn variant="text" @click="v1.library.dismissCreate('policy')">{{ t("v1.unknown.acknowledge") }}</v-btn>
         </template>
       </v-alert>
     </v-card>

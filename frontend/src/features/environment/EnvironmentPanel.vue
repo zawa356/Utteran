@@ -83,7 +83,7 @@ const noteText = computed(() => {
   if (n.kind === "requested_unavailable") return t("env.note.requestedUnavailable", n);
   if (n.kind === "server_choice") return t("env.note.serverChoice", n);
   if (n.kind === "choose") return t("env.note.choose");
-  return t("env.note.noneUsable");
+  return t(v1Shape ? "env.note.noneUsableV1" : "env.note.noneUsable");
 });
 const noteUnchanged = computed(() => state.value.followsDefault && (note.value?.kind === "fallback" || note.value?.kind === "requested_unavailable"));
 </script>
@@ -92,11 +92,11 @@ const noteUnchanged = computed(() => state.value.followsDefault && (note.value?.
   <section class="u-stack" aria-labelledby="env-heading" data-testid="environment-panel" :data-view="view">
     <div class="u-row u-env-heading">
       <h2 id="env-heading" class="u-subheading">{{ t("env.title") }}</h2>
-      <v-chip size="small" label color="warning" variant="outlined" data-testid="env-readiness">{{ t("env.unverified") }}</v-chip>
+      <v-chip size="small" label color="warning" variant="outlined" data-testid="env-readiness">{{ t(v1Shape ? "env.unverifiedV1" : "env.unverified") }}</v-chip>
     </div>
     <div class="u-row">
       <v-select
-        :label="t('env.profile')"
+        :label="t(v1Shape ? 'env.profileV1' : 'env.profile')"
         :items="profileItems"
         :model-value="selected"
         class="u-w-md"
@@ -114,7 +114,7 @@ const noteUnchanged = computed(() => state.value.followsDefault && (note.value?.
       <v-progress-linear indeterminate color="primary" />
       <div class="text-body-2">{{ t("env.loading") }}</div>
       <div class="text-caption">{{ t("env.loadingSlow") }} {{ t("env.limit", { seconds: limitSeconds }) }}</div>
-      <div class="text-caption" data-testid="env-elapsed">{{ t("env.elapsed", { seconds: elapsed }) }}</div>
+      <div class="text-caption" data-testid="env-elapsed">{{ t(v1Shape ? "env.elapsedV1" : "env.elapsed", { seconds: elapsed }) }}</div>
     </div>
     <v-alert v-if="view === 'cancelled'" type="info" variant="tonal" role="status" data-testid="env-cancelled">
       {{ t("env.cancelled") }}
@@ -138,7 +138,7 @@ const noteUnchanged = computed(() => state.value.followsDefault && (note.value?.
       <p v-if="!v1Shape" class="text-caption">{{ t("env.unverifiedBody") }}</p>
 
       <template v-if="state.data && current">
-        <p v-if="state.data.activeProfile" class="text-body-2" data-testid="env-active">{{ t("env.active", { profile: state.data.activeProfile }) }}</p>
+        <p v-if="state.data.activeProfile" class="text-body-2" data-testid="env-active">{{ t(v1Shape ? "env.activeV1" : "env.active", { profile: state.data.activeProfile }) }}</p>
         <v-alert v-if="noteText" :type="note?.kind === 'server_choice' || note?.kind === 'choose' ? 'info' : 'warning'" variant="tonal" data-testid="env-note">
           {{ noteText }} <span v-if="noteUnchanged">{{ t("env.note.settingsUnchanged") }}</span>
         </v-alert>

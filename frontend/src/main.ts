@@ -4,6 +4,7 @@ import { aliases, mdi } from "vuetify/iconsets/mdi-svg";
 import "vuetify/styles";
 import "./styles/app.css";
 import "./styles/v1.css";
+import "./styles/freeze.css";
 import App from "./App.vue";
 import { CORE } from "./composables/core";
 import { createCore } from "./domain/core";

@@ -5,6 +5,7 @@ import { useDisplay } from "vuetify";
 import { useCore, useI18n } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
 import { TOPNAV_FOLD_WIDTH } from "../../domain/shell";
+import AboutDialog from "../settings/AboutDialog.vue";
 import LogCard from "../settings/LogCard.vue";
 
 /**
@@ -14,6 +15,8 @@ import LogCard from "../settings/LogCard.vue";
  * About box. Repair/reset tools and a diagnostics export have no safe product contract yet.
  * A menu bar when wide, one menu button when narrow (the app bar never scrolls sideways).
  */
+/** First run (#96 UX-013): the wizard is the window, so only Tools (logs) and Help stay. */
+const props = defineProps<{ firstRun?: boolean }>();
 const core = useCore();
 const { shell } = core;
 const state = useStore(shell.store);
@@ -22,8 +25,6 @@ const { t } = useI18n();
 const display = useDisplay();
 const logsOpen = ref(false);
 const aboutOpen = ref(false);
-/** The official repository, shown as text (external launch stays blocked in the app). */
-const REPOSITORY = "https://github.com/zawa356/Utteran";
 const asBar = computed(() => display.width.value >= TOPNAV_FOLD_WIDTH);
 const expert = computed(() => state.value.mode === "expert");
 
@@ -37,6 +38,12 @@ const groups = computed<Group[]>(() => {
     { action: "modeExpert", title: t("ui3.menu.viewExpert"), checked: expert.value },
   ];
   if (expert.value) view.push({ action: "resetPanes", title: t("ui3.menu.resetPanes") });
+  if (props.firstRun) {
+    return [
+      { id: "tools", title: t("ui3.menu.tools"), items: [{ action: "logs", title: t("ui3.menu.logs") }] },
+      { id: "help", title: t("ui3.menu.help"), items: [{ action: "about", title: t("ui3.menu.about") }] },
+    ];
+  }
   return [
     { id: "file", title: t("ui3.menu.file"), items: [{ action: "addFile", title: t("ui3.menu.addFile"), disabled: inputs.value.picking }] },
     { id: "view", title: t("ui3.menu.view"), items: view },
@@ -117,16 +124,7 @@ function run(action: Action) {
       <LogCard />
       <div class="u-dialog-actions"><v-btn variant="text" data-testid="menu-logs-close" @click="logsOpen = false">{{ t("common.close") }}</v-btn></div>
     </v-dialog>
-    <v-dialog v-model="aboutOpen" max-width="480" :aria-label="t('ui3.menu.about')" data-testid="menu-about-dialog">
-      <v-card :title="t('app.title')">
-        <v-card-text class="u-stack">
-          <p class="text-body-2">{{ t("ui3.about.body") }}</p>
-          <p class="text-body-2">{{ t("ui3.about.license") }}</p>
-          <p class="text-body-2 u-path" data-testid="menu-about-repository">{{ REPOSITORY }}</p>
-        </v-card-text>
-        <v-card-actions><v-spacer /><v-btn variant="text" data-testid="menu-about-close" @click="aboutOpen = false">{{ t("common.close") }}</v-btn></v-card-actions>
-      </v-card>
-    </v-dialog>
+    <AboutDialog v-model="aboutOpen" />
   </div>
 </template>
 

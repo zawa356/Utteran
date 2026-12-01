@@ -59,15 +59,15 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 <template>
   <v-dialog :model-value="open" persistent scrollable max-width="720" @keydown.esc.prevent.stop="(event: KeyboardEvent) => { if (!event.isComposing) close(); }">
     <template #activator="{ props }">
-      <v-btn v-bind="props" :disabled="!rows.length || !preset" variant="outlined" size="small" data-testid="ea-row-glossary" @click="start">{{ t("ea.rowGlossary") }}</v-btn>
+      <v-btn v-bind="props" :disabled="!rows.length || !preset" variant="outlined" data-testid="ea-row-glossary" @click="start">{{ t("ea.rowGlossary") }}</v-btn>
     </template>
     <v-card :title="t('ea.rowGlossary')">
       <v-card-text class="u-stack">
         <p>{{ t("ea.rowReplace", { count: target.length }) }}</p>
-        <v-alert v-if="mixed" type="info" density="compact">{{ t("tx.ov.mixed", { count: target.length }) }}</v-alert>
-        <v-alert v-if="changed" type="error" density="compact">{{ t("ea.rowChanged") }}</v-alert>
+        <v-alert v-if="mixed" type="info">{{ t("tx.ov.mixed", { count: target.length }) }}</v-alert>
+        <v-alert v-if="changed" type="error">{{ t("ea.rowChanged") }}</v-alert>
         <GlossaryEditor v-if="open" :terms="terms" :disabled="discard || changed" @apply="apply" @dirty="dirty = $event || changed" />
-        <v-alert v-if="discard" type="warning" density="compact">{{ t("ea.confirm.close") }}</v-alert>
+        <v-alert v-if="discard" type="warning">{{ t("ea.confirm.close") }}</v-alert>
       </v-card-text>
       <v-card-actions class="flex-wrap">
         <template v-if="discard">

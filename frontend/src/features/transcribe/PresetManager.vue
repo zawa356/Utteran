@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { mdiContentCopy, mdiDeleteOutline, mdiPencilOutline } from "@mdi/js";
 import { computed, onMounted, onUnmounted, ref, watch, nextTick, useTemplateRef } from "vue";
 import type { GlossarySupport, JsonObject, PresetV1 } from "../../api/v1Resources";
 import ErrorAlert from "../../components/ErrorAlert.vue";
@@ -168,19 +169,19 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 <template>
   <v-dialog :model-value="open" persistent scrollable max-width="720" @keydown.esc.prevent.stop="(event: KeyboardEvent) => { if (!event.isComposing) close(); }">
     <template #activator="{ props: trigger }">
-      <v-btn v-bind="trigger" size="small" variant="outlined" data-testid="ea-manage" @click="start">{{ t("ea.manage") }}</v-btn>
+      <v-btn v-bind="trigger" variant="outlined" :prepend-icon="mdiPencilOutline" data-testid="ea-manage" @click="start">{{ t("ea.manage") }}</v-btn>
     </template>
-    <v-card :title="t('ea.manage')" data-testid="ea-manager">
+    <!-- #96: the prototype's preset dialogs (settings/PresetManager.vue) on the real E-A contract. -->
+    <v-card variant="elevated" :title="t('ea.manage')" :subtitle="`${base.id} · r${base.revision}`" data-testid="ea-manager">
       <v-card-text class="u-stack">
-        <p class="text-caption u-break">{{ base.id }} · r{{ base.revision }}</p>
-        <v-alert v-if="notice" :type="notice === 'saved' || notice === 'deleted' ? 'info' : 'warning'" density="compact" role="status">{{ t(`ea.notice.${notice}`) }}</v-alert>
+        <v-alert v-if="notice" :type="notice === 'saved' || notice === 'deleted' ? 'success' : 'warning'" variant="outlined" role="status">{{ t(`ea.notice.${notice}`) }}</v-alert>
         <ErrorAlert v-if="error" :error="error" />
-        <ul v-if="error?.issues.length" class="text-caption u-notes">
+        <ul v-if="error?.issues.length" class="text-body-medium p-bullets">
           <li v-for="item in error.issues" :key="item.path + item.code">{{ issue(item) }}</li>
         </ul>
-        <v-alert v-if="remoteMissing" type="warning" density="compact">{{ t("ea.recover") }}</v-alert>
+        <v-alert v-if="remoteMissing" type="warning" variant="outlined">{{ t("ea.recover") }}</v-alert>
         <ErrorAlert v-if="library.createPreset.phase === 'rejected' && library.createPreset.error" :error="library.createPreset.error" />
-        <v-alert v-if="library.createPreset.phase === 'unknown'" type="warning" density="compact">
+        <v-alert v-if="library.createPreset.phase === 'unknown'" type="warning" variant="outlined">
           {{ t("v1.create.unknown") }}
           <v-btn variant="text" :disabled="blocked" @click="v1.library.recheckCreate('preset').then(ok => { if (ok) open = false; })">{{ t("v1.unknown.recheck") }}</v-btn>
           <v-btn variant="text" :disabled="blocked" @click="v1.library.dismissCreate('preset')">{{ t("v1.unknown.acknowledge") }}</v-btn>
@@ -192,7 +193,7 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
           <v-btn v-if="!action" :disabled="blocked" variant="outlined" @click="action = 'useLatest'">{{ t("ea.discardOptions") }}</v-btn>
         </template>
         <v-text-field v-model="name" :label="t('ea.projectName')" maxlength="120" autocomplete="off" :disabled="!editable" data-testid="ea-name" />
-        <p v-if="glossarySupport" class="text-caption" role="status">{{ t(`ea.support.${glossarySupport}`) }}</p>
+        <p v-if="glossarySupport" class="text-body-small" role="status">{{ t(`ea.support.${glossarySupport}`) }}</p>
         <GlossaryEditor v-if="open" :key="glossaryVersion" :terms="terms" :disabled="!editable" @apply="terms = $event" @dirty="glossaryDirty = $event" />
         <v-expansion-panels>
           <v-expansion-panel :title="t('ea.settings')">
@@ -201,18 +202,20 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
             </v-expansion-panel-text>
           </v-expansion-panel>
         </v-expansion-panels>
-        <v-alert v-if="action" type="warning" density="compact" role="status">{{ t(`ea.confirm.${action}`) }}</v-alert>
+        <v-alert v-if="action" type="warning" variant="outlined" role="status">{{ t(`ea.confirm.${action}`) }}</v-alert>
       </v-card-text>
       <v-card-actions class="flex-wrap">
         <template v-if="action">
-          <v-btn ref="cancel" :disabled="blocked" @click="action = null">{{ t("v1.create.back") }}</v-btn>
-          <v-btn color="primary" :disabled="blocked" data-testid="ea-confirm" @click="confirm">{{ t(`ea.${action}`) }}</v-btn>
+          <v-spacer />
+          <v-btn ref="cancel" variant="text" :disabled="blocked" @click="action = null">{{ t("v1.create.back") }}</v-btn>
+          <v-btn :color="action === 'delete' ? 'error' : 'primary'" variant="tonal" :disabled="blocked" data-testid="ea-confirm" @click="confirm">{{ t(`ea.${action}`) }}</v-btn>
         </template>
         <template v-else>
-          <v-btn :disabled="blocked" @click="close">{{ t("ea.close") }}</v-btn>
-          <v-btn :disabled="!editable || !canSave || library.createPreset.phase === 'unknown'" data-testid="ea-duplicate" @click="action = 'duplicate'">{{ t("ea.duplicate") }}</v-btn>
-          <v-btn :disabled="!editable || remoteMissing || !canSave || !dirty || notice === 'saved' || latest !== null" color="primary" data-testid="ea-revise" @click="action = 'revise'">{{ t("ea.revise") }}</v-btn>
-          <v-btn :disabled="!editable || remoteMissing || notice === 'saved' || latest !== null" data-testid="ea-delete" @click="action = 'delete'">{{ t("ea.delete") }}</v-btn>
+          <v-btn variant="text" :prepend-icon="mdiDeleteOutline" :disabled="!editable || remoteMissing || notice === 'saved' || latest !== null" data-testid="ea-delete" @click="action = 'delete'">{{ t("ea.delete") }}</v-btn>
+          <v-btn variant="text" :prepend-icon="mdiContentCopy" :disabled="!editable || !canSave || library.createPreset.phase === 'unknown'" data-testid="ea-duplicate" @click="action = 'duplicate'">{{ t("ea.duplicate") }}</v-btn>
+          <v-spacer />
+          <v-btn variant="text" :disabled="blocked" @click="close">{{ t("ea.close") }}</v-btn>
+          <v-btn :disabled="!editable || remoteMissing || !canSave || !dirty || notice === 'saved' || latest !== null" color="primary" variant="tonal" data-testid="ea-revise" @click="action = 'revise'">{{ t("ea.revise") }}</v-btn>
         </template>
       </v-card-actions>
     </v-card>

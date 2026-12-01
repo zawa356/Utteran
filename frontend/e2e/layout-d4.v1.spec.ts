@@ -68,6 +68,15 @@ test("D4-A keeps drafts and bounded separator widths through switches", async ({
   await expect(typed).toHaveValue("/synthetic/draft.wav");
   const handle = app.getByTestId("resize-inputs");
   await expect(handle).toBeVisible();
+  // The sidebar slides in after the mode switch and narrows the pane area; key steps are measured
+  // against the settled width (the separator's range stops changing).
+  let previous = "";
+  await expect.poll(async () => {
+    const now = (await handle.getAttribute("aria-valuemax")) ?? "";
+    const stable = now !== "" && now === previous;
+    previous = now;
+    return stable;
+  }, { intervals: [150] }).toBe(true);
   await handle.press("Home");
   await expect(handle).toHaveAttribute("aria-valuenow", "260");
   await handle.press("ArrowRight");
