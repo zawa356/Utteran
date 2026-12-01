@@ -1,5 +1,11 @@
 # AI 作業状態
 
+## #101 Setup失敗の恒久修正（2026-12-01、PR #102、0.1.72据え置き）
+
+- オーナー承認の[作業指示](https://github.com/zawa356/Utteran/pull/102#issuecomment-7296296455)。基点 `5ec9d51`、branch `claude/setup-diagnostics`（Draft #102、base `claude/ui-design-recovery`）。
+- 根本原因: private whisper.cpp の VAD 引数だけ `Path.resolve()` 済みの綴りを未解決の TEMP root で `relative_to` していた（8.3短縮名・junction・symlink TMPDIRで失敗）。同一root相対＋解決形同士の配下検証に修正。`invalid_records=1` は community-1 識別子の `<long>` 秘匿化が原因の別件で、同じPRの診断側で限定修正。
+- [正本 §9](docs/architecture/ui3/setup-diagnostics.md)。Linux で symlink 別名の実再現、Windows の短縮名・junction は Windows CI（作れなければ NOT_RUN skip）。元の TEMP での Windows Intel 実機 Setup・実音声文字起こしは NOT_RUN（§9.5 手順で実機担当へ引継ぎ）。#101 未クローズ、#100 の解除判定はオーナー。Design Freeze UI 移植（#96）は未着手。
+
 ## Intel Windows実機受入（2026-11-26〜28、0.1.72・CONDITIONAL）
 
 - #22のIntel実機指示、Draft #95 / `codex/windows-integration-acceptance`。開始HEAD `4d07f07`。専用領域のArc 140TでVulkan＋XPU、ASR単独、OpenVINO＋Vulkan、OpenVINO＋CPU decoder、Vulkan＋CPU話者分離、CPU＋CPU話者分離の実B4/B3を確認。GUI B7・5形式・重複発話・6分・running取消retry・IMEも確認した。

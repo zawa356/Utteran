@@ -42,6 +42,8 @@ class SetupComponents:
     work_dir: Path | None = None
     # F-B: read-only diagnostics (OS / VC++ / runtime probe). Optional: tests may omit it.
     diagnostics: Any = None
+    # #101: private per-attempt setup diagnostics (setup_trace.SetupLog). Optional.
+    log: Any = None
 
 
 class RuntimeStateError(Exception):
@@ -171,6 +173,7 @@ class JobRuntime:
                         runner=self.setup.runner,
                         lease_seconds=self.lease_seconds,
                         work_dir=self.setup.work_dir,
+                        diagnostics=self.setup.log,
                     )
                 dispatcher = JobDispatcher(
                     store,

@@ -8,6 +8,7 @@ import {
   type SetupApproval,
   type SetupOperation,
   type SetupPlan,
+  type SetupReport,
   TERMINAL_SETUP,
 } from "../../api/setup";
 import type { JsonObject, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v1Resources";
@@ -81,6 +82,17 @@ export interface SetupState {
    * queued setup waits until the person resumes dispatch (which also lets waiting jobs run).
    */
   queue: { dispatch: "running" | "paused" | null; revision: number | null; ahead: number; phase: Phase; error: ApiError | null };
+  /**
+   * #101: the private failure report, loaded only when the person opens the details. `key` is
+   * `operation id + attempt id`: an answer for another operation or attempt is never shown.
+   */
+  report: { phase: Phase; data: SetupReport | null; error: ApiError | null; key: string | null };
+}
+
+/** The report key of an operation's newest attempt (null when it never started). */
+export function reportKey(op: SetupOperation | null): string | null {
+  if (!op) return null;
+  return `${op.id}:${op.attempts.at(-1)?.id ?? "none"}`;
 }
 
 const idle = { phase: "idle", error: null } as const;
@@ -163,7 +175,9 @@ export class SetupController {
     readiness: { phase: "idle", data: null, error: null, key: null },
     verifiedSettings: null,
     queue: { dispatch: null, revision: null, ahead: 0, phase: "idle", error: null },
+    report: { phase: "idle", data: null, error: null, key: null },
   });
+  private reportGeneration = 0;
   private readonly queueOwner = Symbol("setup-dispatch");
   private timer: ReturnType<typeof setTimeout> | null = null;
   private diagTimer: ReturnType<typeof setTimeout> | null = null;
@@ -627,9 +641,39 @@ export class SetupController {
     }
   }
 
+  /**
+   * GET the failure report of the shown operation's newest attempt (#101). Read only: it never
+   * retries, resumes or probes. A late answer for an operation/attempt no longer shown is dropped.
+   */
+  async loadReport(): Promise<void> {
+    const op = this.store.get().operation;
+    const key = reportKey(op);
+    if (!op || key === null) return;
+    const attempt = op.attempts.at(-1)?.id ?? null;
+    const generation = ++this.reportGeneration;
+    this.store.patch({ report: { phase: "pending", data: null, error: null, key } });
+    try {
+      const data = await this.api.getReport(op.id, attempt);
+      if (generation !== this.reportGeneration || reportKey(this.store.get().operation) !== key) return;
+      if (data.operationId !== op.id || data.attemptId !== attempt) throw new Error("report for another attempt");
+      this.store.patch({ report: { phase: "done", data, error: null, key } });
+    } catch (error) {
+      if (generation !== this.reportGeneration) return;
+      this.store.patch({ report: { phase: "error", data: null, error: toApiError(error), key } });
+    }
+  }
+
   dismissResult(): void {
     if (!isTerminal(this.store.get().operation) || this.startUnknown()) return;
-    this.store.patch({ operation: null, operationError: null, action: idle, defaults: idle, mode: this.store.get().mode === "verify" ? "standard" : this.store.get().mode });
+    this.reportGeneration += 1;
+    this.store.patch({
+      operation: null,
+      operationError: null,
+      action: idle,
+      defaults: idle,
+      report: { phase: "idle", data: null, error: null, key: null },
+      mode: this.store.get().mode === "verify" ? "standard" : this.store.get().mode,
+    });
     this.verifyTarget = null;
     this.resetPlan();
   }

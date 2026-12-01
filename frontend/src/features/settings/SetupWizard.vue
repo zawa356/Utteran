@@ -3,6 +3,7 @@ import { mdiArrowLeft, mdiArrowRight } from "@mdi/js";
 import { computed, onMounted, ref, watch } from "vue";
 import type { ProfileKind, StepProgressView } from "../../api/setup";
 import ErrorAlert from "../../components/ErrorAlert.vue";
+import SetupFailureDetails from "./SetupFailureDetails.vue";
 import { useCore, useI18n } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
 import { ASR_MODELS, isTerminal, nativeProfile, NATIVE_MODELS, readinessKey, VERIFIABLE_PROFILES, verifyRefusal, WORKER_MODELS, type NativeVariant, type DiarizationDevice } from "../../domain/v1/setup";
@@ -502,6 +503,7 @@ onMounted(() => {
           </ul>
           <v-alert v-if="op.error" type="error" density="compact" data-testid="fsetup-op-error">{{ text("fs.opError", op.error.code) }}</v-alert>
           <v-alert v-if="op.recoveryRequired" type="warning" density="compact" data-testid="fsetup-op-recovery">{{ t("fs.op.recovery") }}</v-alert>
+          <SetupFailureDetails v-if="op.error || op.recoveryRequired || op.status === 'interrupted'" :op="op" testid="fsetup-failure" />
           <div class="u-row">
             <v-btn v-if="['queued', 'running', 'waiting_user', 'interrupted'].includes(op.status)" variant="outlined" :loading="state.action.phase === 'pending'" data-testid="fsetup-cancel" @click="setup.act('cancel')">
               {{ t("fs.op.cancel") }}

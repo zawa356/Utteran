@@ -1221,3 +1221,19 @@ class SetupControlStore(JobControlStore):
                     (operation_id,),
                 )
             ]
+
+    def attempt_journal(self, operation_id: str) -> list[tuple[Any, ...]]:
+        """#101 private read for the local failure report (never B9/SSE/sync).
+
+        ``(attempt_id, step_id, event, exit_code, detail, recorded_at)`` in journal order.
+        Child PID / start identity are not returned.
+        """
+        with self._transaction(write=False) as db:
+            return [
+                tuple(row)
+                for row in db.execute(
+                    "SELECT attempt_id, step_id, event, exit_code, detail, recorded_at "
+                    "FROM setup_step_journal WHERE operation_id = ? ORDER BY seq LIMIT 20000",
+                    (operation_id,),
+                )
+            ]

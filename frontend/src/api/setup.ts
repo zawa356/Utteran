@@ -16,6 +16,7 @@ import type { JsonObject } from "./v1Resources";
 export const SETUP_WRITE_TIMEOUT_MS = 30_000;
 const PLAN_ID = /^plan_[0-9a-f]{32}$/;
 const SETUP_ID = /^setup_[0-9a-f]{32}$/;
+const ATTEMPT_ID = /^att_[0-9a-f]{32}$/;
 
 export const PROFILE_KINDS = ["cpu", "cuda", "intel", "vulkan"] as const;
 export type ProfileKind = (typeof PROFILE_KINDS)[number];
@@ -100,11 +101,146 @@ export interface SetupOperation {
   reasonCode: string;
   waitingReason: string | null;
   attemptNumber: number | null;
+  /** Attempt IDs (oldest first); the newest selects the private failure report (#101). */
+  attempts: { id: string; number: number }[];
   steps: StepProgressView[];
   retryOf: string | null;
   error: { code: string; stepId: string | null } | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * #101: private failure report of one attempt (`GET /setup-operations/{id}/report`). Every
+ * text field was redacted and bounded on the server; nothing here is a path, token or output
+ * body. Shown only on request (details) and copied only on an explicit action.
+ */
+export interface SetupReportStep {
+  stepId: string;
+  kind: string;
+  target: string | null;
+  status: string;
+  reasonCode: string | null;
+  exitCode: number | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationMs: number | null;
+}
+export interface SetupReportFailure {
+  stepId: string | null;
+  stepKind: string | null;
+  cause: string;
+  errorCode: string | null;
+  reasonCode: string | null;
+  childOutcome: string | null;
+  evidence: string | null;
+  stage: string | null;
+  exitCode: number | null;
+  exitObserved: "exited" | "not_observed" | "not_launched" | "not_applicable";
+  exceptionTypes: string[];
+  detail: string | null;
+  issues: string[];
+  outputSummary: string[];
+}
+export interface SetupReport {
+  operationId: string;
+  revision: number;
+  profileKind: ProfileKind;
+  status: string;
+  attemptId: string | null;
+  attemptNumber: number | null;
+  attempts: { id: string; number: number }[];
+  startedAt: string | null;
+  endedAt: string | null;
+  durationMs: number | null;
+  failure: SetupReportFailure | null;
+  steps: SetupReportStep[];
+  execution: Record<string, string | number | boolean | null> | null;
+  stages: { name: string; status: "ok" | "failed"; durationMs: number }[];
+  log: { state: "available" | "missing" | "partial" | "unavailable" | "disabled"; file: string | null; debug: boolean; writeFailures: number; invalidRecords: number };
+  generatedAt: string;
+}
+
+function exitCode(value: unknown, where: string): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new ShapeError(where);
+  return value;
+}
+function strings(value: unknown, where: string): string[] {
+  return list(value, where).map((x, i) => str(x, `${where}[${i}]`));
+}
+
+export function parseReport(raw: unknown): SetupReport {
+  const r = record(raw, "report");
+  version(r, "report");
+  const f = r.failure === null ? null : record(r.failure, "report.failure");
+  const log = record(r.log, "report.log");
+  const execution = r.execution === null ? null : record(r.execution, "report.execution");
+  const exec: Record<string, string | number | boolean | null> | null = execution && {};
+  if (execution && exec) {
+    for (const [key, value] of Object.entries(execution)) {
+      if (value === null || typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isSafeInteger(value))) exec[key] = value;
+      else throw new ShapeError(`report.execution.${key}`);
+    }
+  }
+  return {
+    operationId: match(r.operation_id, SETUP_ID, "report.operation_id"),
+    revision: int(r.revision, "report.revision"),
+    profileKind: oneOf(r.profile_kind, PROFILE_KINDS, "report.profile_kind"),
+    status: str(r.status, "report.status"),
+    attemptId: r.attempt_id === null ? null : match(r.attempt_id, ATTEMPT_ID, "report.attempt_id"),
+    attemptNumber: optInt(r.attempt_number, "report.attempt_number"),
+    attempts: list(r.attempts, "report.attempts").map((item, i) => {
+      const a = record(item, `report.attempts[${i}]`);
+      return { id: match(a.id, ATTEMPT_ID, "attempt.id"), number: int(a.number, "attempt.number") };
+    }),
+    startedAt: optStr(r.started_at),
+    endedAt: optStr(r.ended_at),
+    durationMs: optInt(r.duration_ms, "report.duration_ms"),
+    failure: f && {
+      stepId: optStr(f.step_id),
+      stepKind: optStr(f.step_kind),
+      cause: str(f.cause, "failure.cause"),
+      errorCode: optStr(f.error_code),
+      reasonCode: optStr(f.reason_code),
+      childOutcome: optStr(f.child_outcome),
+      evidence: optStr(f.evidence),
+      stage: optStr(f.stage),
+      exitCode: exitCode(f.exit_code, "failure.exit_code"),
+      exitObserved: oneOf(f.exit_observed, ["exited", "not_observed", "not_launched", "not_applicable"] as const, "failure.exit_observed"),
+      exceptionTypes: strings(f.exception_types, "failure.exception_types"),
+      detail: optStr(f.detail),
+      issues: strings(f.issues, "failure.issues"),
+      outputSummary: strings(f.output_summary, "failure.output_summary"),
+    },
+    steps: list(r.steps, "report.steps").map((item, i) => {
+      const s = record(item, `report.steps[${i}]`);
+      return {
+        stepId: str(s.step_id, "step.id"),
+        kind: str(s.kind, "step.kind"),
+        target: optStr(s.target),
+        status: str(s.status, "step.status"),
+        reasonCode: optStr(s.reason_code),
+        exitCode: exitCode(s.exit_code, "step.exit_code"),
+        startedAt: optStr(s.started_at),
+        endedAt: optStr(s.ended_at),
+        durationMs: optInt(s.duration_ms, "step.duration_ms"),
+      };
+    }),
+    execution: exec,
+    stages: list(r.stages, "report.stages").map((item, i) => {
+      const s = record(item, `report.stages[${i}]`);
+      return { name: str(s.name, "stage.name"), status: oneOf(s.status, ["ok", "failed"] as const, "stage.status"), durationMs: int(s.duration_ms, "stage.duration") };
+    }),
+    log: {
+      state: oneOf(log.state, ["available", "missing", "partial", "unavailable", "disabled"] as const, "log.state"),
+      file: optStr(log.file),
+      debug: bool(log.debug, "log.debug"),
+      writeFailures: int(log.write_failures, "log.write_failures"),
+      invalidRecords: int(log.invalid_records, "log.invalid_records"),
+    },
+    generatedAt: str(r.generated_at, "report.generated_at"),
+  };
 }
 
 export interface ReadinessCandidate {
@@ -267,6 +403,10 @@ export function parseOperation(raw: unknown): SetupOperation {
     reasonCode: str(r.reason_code, "operation.reason_code"),
     waitingReason: optStr(r.waiting_reason),
     attemptNumber: optInt(r.attempt_number, "operation.attempt_number"),
+    attempts: (r.attempts === undefined ? [] : list(r.attempts, "operation.attempts")).map((item, i) => {
+      const a = record(item, `operation.attempts[${i}]`);
+      return { id: match(a.id, ATTEMPT_ID, "attempt.id"), number: int(a.number, "attempt.number") };
+    }),
     steps: list(r.steps, "operation.steps").map((item, i) => {
       const s = record(item, `operation.steps[${i}]`);
       const evidence = s.evidence === null ? null : record(s.evidence, "step.evidence");
@@ -330,6 +470,8 @@ export interface SetupApi {
   readiness(body: JsonObject, signal?: AbortSignal): Promise<Readiness>;
   /** GET: read only. */
   getDefaults(operationId: string): Promise<SetupDefaults>;
+  /** GET: read only (#101). Never starts, retries or probes anything. */
+  getReport(operationId: string, attemptId: string | null, signal?: AbortSignal): Promise<SetupReport>;
   /** POST: idempotent on the server (one transaction keyed by the plan); safe to repeat. */
   applyDefaults(operationId: string): Promise<SetupDefaults>;
 }
@@ -401,6 +543,10 @@ export function createSetupApi(http: HttpClient): SetupApi {
       return items;
     },
     act: (op, action, intent) => write(`${opPath(op.id)}/${action}`, intent, parseOperation, { "If-Match": ifMatch(op.revision) }),
+    async getReport(id, attemptId, signal) {
+      if (attemptId !== null && !ATTEMPT_ID.test(attemptId)) throw new ShapeError("attempt id");
+      return (await http.request({ method: "GET", path: `${opPath(id)}/report`, query: { attempt_id: attemptId }, signal }, parseReport)).data;
+    },
     async getDefaults(id) {
       return (await http.request({ method: "GET", path: `${opPath(id)}/defaults` }, parseDefaults)).data;
     },

@@ -185,6 +185,7 @@ class WhisperCppBackend(ASRBackend):
             temporary_path = Path(temporary)
             output_prefix = temporary_path / "result"
             staged_model = _stage_model(self._model_path, temporary_path / "model")
+            staged_vad: Path | None = None
             run_settings = self.settings
             if run_settings.vad:
                 if self._private_model is None:
@@ -211,7 +212,7 @@ class WhisperCppBackend(ASRBackend):
             if private:
                 staged_audio = temporary_path / "audio.wav"
                 _link_or_copy(audio_path, staged_audio)
-                staged_model = staged_model.relative_to(temporary_path)
+                staged_model = _private_relative(staged_model, temporary_path)
             command = build_command(
                 self._executable,
                 staged_model,
@@ -225,8 +226,14 @@ class WhisperCppBackend(ASRBackend):
             if private and self._variant == "openvino":
                 command.append("--no-gpu")
             if private and "--vad-model" in command:
+                # #101: build_command() resolves the VAD path (symlinks, Windows 8.3 short
+                # names, junctions), so its absolute form may not share the lexical TEMP
+                # root of the other staged children. Bind the staged file we created to the
+                # same root instead of deriving the argument from the resolved spelling.
+                if staged_vad is None:
+                    raise BackendUnavailableError("private staging path outside root")
                 index = command.index("--vad-model") + 1
-                command[index] = str(Path(command[index]).relative_to(temporary_path))
+                command[index] = str(_private_relative(staged_vad, temporary_path))
             try:
                 if private:
                     stderr = _run_process(
@@ -475,19 +482,31 @@ def _private_route(stderr: str, variant: str) -> tuple[str, str]:
         "openvino": ("openvino-gpu", "cpu"),
     }[variant]
     if route != expected:
-        raise BackendUnavailableError("native route unverified")
+        # Fixed vocabulary only (#101): observed vs expected route and marker counts.
+        raise BackendUnavailableError(
+            f"native route unverified (observed={encoder}/{decoder}, "
+            f"expected={expected[0]}/{expected[1]}, encoder_markers={len(encoders)}, "
+            f"decoder_markers={len(decoders)})"
+        )
     if "vulkan" in expected:
         from utteran.capabilities.fingerprints import windows_display_adapter
 
         devices = re.findall(r"^utteran device Vulkan0\|(.+)$", stderr, re.MULTILINE)
         adapter = windows_display_adapter()
-        if (
-            "utteran gpu count 1" not in stderr.splitlines()
-            or len(devices) != 1
-            or adapter is None
-            or devices[0].casefold().strip() != adapter[0].casefold().strip()
-        ):
-            raise BackendUnavailableError("Vulkan device identity unverified")
+        counts = re.findall(r"^utteran gpu count (\d{1,3})$", stderr, re.MULTILINE)
+        name_match = (
+            len(devices) == 1
+            and adapter is not None
+            and devices[0].casefold().strip() == adapter[0].casefold().strip()
+        )
+        if "utteran gpu count 1" not in stderr.splitlines() or not name_match:
+            # Counts and booleans only; adapter names are not repeated here (#101).
+            raise BackendUnavailableError(
+                "Vulkan device identity unverified ("
+                f"gpu_count={counts[0] if len(counts) == 1 else 'unknown'}, "
+                f"vulkan_devices={len(devices)}, windows_adapter={adapter is not None}, "
+                f"name_match={name_match})"
+            )
     return route
 
 
@@ -606,7 +625,11 @@ def _run_process(
                 word in detail for word in ("out of memory", "out_of_device_memory", "bad_alloc")
             ):
                 raise VramExhaustedError("native inference ran out of memory")
-            raise BackendUnavailableError("native inference failed")
+            # Exit code and the count of private marker lines only (#101); the native
+            # stderr itself stays filtered (no recognition text, no path).
+            raise BackendUnavailableError(
+                f"native inference failed (exit={process.returncode}, markers={len(captured)})"
+            )
         return stderr
     write_raw_subprocess_log("whisper-cpp", stderr)
     if variant in {"openvino", "openvino_vulkan"}:
@@ -655,6 +678,40 @@ def _stage_model(source: Path, directory: Path) -> Path:
         if companion.is_file():
             _link_or_copy(companion, directory / companion.name)
     return destination
+
+
+def _private_relative(path: Path, root: Path) -> Path:
+    """Return ``path`` as a relative argument bound to the private staging ``root`` (#101).
+
+    ``path`` must be a child that was built from ``root`` itself (same spelling, no
+    ``..``), and it must also be physically inside ``root`` once both are resolved with
+    the same mechanism (so a symlinked/junctioned staging directory or file that points
+    outside is refused). Comparing the two resolved forms - never a resolved child with an
+    unresolved root - keeps Windows short/long names, Unicode TEMP and symlinked TMPDIR
+    equivalent. The error text is fixed: no path is repeated.
+    """
+    try:
+        relative = path.relative_to(root)
+        if (
+            relative.is_absolute()
+            or relative.anchor
+            or not relative.parts
+            or any(part in {"", ".", ".."} for part in relative.parts)
+        ):
+            raise ValueError
+        candidate = root / relative
+        real_root = root.resolve(strict=True)
+        real = candidate.resolve(strict=True)
+        if (
+            candidate.is_symlink()
+            or not real.is_file()
+            or real.relative_to(real_root) != relative
+            or not os.path.samefile(candidate, path)
+        ):
+            raise ValueError
+    except (OSError, ValueError, RuntimeError):
+        raise BackendUnavailableError("private staging path outside root") from None
+    return relative
 
 
 def _link_or_copy(source: Path, destination: Path) -> None:

@@ -38,6 +38,7 @@ from utteran_settings.inheritance import safe_contract_issues
 T = TypeVar("T")
 _PLAN_ID = re.compile(r"plan_[0-9a-f]{32}")
 _SETUP_ID = re.compile(r"setup_[0-9a-f]{32}")
+_ATTEMPT_ID = re.compile(r"att_[0-9a-f]{32}")
 
 
 class SetupApiError(Exception):
@@ -293,6 +294,20 @@ def register_setup_routes(app: FastAPI, runtime: JobRuntime) -> None:
         identifier = setup_id_of(operation_id)
         view = await call(lambda: store().get_setup(identifier))
         return json(200, view.to_wire(), {"ETag": f'"{view.revision}"'})
+
+    @app.get("/setup-operations/{operation_id}/report")
+    async def get_report(operation_id: str, request: Request) -> Response:
+        # #101: private failure report of one attempt (read only: no write, no probe, no
+        # child). Same session authentication as every v1 route; fixed DTO; no path.
+        from utteran_gui.setup_report import build_report
+
+        identifier = setup_id_of(operation_id)
+        attempt = request.query_params.get("attempt_id")
+        if attempt is not None and not _ATTEMPT_ID.fullmatch(attempt):
+            raise SetupApiError("resource_not_found", 404)
+        log = runtime.setup.log if runtime.setup is not None else None
+        view = await call(lambda: build_report(store(), log, identifier, attempt))
+        return json(200, view, {"Cache-Control": "no-store"})
 
     @app.get("/setup-operations/{operation_id}/defaults")
     async def get_defaults(operation_id: str) -> Response:

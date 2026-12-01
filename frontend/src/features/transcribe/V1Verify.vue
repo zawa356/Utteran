@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import type { JsonObject } from "../../api/v1Resources";
 import type { ProfileKind } from "../../api/setup";
 import ErrorAlert from "../../components/ErrorAlert.vue";
+import SetupFailureDetails from "../settings/SetupFailureDetails.vue";
 import { useCodeText, useV1 } from "../../composables/v1";
 import { useStore } from "../../composables/useStore";
 import { canonical } from "../../domain/v1/settings";
@@ -129,6 +130,7 @@ async function verify() {
           <div class="u-row"><v-btn variant="outlined" :loading="state.queue.phase === 'pending'" data-testid="v1-verify-queue-resume" @click="setup.resumeDispatch()">{{ t("fs.op.queueResume") }}</v-btn></div>
         </div>
         <v-alert v-if="op.error" type="error" density="compact" data-testid="v1-verify-op-error">{{ text("fs.opError", op.error.code) }}</v-alert>
+        <SetupFailureDetails v-if="op.error || op.recoveryRequired" :op="op" testid="v1-verify-failure" />
         <div class="u-row">
           <v-btn v-if="running" variant="text" :loading="state.action.phase === 'pending'" data-testid="v1-verify-op-cancel" @click="setup.act('cancel')">{{ t("fs.op.cancel") }}</v-btn>
           <v-btn v-if="['failed', 'cancelled'].includes(op.status)" variant="outlined" :loading="state.action.phase === 'pending'" data-testid="v1-verify-retry" @click="setup.act('retry')">{{ t("fs.op.retry") }}</v-btn>
