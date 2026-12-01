@@ -15,17 +15,18 @@ test.use({ setupE2e: true });
 
 const trigger = (root: string, name: string) => writeFileSync(`${root}/setup/${name}`, "x");
 
+/** #96: the Setup page's "Set up…" opens the wizard on the environment step. */
 async function openSetup(app: Page): Promise<void> {
   await app.getByTestId("nav-setup").click();
-  await expect(app.getByTestId("fsetup")).toBeVisible();
+  await app.getByTestId("env-setup").click();
+  await expect(app.getByTestId("fsetup")).toHaveAttribute("data-step", "environment");
 }
 
 async function planAndStart(app: Page): Promise<void> {
-  await app.getByTestId("fsetup-step-environment").click();
   await app.getByTestId("fsetup-detect").click();
   await expect(app.getByTestId("fsetup-recommendation")).toBeVisible();
   await expect(app.getByTestId("fsetup-detecting")).toHaveCount(0);
-  await app.getByTestId("fsetup-step-features").click();
+  await app.getByTestId("fsetup-next").click();
   await app.getByTestId("fsetup-plan").click();
   await app.getByTestId("fsetup-start").click();
   await expect(app.getByTestId("fsetup-operation")).toBeVisible();
@@ -56,14 +57,16 @@ test("D-01 failed verification: short failed step, details on request, copy, loc
   await planAndStart(app);
   await ended(app, "failed");
   // Short: the failed step and the concise message; nothing internal until asked.
-  await expect(app.getByTestId("fsetup-op-error")).toContainText("簡易試験");
-  await expect(app.getByTestId("fsetup-failure-summary")).toContainText("実行の検証");
+  // UX-024: the heading names the failed step; the failure details do not repeat it.
+  await expect(app.getByTestId("fsetup-op-status")).toHaveText("簡易試験に失敗しました");
+  await expect(app.getByTestId("fsetup-op-error")).toContainText("GPU ドライバー");
+  await expect(app.getByTestId("fsetup-failure-summary")).toHaveCount(0);
   await expect(app.getByTestId("fsetup-failure-body")).toBeHidden();
   expect(seen.some((s) => s.endsWith("/report"))).toBe(false);
 
   await app.getByTestId("fsetup-failure-open").click();
   await expect(app.getByTestId("fsetup-failure-cause")).toContainText("推論エンジンを利用できませんでした");
-  await expect(app.getByTestId("fsetup-failure-cause")).toContainText("whisper.cpp の推論");
+  await expect(app.getByTestId("fsetup-failure-stage")).toContainText("whisper.cpp の推論");
   await expect(app.getByTestId("fsetup-failure-hint")).toContainText("GPU ドライバー");
   await expect(app.getByTestId("fsetup-failure-outcome")).toHaveText("backend_unavailable");
   await expect(app.getByTestId("fsetup-failure-detail")).toContainText("native inference failed (exit=3, markers=2)");
@@ -109,7 +112,7 @@ test("D-02 a real failing venv child: exit code and the redacted error line, in 
   await openSetup(app);
   await planAndStart(app);
   await ended(app, "failed");
-  await expect(app.getByTestId("fsetup-failure-summary")).toContainText("Failed step:");
+  await expect(app.getByTestId("fsetup-op-status")).toHaveText("Prepare the runtime failed");
   await app.getByTestId("fsetup-failure-open").click();
   await expect(app.getByTestId("fsetup-failure-cause")).toContainText("A process ended with an error.");
   await expect(app.getByTestId("fsetup-failure-exit")).toHaveText("2");
@@ -150,7 +153,7 @@ test("D-04 V1Verify: a failed verification of changed settings shows its own det
   const resume = app.getByTestId("v1-verify-queue-resume");
   if (await resume.isVisible()) await resume.click();
   await expect(app.getByTestId("v1-verify-operation")).toHaveAttribute("data-status", "failed", { timeout: 20_000 });
-  await expect(app.getByTestId("v1-verify-failure-summary")).toContainText("実行の検証");
+  await expect(app.getByTestId("v1-verify-failure-summary")).toContainText("簡易試験");
   await app.getByTestId("v1-verify-failure-open").click();
   await expect(app.getByTestId("v1-verify-failure-outcome")).toHaveText("backend_unavailable");
   await expect(app.getByTestId("v1-verify-failure-detail")).not.toContainText(backend.root);

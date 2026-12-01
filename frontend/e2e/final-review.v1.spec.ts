@@ -24,15 +24,16 @@ async function snap(app: Page, name: string): Promise<void> {
 /** The standard first setup (synthetic CUDA), as F-01: plan → explicit start → resume → defaults. */
 async function firstSetup(app: Page): Promise<void> {
   await app.getByTestId("nav-setup").click();
-  await app.getByTestId("fsetup-step-environment").click();
+  await app.getByTestId("env-setup").click();
   await app.getByTestId("fsetup-detect").click();
   await expect(app.getByTestId("fsetup-recommendation")).toBeVisible();
-  await app.getByTestId("fsetup-step-features").click();
+  await app.getByTestId("fsetup-next").click();
   await app.getByTestId("fsetup-plan").click();
   await app.getByTestId("fsetup-start").click();
   await app.getByTestId("fsetup-queue-resume").click();
   await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", "succeeded", { timeout: 20_000 });
   await expect(app.getByTestId("fsetup-defaults-created")).toBeVisible();
+  await app.getByTestId("wizard-done").click();
   await app.getByTestId("nav-transcribe").click();
 }
 
@@ -124,7 +125,7 @@ test("FR-03 (P2-4) several files: format chips add/remove per file, mixed is sho
   // make the two files differ: only the first file gets TXT
   const rows = app.getByTestId("tx-list-check");
   await rows.nth(1).click();
-  await expect(app.getByTestId("inspector-tab-selection")).toContainText("1");
+  await expect(app.getByTestId("pane-inspector-heading-meta")).toHaveText("対象: 1件");
   await txt.click();
   await app.getByTestId("tx-list-select-all").click();
   await expect(txt).toHaveAttribute("data-state", "some");
@@ -194,15 +195,15 @@ test("FR-05 (P2-3) an engine whose settings are inherited from the common layer 
 
 test("FR-06 the standard setup can change its model before the plan", async ({ app }) => {
   await app.getByTestId("nav-setup").click();
-  await app.getByTestId("fsetup-step-environment").click();
+  await app.getByTestId("env-setup").click();
   await app.getByTestId("fsetup-detect").click();
   await expect(app.getByTestId("fsetup-recommendation")).toBeVisible();
-  await app.getByTestId("fsetup-change-model").click();
-  await app.getByTestId("fsetup-standard-models").getByRole("radio", { name: /^large-v3$/ }).check();
-  await expect(app.getByTestId("fsetup-standard-summary")).toContainText("large-v3");
-  await expect(app.getByTestId("fsetup-standard-summary")).not.toContainText("large-v3-turbo");
+  // UX-006: the model is a visible select next to its label, changeable in the standard setup.
+  await choose(app, "fsetup-standard-model", /^large-v3$/);
+  await expect(app.getByTestId("fsetup-standard-model")).toContainText("large-v3");
+  await expect(app.getByTestId("fsetup-standard-model")).not.toContainText("large-v3-turbo");
   await snap(app, "setup-standard-model");
-  await app.getByTestId("fsetup-step-features").click();
+  await app.getByTestId("fsetup-next").click();
   await app.getByTestId("fsetup-plan").click();
   await expect(app.getByTestId("fsetup-changes")).toContainText("large-v3");
   await expect(app.getByTestId("fsetup-changes")).not.toContainText("large-v3-turbo");

@@ -87,6 +87,11 @@ export interface SetupState {
    * `operation id + attempt id`: an answer for another operation or attempt is never shown.
    */
   report: { phase: Phase; data: SetupReport | null; error: ApiError | null; key: string | null };
+  /**
+   * #96: the first `recover()` has answered (or failed). Until then an unfinished operation may
+   * still be found on the server, so the first-run window shows neither the welcome nor "Later".
+   */
+  recovered: boolean;
 }
 
 /** The report key of an operation's newest attempt (null when it never started). */
@@ -176,6 +181,7 @@ export class SetupController {
     verifiedSettings: null,
     queue: { dispatch: null, revision: null, ahead: 0, phase: "idle", error: null },
     report: { phase: "idle", data: null, error: null, key: null },
+    recovered: false,
   });
   private reportGeneration = 0;
   private readonly queueOwner = Symbol("setup-dispatch");
@@ -462,6 +468,8 @@ export class SetupController {
       await this.settle(done);
     } catch (error) {
       this.store.patch({ operationError: toApiError(error) });
+    } finally {
+      if (!this.store.get().recovered) this.store.patch({ recovered: true });
     }
   }
 

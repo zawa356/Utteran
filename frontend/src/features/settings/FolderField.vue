@@ -6,7 +6,8 @@ import { useStore } from "../../composables/useStore";
 import type { FolderField } from "../../domain/settings";
 
 /** One folder default: free text like the legacy GUI, plus the native chooser through HostBridge. */
-const props = defineProps<{ field: FolderField; label: string; testid: string }>();
+/** `labelledby`: the v1 settings line shows the label in its own column (the field then has none). */
+const props = defineProps<{ field: FolderField; label: string; testid: string; labelledby?: string }>();
 const { host, settings } = useCore();
 const state = useStore(settings.store);
 const { t } = useI18n();
@@ -21,7 +22,8 @@ const pickError = computed(() => (state.value.pickError?.field === props.field ?
   <div class="u-stack" :data-testid="testid">
     <div class="u-folder">
       <v-text-field
-        :label="label"
+        :label="labelledby ? undefined : label"
+        :aria-labelledby="labelledby"
         :model-value="value"
         :placeholder="t('settings.folderUnset')"
         persistent-placeholder

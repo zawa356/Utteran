@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { APIRequestContext, Page } from "@playwright/test";
 import { choose, expect, fillOutput, revealLibrary, SESSION } from "./fixtures";
 import { test } from "./isolatedV1";
@@ -17,7 +17,10 @@ const dir = `ui3-recovery/${folder}`;
 async function capture(page: Page, name: string): Promise<void> {
   mkdirSync(dir, { recursive: true });
   await page.waitForTimeout(400);
-  await page.screenshot({ path: `${dir}/product-${name}.png`, animations: "disabled", fullPage: true });
+  // #96 port: the v1 shell scrolls inside `.p-content` (as the prototype); expand it for a full-length image.
+  // The Expert workspace keeps its fixed panes.
+  const style = ".p-main:not(:has(.p-content--fill)) { height: auto !important; } .p-content:not(.p-content--fill) { overflow: visible !important; }";
+  await page.screenshot({ path: `${dir}/product-${name}.png`, animations: "disabled", fullPage: true, style });
 }
 
 async function seed(request: APIRequestContext, url: string): Promise<void> {
@@ -37,7 +40,7 @@ async function seed(request: APIRequestContext, url: string): Promise<void> {
 
 async function accent(page: Page): Promise<void> {
   await page.getByTestId("nav-settings").click();
-  await choose(page, "settings-accent", /^(Green|緑)$/);
+  await page.getByTestId("settings-accent-green").click();
   await page.getByTestId("nav-transcribe").click();
 }
 
@@ -74,6 +77,24 @@ test("Normal: empty, ready, checked, accepted and finished", async ({ app, backe
   await capture(app, "normal-finished");
   await app.setViewportSize({ width: 640, height: 900 });
   await capture(app, "normal-narrow-640");
+  // #96 port: the other pages with the finished job (Normal settings, Expert queue/results/settings).
+  await app.setViewportSize({ width: 1280, height: 820 });
+  await app.getByTestId("nav-settings").click();
+  await capture(app, "settings-normal");
+  await app.getByTestId("mode-expert").click();
+  await app.getByTestId("nav-settings").click();
+  await capture(app, "settings-expert");
+  await app.getByTestId("nav-queue").click();
+  await capture(app, "queue");
+  await app.getByTestId("nav-results").click();
+  await capture(app, "results");
+  await app.getByTestId("results-tab-history").click();
+  await capture(app, "history");
+  await app.setViewportSize({ width: 640, height: 900 });
+  await capture(app, "history-640");
+  await app.setViewportSize({ width: 1280, height: 820 });
+  await app.getByTestId("nav-models").click();
+  await capture(app, "models");
 });
 
 test("Normal: English dark", async ({ app, backend, request }) => {
@@ -122,22 +143,61 @@ test("Expert: common, selection and narrow", async ({ app, backend, request }) =
   await capture(app, "expert-640");
 });
 
+// #96 port: the first-run shell and every setup step (synthetic setup backend).
 test.describe("Setup", () => {
-  test.use({ setupE2e: true });
-  test("Setup steps", async ({ app }) => {
-    await app.getByTestId("nav-setup").click();
-    await capture(app, "setup");
-    const steps = app.getByTestId("fsetup-step-environment");
-    if (!(await steps.count())) return; // before #96: one long page
-    await steps.click();
+  test.use({ setupE2e: true, keepFirstRun: true });
+  const trigger = (root: string, name: string) => writeFileSync(`${root}/setup/${name}`, "x");
+
+  async function toReview(app: Page, diarization: boolean): Promise<void> {
+    await app.getByTestId("fsetup-next").click();
     await app.getByTestId("fsetup-detect").click();
     await expect(app.getByTestId("fsetup-recommendation")).toBeVisible();
-    await capture(app, "setup-environment");
-    await app.getByTestId("fsetup-step-features").click();
-    await app.getByTestId("fsetup-diarization").locator("input").check();
-    await capture(app, "setup-features");
+    await expect(app.getByTestId("fsetup-detecting")).toHaveCount(0);
+    await capture(app, "setup-wizard-environment");
+    await app.getByTestId("fsetup-next").click();
+    if (diarization) await app.getByTestId("fsetup-diarization").locator("input").check();
+    await capture(app, "setup-wizard-features");
+    if (diarization) await app.getByTestId("fsetup-token-skip").click();
     await app.getByTestId("fsetup-plan").click();
-    await expect(app.getByTestId("fsetup-review")).toBeVisible();
-    await capture(app, "setup-review");
+    await expect(app.getByTestId("fsetup")).toHaveAttribute("data-step", "review");
+    await capture(app, "setup-wizard-review");
+  }
+
+  async function start(app: Page): Promise<void> {
+    await app.getByTestId("fsetup-start").click();
+    const paused = app.getByTestId("fsetup-queue-paused");
+    const moving = app.locator('[data-testid="fsetup-operation"]:not([data-status="queued"])');
+    await expect(paused.or(moving)).toBeVisible();
+    await capture(app, "setup-wizard-run");
+    if (await paused.isVisible()) await app.getByTestId("fsetup-queue-resume").click();
+  }
+
+  test("Setup: first run, review, run, done, page", async ({ app }) => {
+    await expect(app.locator('[data-first-run="wizard"]')).toBeVisible();
+    await expect(app.getByTestId("fsetup")).toHaveAttribute("data-step", "welcome");
+    await capture(app, "setup-wizard-welcome");
+    await toReview(app, true);
+    await start(app);
+    await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", "succeeded", { timeout: 20_000 });
+    await capture(app, "setup-wizard-done");
+    await app.getByTestId("wizard-done").click();
+    await app.getByTestId("nav-setup").click();
+    await capture(app, "setup");
+    await app.setViewportSize({ width: 640, height: 900 });
+    await capture(app, "setup-640");
+  });
+
+  test("Setup: failed verification with details", async ({ app, backend }) => {
+    trigger(backend.root, "fail-verify");
+    await app.getByTestId("fsetup-next").click();
+    await app.getByTestId("fsetup-detect").click();
+    await expect(app.getByTestId("fsetup-recommendation")).toBeVisible();
+    await app.getByTestId("fsetup-next").click();
+    await app.getByTestId("fsetup-plan").click();
+    await start(app);
+    await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", "failed", { timeout: 20_000 });
+    await capture(app, "setup-wizard-failed");
+    await app.getByTestId("fsetup-failure-open").click();
+    await capture(app, "setup-wizard-failed-details");
   });
 });

@@ -115,7 +115,7 @@ const canReset = computed(() => {
   if (props.target.kind === "common") return group.some((p) => preset.value !== null && commonView(preset.value, library.value.screen, p).own);
   return group.some((p) => rows.value.some((r) => rowLeaf(r, p) !== undefined));
 });
-const resetLabel = computed(() => (props.target.kind === "common" ? t("ui3.field.resetPreset") : t("ui3.field.resetCommon")));
+const resetLabel = computed(() => t(props.target.kind === "common" ? "ui3.field.resetPreset" : props.target.kind === "file" ? "ui3.field.resetDefault" : "ui3.field.resetCommon"));
 
 function optionLabel(value: string): string {
   if (props.def.path === "/asr/language") return t(`tx.lang.${value}` as MessageKey);
@@ -249,170 +249,195 @@ function onSpeaker(path: string, raw: string) {
   if (n !== null) write(path, n);
 }
 const speakerModes = computed(() => (["auto", "fixed", "range"] as const).map((value) => ({ title: t(`ui3.speakers.${value}` as MessageKey), value })));
+
+// ---- Design Freeze row head (prototype `InspectorField`): label, where the value comes from, reset
+const id = computed(() => `u-field-${props.target.kind}-${key.value.replaceAll(".", "-")}`);
+/** Expert "selected files": does none / some / every selected file set its own value? */
+const coverage = computed<"none" | "some" | "all">(() => {
+  const group = props.def.kind === "speakers" ? SPEAKER_PATHS : [props.def.path];
+  const own = rows.value.filter((r) => group.some((p) => rowLeaf(r, p) !== undefined)).length;
+  return own === 0 ? "none" : own === rows.value.length ? "all" : "some";
+});
+const labelled = computed(() => props.def.kind === "select" || props.def.kind === "number" || props.def.kind === "text" || props.def.kind === "model");
 </script>
 
 <template>
-  <div class="u-setting" :data-testid="`setting-${key}`" :data-own="view.own" :data-mixed="view.mixed">
-    <div class="u-setting__control">
+  <div class="p-field u-setting" :data-testid="`setting-${key}`" :data-own="view.own" :data-mixed="view.mixed">
+    <div class="p-field__head">
+      <label v-if="labelled" :for="id" class="text-body-medium font-weight-medium">{{ label }}</label>
+      <span v-else :id="`${id}-label`" class="text-body-medium font-weight-medium">{{ label }}</span>
+      <v-chip
+        v-if="target.kind === 'rows' && rows.length > 0"
+        label
+        :color="coverage === 'none' ? undefined : 'primary'"
+        :variant="coverage === 'none' ? 'outlined' : 'tonal'"
+        :data-testid="`source-${key}`"
+        :data-coverage="coverage"
+      >
+        {{ t(`ui3.field.source.${coverage}` as MessageKey) }}
+      </v-chip>
+      <v-spacer />
+      <v-btn
+        v-if="canReset"
+        variant="text"
+        :prepend-icon="mdiUndoVariant"
+        :disabled="readonly"
+        :aria-label="`${resetLabel}: ${label}`"
+        :data-testid="`reset-${key}`"
+        @click="reset"
+      >
+        {{ resetLabel }}
+      </v-btn>
+    </div>
+    <v-select
+      v-if="def.kind === 'select'"
+      :id="id"
+      :items="items"
+      :model-value="view.value ?? null"
+      :placeholder="mixedText ?? (view.value === null ? t('ui3.field.engineDefault') : undefined)"
+      persistent-placeholder
+      :disabled="disabled"
+      hide-details
+      :data-testid="`field-${key}`"
+      @update:model-value="(v: unknown) => write(def.path, v as string)"
+    />
+    <v-switch
+      v-else-if="def.kind === 'switch'"
+      :model-value="view.value === true"
+      :indeterminate="view.mixed"
+      :label="view.mixed ? t('ui3.field.mixed') : view.value === true ? t('ui3.field.on') : t('ui3.field.off')"
+      :aria-labelledby="`${id}-label`"
+      :disabled="disabled"
+      color="primary"
+      hide-details
+      inset
+      :data-testid="`field-${key}`"
+      @update:model-value="(v: boolean | null) => write(def.path, v === true)"
+    />
+    <v-text-field
+      v-else-if="def.kind === 'number'"
+      :id="id"
+      type="number"
+      class="p-number"
+      :min="def.min"
+      :max="def.max"
+      :step="def.step ?? 1"
+      :model-value="shownNumber"
+      :placeholder="mixedText ?? (view.value === null || view.value === undefined ? t('ui3.field.engineDefault') : undefined)"
+      persistent-placeholder
+      :error-messages="numberError"
+      :disabled="disabled"
+      hide-details="auto"
+      :data-testid="`field-${key}`"
+      @update:model-value="(v: string) => (draft = v ?? '')"
+      @blur="commitNumber"
+      @keydown.enter="commitNumber"
+    />
+    <v-textarea
+      v-else-if="def.kind === 'text'"
+      :id="id"
+      variant="outlined"
+      :model-value="typeof view.value === 'string' ? view.value : ''"
+      :placeholder="mixedText"
+      persistent-placeholder
+      :disabled="disabled"
+      :counter="32768"
+      :maxlength="32768"
+      rows="3"
+      auto-grow
+      hide-details="auto"
+      spellcheck="false"
+      :data-testid="`field-${key}`"
+      @update:model-value="(v: string) => write(def.path, v === '' ? null : v)"
+    />
+    <v-combobox
+      v-else-if="def.kind === 'model'"
+      :id="id"
+      variant="outlined"
+      :items="modelItems"
+      :model-value="typeof view.value === 'string' ? view.value : null"
+      :placeholder="mixedText"
+      persistent-placeholder
+      :disabled="disabled"
+      hide-details
+      spellcheck="false"
+      :data-testid="`field-${key}`"
+      @update:model-value="onModel"
+    />
+    <div v-else-if="def.kind === 'formats'" :data-testid="`field-${key}`">
+      <div class="u-formats" role="group" :aria-labelledby="`${id}-label`">
+        <v-chip
+          v-for="f in def.options"
+          :key="f"
+          label
+          size="default"
+          :variant="formatState(f) === 'some' ? 'tonal' : 'outlined'"
+          :color="formatState(f) !== 'none' ? 'primary' : undefined"
+          :prepend-icon="formatState(f) === 'all' ? mdiCheck : formatState(f) === 'some' ? mdiMinus : undefined"
+          :disabled="disabled"
+          :aria-pressed="formatState(f) === 'all' ? 'true' : formatState(f) === 'some' ? 'mixed' : 'false'"
+          :data-testid="`format-${f}`"
+          :data-selected="formatState(f) === 'all'"
+          :data-state="formatState(f)"
+          @click="toggleFormat(f)"
+        >
+          {{ f.toUpperCase() }}
+        </v-chip>
+      </div>
+      <p v-if="formatError" class="text-body-small text-error mt-1" role="status" data-testid="format-empty">{{ t("ui3.field.formatsEmpty") }}</p>
+    </div>
+    <div v-else-if="def.kind === 'speakers'" class="u-speakers" :data-testid="`field-${key}`">
       <v-select
-        v-if="def.kind === 'select'"
-        :label="label"
-        :items="items"
-        :model-value="view.value ?? null"
-        :placeholder="mixedText ?? (view.value === null ? t('ui3.field.engineDefault') : undefined)"
+        :items="speakerModes"
+        :model-value="mode"
+        :placeholder="mode === null ? t('ui3.field.mixed') : undefined"
         persistent-placeholder
+        :aria-labelledby="`${id}-label`"
         :disabled="disabled"
-        density="compact"
         hide-details
-        :data-testid="`field-${key}`"
-        @update:model-value="(v: unknown) => write(def.path, v as string)"
-      />
-      <v-switch
-        v-else-if="def.kind === 'switch'"
-        :label="label"
-        :model-value="view.value === true"
-        :indeterminate="view.mixed"
-        :disabled="disabled"
-        color="primary"
-        density="compact"
-        hide-details
-        inset
-        :data-testid="`field-${key}`"
-        @update:model-value="(v: boolean | null) => write(def.path, v === true)"
+        data-testid="field-speakers-mode"
+        @update:model-value="setMode"
       />
       <v-text-field
-        v-else-if="def.kind === 'number'"
-        :label="label"
+        v-if="mode === 'fixed'"
+        :label="t('ui3.field.speakersCount')"
         type="number"
-        :min="def.min"
-        :max="def.max"
-        :step="def.step ?? 1"
-        :model-value="shownNumber"
-        :placeholder="mixedText ?? (view.value === null || view.value === undefined ? t('ui3.field.engineDefault') : undefined)"
-        persistent-placeholder
-        :error-messages="numberError"
-        :disabled="disabled"
-        density="compact"
-        hide-details="auto"
-        :data-testid="`field-${key}`"
-        @update:model-value="(v: string) => (draft = v ?? '')"
-        @blur="commitNumber"
-        @keydown.enter="commitNumber"
-      />
-      <v-textarea
-        v-else-if="def.kind === 'text'"
-        :label="label"
-        :model-value="typeof view.value === 'string' ? view.value : ''"
-        :placeholder="mixedText"
+        min="1"
+        max="100"
+        :model-value="String(speaker('num_speakers') ?? '')"
+        :placeholder="speakerMixed('num_speakers') ? t('ui3.field.mixed') : undefined"
         persistent-placeholder
         :disabled="disabled"
-        :counter="32768"
-        :maxlength="32768"
-        rows="3"
-        auto-grow
-        density="compact"
-        hide-details="auto"
-        spellcheck="false"
-        :data-testid="`field-${key}`"
-        @update:model-value="(v: string) => write(def.path, v === '' ? null : v)"
-      />
-      <v-combobox
-        v-else-if="def.kind === 'model'"
-        :label="label"
-        :items="modelItems"
-        :model-value="typeof view.value === 'string' ? view.value : null"
-        :placeholder="mixedText"
-        persistent-placeholder
-        :disabled="disabled"
-        density="compact"
         hide-details
-        spellcheck="false"
-        :data-testid="`field-${key}`"
-        @update:model-value="onModel"
+        data-testid="field-speakers-num"
+        @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[0], v)"
       />
-      <fieldset v-else-if="def.kind === 'formats'" class="u-fieldset u-field" :data-testid="`field-${key}`">
-        <legend class="u-field__label">{{ label }}<span v-if="view.mixed" class="text-medium-emphasis"> · {{ mixedText }}</span></legend>
-        <div class="u-chips" role="group" :aria-label="label">
-          <v-chip
-            v-for="f in def.options"
-            :key="f"
-            label
-            :variant="formatState(f) === 'some' ? 'tonal' : 'outlined'"
-            :color="formatState(f) !== 'none' ? 'primary' : undefined"
-            :prepend-icon="formatState(f) === 'all' ? mdiCheck : formatState(f) === 'some' ? mdiMinus : undefined"
-            :disabled="disabled"
-            :aria-pressed="formatState(f) === 'all' ? 'true' : formatState(f) === 'some' ? 'mixed' : 'false'"
-            :data-testid="`format-${f}`"
-            :data-selected="formatState(f) === 'all'"
-            :data-state="formatState(f)"
-            @click="toggleFormat(f)"
-          >
-            {{ f.toUpperCase() }}
-          </v-chip>
-        </div>
-        <p v-if="formatError" class="text-caption text-error" role="status" data-testid="format-empty">{{ t("ui3.field.formatsEmpty") }}</p>
-      </fieldset>
-      <div v-else-if="def.kind === 'speakers'" class="u-speakers" :data-testid="`field-${key}`">
-        <v-select
-          :label="t('ui3.field.speakers')"
-          :items="speakerModes"
-          :model-value="mode"
-          :placeholder="mode === null ? t('ui3.field.mixed') : undefined"
-          persistent-placeholder
-          :disabled="disabled"
-          density="compact"
-          hide-details
-          data-testid="field-speakers-mode"
-          @update:model-value="setMode"
-        />
-        <v-text-field
-          v-if="mode === 'fixed'"
-          :label="t('ui3.field.speakersCount')"
-          type="number"
-          min="1"
-          max="100"
-          :model-value="String(speaker('num_speakers') ?? '')"
-          :placeholder="speakerMixed('num_speakers') ? t('ui3.field.mixed') : undefined"
-          persistent-placeholder
-          density="compact"
-          hide-details
-          data-testid="field-speakers-num"
-          @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[0], v)"
-        />
-        <template v-if="mode === 'range'">
-          <v-text-field :label="t('ui3.field.speakersMin')" type="number" min="1" max="100" :model-value="String(speaker('min_speakers') ?? '')" :placeholder="speakerMixed('min_speakers') ? t('ui3.field.mixed') : undefined" persistent-placeholder density="compact" hide-details data-testid="field-speakers-min" @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[1], v)" />
-          <v-text-field :label="t('ui3.field.speakersMax')" type="number" min="1" max="100" :model-value="String(speaker('max_speakers') ?? '')" :placeholder="speakerMixed('max_speakers') ? t('ui3.field.mixed') : undefined" persistent-placeholder density="compact" hide-details data-testid="field-speakers-max" @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[2], v)" />
-        </template>
-      </div>
+      <template v-if="mode === 'range'">
+        <v-text-field :label="t('ui3.field.speakersMin')" type="number" min="1" max="100" :model-value="String(speaker('min_speakers') ?? '')" :placeholder="speakerMixed('min_speakers') ? t('ui3.field.mixed') : undefined" persistent-placeholder :disabled="disabled" hide-details data-testid="field-speakers-min" @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[1], v)" />
+        <v-text-field :label="t('ui3.field.speakersMax')" type="number" min="1" max="100" :model-value="String(speaker('max_speakers') ?? '')" :placeholder="speakerMixed('max_speakers') ? t('ui3.field.mixed') : undefined" persistent-placeholder :disabled="disabled" hide-details data-testid="field-speakers-max" @update:model-value="(v: string) => onSpeaker(SPEAKER_PATHS[2], v)" />
+      </template>
     </div>
-    <v-btn
-      v-if="canReset"
-      :icon="mdiUndoVariant"
-      variant="text"
-      size="small"
-      density="comfortable"
-      :aria-label="`${resetLabel}: ${label}`"
-      :title="resetLabel"
-      :data-testid="`reset-${key}`"
-      @click="reset"
-    />
+    <p v-if="view.mixed && def.kind !== 'formats'" class="text-body-small mt-1" :data-testid="`mixed-${key}`">{{ t("ui3.field.mixedNote") }}</p>
   </div>
 </template>
 
 <style scoped>
 .u-setting {
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
-  min-width: 0;
-}
-.u-setting__control {
-  flex: 1 1 auto;
   min-width: 0;
 }
 .u-speakers {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
   gap: 8px;
+}
+/* Same chip size and an even gap when they wrap (prototype `.p-formats`, which targets a v-chip-group). */
+.u-formats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.u-formats > .v-chip {
+  min-width: 4.75rem;
+  justify-content: center;
 }
 </style>

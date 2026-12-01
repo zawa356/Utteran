@@ -15,7 +15,8 @@ import { ja } from "../../i18n/ja";
  * opens "Details" (GET, read only) and always for the newest attempt of *this* operation. Copy
  * puts only the redacted report text on the clipboard. Nothing is shown on success.
  */
-const props = defineProps<{ op: SetupOperation; testid: string }>();
+/** `summary: false` when the caller already names the failed step in its own heading (Setup run). */
+const props = withDefaults(defineProps<{ op: SetupOperation; testid: string; summary?: boolean }>(), { summary: true });
 const core = useCore();
 if (!core.v1) throw new Error("v1 core is not active");
 const setup = core.v1.setup;
@@ -73,7 +74,7 @@ async function copyText(): Promise<void> {
 
 <template>
   <div class="u-stack u-tight" :data-testid="testid">
-    <p class="text-body-2" :data-testid="`${testid}-summary`">
+    <p v-if="summary" class="text-body-2" :data-testid="`${testid}-summary`">
       {{ failedStep ? t("fs.diag.summary", { step: label("fs.step", failedStep.kind) }) : t("fs.diag.summaryUnknown") }}
     </p>
     <v-expansion-panels v-model="panel" multiple variant="accordion">
@@ -94,7 +95,11 @@ async function copyText(): Promise<void> {
               <dl class="text-body-2 u-stack u-tight" :data-testid="`${testid}-body`">
                 <div>
                   <dt class="font-weight-medium">{{ t("fs.diag.cause") }}</dt>
-                  <dd :data-testid="`${testid}-cause`">{{ cause }}<template v-if="failure.stage"> — {{ t("fs.diag.stage") }}: {{ label("fs.stage", failure.stage) }}</template></dd>
+                  <dd :data-testid="`${testid}-cause`">{{ cause }}</dd>
+                </div>
+                <div v-if="failure.stage">
+                  <dt class="font-weight-medium">{{ t("fs.diag.stage") }}</dt>
+                  <dd :data-testid="`${testid}-stage`">{{ label("fs.stage", failure.stage) }}</dd>
                 </div>
                 <div>
                   <dt class="font-weight-medium">{{ t("fs.diag.remedy") }}</dt>
@@ -124,7 +129,7 @@ async function copyText(): Promise<void> {
               <template v-if="data.log.writeFailures"> {{ t("fs.diag.writeFailures", { n: data.log.writeFailures }) }}</template>
             </p>
             <div class="u-row">
-              <v-btn variant="outlined" size="small" :data-testid="`${testid}-copy`" @click="copyText()">{{ t("fs.diag.copy") }}</v-btn>
+              <v-btn variant="outlined" :data-testid="`${testid}-copy`" @click="copyText()">{{ t("fs.diag.copy") }}</v-btn>
               <span v-if="copy === 'done'" class="text-caption" role="status" :data-testid="`${testid}-copied`">{{ t("fs.diag.copied") }}</span>
             </div>
             <p class="text-caption">{{ t("fs.diag.copyNote") }}</p>

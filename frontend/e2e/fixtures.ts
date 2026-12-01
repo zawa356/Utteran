@@ -51,7 +51,12 @@ async function resetWorksets(request: APIRequestContext): Promise<void> {
 }
 
 /** Every page records CSP violations and same-origin-only network use. */
-export const test = base.extend<{ app: Page; externalRequests: string[] }>({
+export const test = base.extend<{ app: Page; externalRequests: string[]; keepFirstRun: boolean }>({
+  /**
+   * #96 UX-013: a fresh v1 data root opens the first-run setup shell. Specs about other screens
+   * leave it with its "Later" button (the real UI path) whenever it appears; first-run specs keep it.
+   */
+  keepFirstRun: [false, { option: true }],
   externalRequests: async ({ page }, use) => {
     const external: string[] = [];
     page.on("request", (request) => {
@@ -60,7 +65,7 @@ export const test = base.extend<{ app: Page; externalRequests: string[] }>({
     });
     await use(external);
   },
-  app: async ({ page, request }, use) => {
+  app: async ({ page, request, keepFirstRun }, use) => {
     // Reset the shared synthetic settings file and the in-memory synthetic keyring through the
     // real API (the harness never touches the real user settings or OS keyring).
     const reset = await request.patch("/api/settings", {
@@ -78,8 +83,14 @@ export const test = base.extend<{ app: Page; externalRequests: string[] }>({
     });
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.name));
+    if (!keepFirstRun) {
+      await leaveFirstRun(page);
+      // A second window of the same test leaves it the same way.
+      page.context().on("page", (other) => void leaveFirstRun(other));
+    }
     await page.goto(`/launch?session=${SESSION}`);
     await expect(page.getByTestId("app-ready")).toBeVisible();
+    if (!keepFirstRun) await normalShell(page);
     await use(page);
     expect(await page.evaluate(() => window.__violations)).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -87,6 +98,25 @@ export const test = base.extend<{ app: Page; externalRequests: string[] }>({
 });
 
 export { expect };
+
+/**
+ * #96 UX-013: leave the first-run setup shell with its "Later" button whenever it appears on this
+ * page (pages from `browser.newPage()` in restart tests call this themselves). The click is short
+ * and best effort: if the wizard moved on meanwhile (e.g. a recovered operation), nothing is clicked.
+ */
+/**
+ * Waits until the v1 shell is the normal one (no first-run decision pending, no first-run wizard).
+ * The auto-waiting assertion runs the `leaveFirstRun` handler; legacy pages pass at once.
+ */
+export async function normalShell(page: Page): Promise<void> {
+  await expect(page.locator('[data-first-run="wizard"], [data-first-run="pending"]')).toHaveCount(0, { timeout: 10_000 });
+}
+
+export async function leaveFirstRun(page: Page): Promise<void> {
+  await page.addLocatorHandler(page.locator('[data-first-run="wizard"]').getByTestId("wizard-close"), async (later) => {
+    await later.click({ timeout: 2000 }).catch(() => undefined);
+  }, { noWaitAfter: true });
+}
 
 export async function shot(page: Page, name: string): Promise<void> {
   if (!process.env.UI2_SCREENSHOTS) return;
@@ -105,6 +135,7 @@ export async function choose(page: Page, testid: string, optionText: RegExp | st
  * queue and the server's job list inside it are folded until needed: open that fold too.
  */
 export async function openSingleJobTools(page: Page): Promise<void> {
+  await normalShell(page);
   const tools = page.getByTestId("v1-single-tools");
   if (await tools.isVisible() && await tools.getAttribute("open") === null) {
     await page.getByTestId("v1-single-tools-toggle").click();
@@ -117,6 +148,7 @@ export async function openSingleJobTools(page: Page): Promise<void> {
  * defaults or the files selected in ①). Opens the given target and category; no value changes.
  */
 export async function inspectorCategory(page: Page, target: "common" | "selection", category: "asr" | "prompt" | "diarization" | "output" | "advanced"): Promise<void> {
+  await normalShell(page);
   await page.getByTestId(`inspector-tab-${target}`).click();
   await page.getByTestId(`category-${category}`).click();
   await expect(page.getByTestId(`category-panel-${category}`)).toBeVisible();
@@ -124,6 +156,7 @@ export async function inspectorCategory(page: Page, target: "common" | "selectio
 
 /** UI-3 #96: Normal keeps the queue and the server's job list folded until they are needed. */
 export async function openRunRecords(page: Page): Promise<void> {
+  await normalShell(page);
   const toggle = page.locator("[data-testid='v1-records-toggle']:visible").first();
   await expect(toggle).toBeVisible();
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
@@ -131,10 +164,14 @@ export async function openRunRecords(page: Page): Promise<void> {
 
 /** UI-3 #96: Normal keeps Preset/Policy and the environment folded (open when a start needs them). */
 export async function openNormalDetails(page: Page): Promise<void> {
+  await normalShell(page);
+  const details = page.getByTestId("normal-details-toggle");
   const toggle = page.getByTestId("normal-library-toggle");
   const content = page.getByTestId("v1-settings");
-  // The fold may open by itself (once the lists answer): never click it closed again.
+  // The folds may open by themselves (once the lists answer): never click one closed again.
+  // Preset/Policy sit inside "詳細" (#96 port): open that first.
   await expect(async () => {
+    if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
     if (!(await content.isVisible()) && (await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
     await expect(content).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout: 10_000 });
@@ -145,6 +182,7 @@ export async function openNormalDetails(page: Page): Promise<void> {
  * Only reveals it (no value changes).
  */
 export async function revealLibrary(page: Page): Promise<void> {
+  await normalShell(page);
   const mode = await page.locator("[data-mode]").first().getAttribute("data-mode");
   if (mode === "expert") await inspectorCategory(page, "common", "advanced");
   else await openNormalDetails(page);
@@ -155,6 +193,7 @@ export async function revealLibrary(page: Page): Promise<void> {
  * folder); without a file — and in Expert — it is the common default (Expert ② common › output).
  */
 export async function fillOutput(page: Page, folder: string): Promise<void> {
+  await normalShell(page);
   const mode = await page.locator("[data-mode]").first().getAttribute("data-mode");
   if (mode !== "expert" && (await page.getByTestId("row-output").count()) > 0) {
     await page.getByTestId("row-output-custom").click();

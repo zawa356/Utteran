@@ -335,7 +335,9 @@ test("retry is the same row: cancel a running job, retry it, the row returns to 
   // Same row key (the first internal job), now with two attempts, back in the queue.
   await expect(row(app, "queue", id!)).toHaveAttribute("data-attempts", "2", { timeout: 20_000 });
   // The newest internal job of the row is the retry, linked to the job it retries.
-  const internal = ((await row(app, "queue", id!).textContent()) ?? "").match(/job_[0-9a-f]{32}/)![0];
+  // #96: the short queue shows names and places; the job a row stands for is its `data-job`.
+  const internal = (await row(app, "queue", id!).getAttribute("data-job"))!;
+  expect(internal).toMatch(/^job_[0-9a-f]{32}$/);
   expect(internal).not.toBe(id);
   expect(await api(request, `/api/v1/jobs/${internal}`)).toMatchObject({ retry_of: id });
   // B7 contract kept: the retried job itself is unchanged, the retry is a new internal job.

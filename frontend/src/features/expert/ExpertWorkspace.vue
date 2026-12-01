@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { mdiCheck } from "@mdi/js";
 import { computed, nextTick, onActivated, onDeactivated, onUnmounted, useTemplateRef, watch } from "vue";
 import ResizeHandle from "../../components/ResizeHandle.vue";
 import { HANDLE_PX, paneRange, resolvePanes } from "../../domain/paneLayout";
@@ -12,15 +13,13 @@ import InputList from "../transcribe/InputList.vue";
 import InputOverrides from "../transcribe/InputOverrides.vue";
 import TranscribeJob from "../transcribe/TranscribeJob.vue";
 import TranscribeOptions from "../transcribe/TranscribeOptions.vue";
-import V1Batch from "../transcribe/V1Batch.vue";
-import V1Job from "../transcribe/V1Job.vue";
-import V1JobBoard from "../transcribe/V1JobBoard.vue";
 import WorksetBar from "../transcribe/WorksetBar.vue";
+import ExpertInputsPane from "./ExpertInputsPane.vue";
 import ExpertInspector from "./ExpertInspector.vue";
+import ExpertQueuePane from "./ExpertQueuePane.vue";
 
 const core = useCore();
 const { shell, apiMode } = core;
-const inputsState = useStore(core.inputs.store);
 const v1 = apiMode === "v1-dev";
 const state = useStore(shell.store);
 const { t } = useI18n();
@@ -48,8 +47,8 @@ const panes = computed(() => (v1 && columns.value === 2 ? order.slice(1) : order
   value, title: v1 ? `${order.indexOf(value) + 1} ${title(value)}` : title(value),
 })));
 const visible = (pane: ExpertPane) => !v1 || columns.value === 3 || (columns.value === 2 && pane === "inputs") || selected.value === pane;
-const current = (pane: ExpertPane) => ({ "u-pane": true, "u-pane--surface": v1, "u-pane--current": state.value.expertPane === pane });
-const selectedCount = computed(() => (v1 ? inputsState.value.rows.filter((r) => r.selected).length : 0));
+const current = (pane: ExpertPane) => ({ "u-pane": true, "u-pane--current": state.value.expertPane === pane });
+
 const node = (pane: ExpertPane) => area.value?.querySelector<HTMLElement>(`[data-pane="${pane}"]`);
 const focusedPane = () => order.find((pane) => node(pane)?.contains(document.activeElement));
 
@@ -82,14 +81,64 @@ if (v1) {
 </script>
 
 <template>
-  <div
-    :class="v1 ? 'u-expert-layout' : 'u-expert-legacy'"
-    :data-columns="v1 ? columns : undefined"
-    data-testid="expert-workspace"
-  >
-    <WorksetBar v-if="v1" compact class="u-workset-card" />
+  <!-- v1 (#96 port, prototype `expert/ExpertLayout.vue`): ① files | ② settings | ③ submit & short queue. -->
+  <div v-if="v1" class="p-expert" :class="`p-expert--cols-${columns}`" :data-columns="columns" data-testid="expert-workspace">
+    <h1 class="p-sr-only">{{ t("transcribe.title") }}</h1>
+    <WorksetBar compact class="u-expert-ws" />
     <v-btn-toggle
-      v-if="!v1 || columns < 3"
+      v-if="columns < 3"
+      class="mb-2 p-expert__switch u-pane-switch"
+      :class="{ 'p-expert__switch--right': columns === 2 }"
+      :model-value="selected"
+      mandatory
+      density="compact"
+      variant="outlined"
+      divided
+      color="primary"
+      :aria-label="t('expert.paneSwitcher')"
+      data-testid="expert-pane-switch"
+      @update:model-value="(v: ExpertPane) => shell.showPane(v)"
+    >
+      <v-btn v-for="p in panes" :key="p.value" :value="p.value" :prepend-icon="selected === p.value ? mdiCheck : undefined" :aria-pressed="selected === p.value" :data-testid="`pane-switch-${p.value}`">{{ p.title }}</v-btn>
+    </v-btn-toggle>
+    <div ref="area" class="p-expert__panes" :style="gridStyle" data-testid="expert-panes">
+      <section v-show="visible('inputs')" id="u-pane-inputs" class="p-pane" data-pane="inputs" tabindex="-1" aria-labelledby="pane-inputs-heading" data-testid="pane-inputs">
+        <ExpertInputsPane />
+      </section>
+      <ResizeHandle
+        v-if="columns > 1"
+        :value="widths.inputs"
+        :min="range('inputs').min"
+        :max="range('inputs').max"
+        :label="t('expert.resizeInputs')"
+        controls="u-pane-inputs"
+        testid="resize-inputs"
+        @resize="(px) => shell.resizePane('inputs', px, areaWidth)"
+        @reset="shell.resetPanes()"
+      />
+      <section v-show="visible('inspector')" id="u-pane-inspector" class="p-pane" data-pane="inspector" tabindex="-1" aria-labelledby="pane-inspector-heading" data-testid="pane-inspector">
+        <ExpertInspector />
+      </section>
+      <ResizeHandle
+        v-if="columns === 3"
+        :value="widths.queue"
+        :min="range('queue').min"
+        :max="range('queue').max"
+        :label="t('expert.resizeQueue')"
+        controls="u-pane-queue"
+        testid="resize-queue"
+        invert
+        @resize="(px) => shell.resizePane('queue', px, areaWidth)"
+        @reset="shell.resetPanes()"
+      />
+      <section v-show="visible('queue')" id="u-pane-queue" class="p-pane p-pane--queue" data-pane="queue" tabindex="-1" aria-labelledby="pane-queue-heading" data-testid="pane-queue">
+        <ExpertQueuePane />
+      </section>
+    </div>
+  </div>
+  <!-- Legacy `--next-ui` shape: unchanged. -->
+  <div v-else class="u-expert-legacy" data-testid="expert-workspace">
+    <v-btn-toggle
       class="u-pane-switch"
       :model-value="selected"
       density="compact"
@@ -103,166 +152,49 @@ if (v1) {
     >
       <v-btn v-for="p in panes" :key="p.value" :value="p.value" size="small" :data-testid="`pane-switch-${p.value}`">{{ p.title }}</v-btn>
     </v-btn-toggle>
-    <div ref="area" class="u-panes" :style="v1 ? gridStyle : undefined" data-testid="expert-panes">
-      <section v-show="visible('inputs')" id="u-pane-inputs" :class="current('inputs')" :tabindex="v1 ? -1 : undefined" data-pane="inputs" :aria-label="title('inputs')" data-testid="pane-inputs">
-        <h2 v-if="v1" class="u-pane-title">
-          <span aria-hidden="true">1</span>{{ title("inputs") }}
-          <span class="u-pane-meta" aria-hidden="true" data-testid="pane-inputs-meta">{{ t("ui3.inspector.selectedShort", { count: selectedCount }) }}</span>
-        </h2>
-        <div v-if="v1" class="u-pane-block"><InputList bare /></div>
-        <v-card v-else class="pa-3"><InputList /></v-card>
+    <div ref="area" class="u-panes" data-testid="expert-panes">
+      <section id="u-pane-inputs" :class="current('inputs')" data-pane="inputs" :aria-label="title('inputs')" data-testid="pane-inputs">
+        <v-card class="pa-3"><InputList /></v-card>
       </section>
-      <ResizeHandle
-        v-if="v1 && columns > 1"
-        :value="widths.inputs"
-        :min="range('inputs').min"
-        :max="range('inputs').max"
-        :label="t('expert.resizeInputs')"
-        controls="u-pane-inputs"
-        testid="resize-inputs"
-        @resize="(px) => shell.resizePane('inputs', px, areaWidth)"
-        @reset="shell.resetPanes()"
-      />
-      <section v-show="visible('inspector')" id="u-pane-inspector" :class="current('inspector')" :tabindex="v1 ? -1 : undefined" data-pane="inspector" :aria-label="title('inspector')" data-testid="pane-inspector">
-        <h2 v-if="v1" class="u-pane-title">
-          <span aria-hidden="true">2</span>{{ title("inspector") }}
-          <span class="u-pane-meta" aria-hidden="true">{{ t("ui3.inspector.targetShort", { count: selectedCount }) }}</span>
-        </h2>
-        <div v-if="v1" class="u-pane-block"><ExpertInspector /></div>
-        <template v-else>
-          <v-card class="pa-3"><InputOverrides /></v-card>
-          <v-card class="pa-3 mt-3"><TranscribeOptions /></v-card>
-          <v-card class="pa-3 mt-3"><EnvironmentPanel detail /></v-card>
-        </template>
+      <section id="u-pane-inspector" :class="current('inspector')" data-pane="inspector" :aria-label="title('inspector')" data-testid="pane-inspector">
+        <v-card class="pa-3"><InputOverrides /></v-card>
+        <v-card class="pa-3 mt-3"><TranscribeOptions /></v-card>
+        <v-card class="pa-3 mt-3"><EnvironmentPanel detail /></v-card>
       </section>
-      <ResizeHandle
-        v-if="v1 && columns === 3"
-        :value="widths.queue"
-        :min="range('queue').min"
-        :max="range('queue').max"
-        :label="t('expert.resizeQueue')"
-        controls="u-pane-queue"
-        testid="resize-queue"
-        invert
-        @resize="(px) => shell.resizePane('queue', px, areaWidth)"
-        @reset="shell.resetPanes()"
-      />
-      <section v-show="visible('queue')" id="u-pane-queue" :class="current('queue')" :tabindex="v1 ? -1 : undefined" data-pane="queue" :aria-label="title('queue')" data-testid="pane-queue">
-        <h2 v-if="v1" class="u-pane-title">
-          <span aria-hidden="true">3</span>{{ title("queue") }}
-        </h2>
-        <div v-if="v1" class="u-pane-block u-stack">
-          <V1Batch />
-          <v-divider />
-          <V1JobBoard />
-          <details class="u-single-tools" data-testid="v1-single-tools">
-            <summary data-testid="v1-single-tools-toggle">{{ t("expert.singleTools") }}</summary>
-            <div class="pt-2"><V1Job /></div>
-          </details>
-        </div>
-        <template v-else>
-          <v-card class="pa-3"><BatchPanel /></v-card>
-          <v-card class="pa-3 mt-3 u-stack">
-            <v-alert type="info" density="compact">{{ t("expert.queueNotMigrated") }}</v-alert>
-            <TranscribeJob />
-          </v-card>
-        </template>
+      <section id="u-pane-queue" :class="current('queue')" data-pane="queue" :aria-label="title('queue')" data-testid="pane-queue">
+        <v-card class="pa-3"><BatchPanel /></v-card>
+        <v-card class="pa-3 mt-3 u-stack">
+          <v-alert type="info" density="compact">{{ t("expert.queueNotMigrated") }}</v-alert>
+          <TranscribeJob />
+        </v-card>
       </section>
     </div>
   </div>
 </template>
 
 <style scoped>
-.u-expert-layout {
-  flex: 1 1 auto;
-  min-height: 240px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 0 var(--u-gap) var(--u-gap);
-}
-.u-expert-layout .u-panes {
-  display: grid;
-  flex: 1 1 0;
-  min-height: 0;
-  min-width: 0;
-}
-.u-expert-layout .u-pane {
-  min-width: 0;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  padding: 2px;
-  scrollbar-width: thin;
-  scroll-padding-block-start: 44px;
-}
-.u-pane-title {
-  position: sticky;
-  z-index: 1;
-  top: 0;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding-block: 8px;
-  font-size: 1rem;
-  background: rgb(var(--v-theme-background));
-}
-.u-pane-title > span:first-child {
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  flex: none;
-  color: rgb(var(--v-theme-on-primary));
-  background: rgb(var(--v-theme-primary));
-  border-radius: 50%;
-}
-.u-workset-card {
+.u-expert-ws {
   flex: none;
   margin-bottom: 8px;
 }
-/* #96: each pane is one surface with its numbered heading inside (prototype .p-pane / .p-panehead). */
-.u-expert-layout .u-pane--surface {
-  background: rgb(var(--v-theme-surface));
-  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-  border-radius: 4px;
-  padding: 0;
-}
-.u-pane--surface > .u-pane-title {
-  padding: 10px 12px 8px;
-  margin: 0 0 0;
-  border-bottom: 1px solid rgba(var(--v-theme-primary), 0.35);
-  background: rgb(var(--v-theme-surface));
-}
-.u-pane-block {
-  padding: 10px 12px 12px;
-}
-.u-pane-meta {
-  margin-inline-start: auto;
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: rgb(var(--v-theme-primary));
-}
-.u-single-tools > summary {
-  cursor: pointer;
-  padding: 8px;
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-.u-expert-layout .u-pane:focus-visible {
-  outline-offset: -2px;
-}
-.u-expert-layout .u-pane-switch {
-  align-self: start;
-  margin: 0 0 8px;
+.p-expert .u-pane-switch {
   height: auto;
   flex-wrap: wrap;
   max-width: 100%;
 }
-.u-expert-layout[data-columns="2"] .u-pane-switch {
-  align-self: end;
-}
-.u-expert-layout .u-pane-switch :deep(.v-btn) {
+.p-expert .u-pane-switch :deep(.v-btn) {
   padding-inline: 8px;
-  letter-spacing: normal;
+}
+/* The shown pane reads at a glance (check + fill); focus stays a separate outline. */
+.p-expert .u-pane-switch :deep(.v-btn--active) {
+  background: rgba(var(--v-theme-primary), 0.16);
+  font-weight: 600;
+}
+.p-expert .u-pane-switch :deep(.v-btn:focus-visible) {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: -4px;
+}
+.p-pane:focus-visible {
+  outline-offset: -2px;
 }
 </style>

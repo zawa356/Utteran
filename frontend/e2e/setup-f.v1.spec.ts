@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { expect, SESSION } from "./fixtures";
+import { expect, normalShell, SESSION } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -16,25 +16,29 @@ test.use({ setupE2e: true });
 const AUTH = { Cookie: `utteran_gui_session=${SESSION}` };
 const trigger = (root: string, name: string) => writeFileSync(`${root}/setup/${name}`, "x");
 
+/** #96: the Setup page (overview) and its wizard ("Set up…"), which opens on the environment step. */
 async function openSetup(app: Page): Promise<void> {
   await app.getByTestId("nav-setup").click();
+  await expect(app.getByTestId("setup-page").or(app.getByTestId("fsetup"))).toBeVisible();
+  if (await app.getByTestId("setup-page").isVisible()) await app.getByTestId("env-setup").click();
   await expect(app.getByTestId("fsetup")).toBeVisible();
 }
 
-/** #96: the setup is six steps; go to one that the controller allows (no value changes). */
-async function step(app: Page, id: "welcome" | "environment" | "features"): Promise<void> {
-  await app.getByTestId(`fsetup-step-${id}`).click();
-  await expect(app.getByTestId("fsetup")).toHaveAttribute("data-step", id);
+/** #96: the prototype's footer moves one step at a time (no step navigation bar). */
+async function toFeatures(app: Page): Promise<void> {
+  const wizard = app.getByTestId("fsetup");
+  if ((await wizard.getAttribute("data-step")) === "environment") await app.getByTestId("fsetup-next").click();
+  await expect(wizard).toHaveAttribute("data-step", "features");
 }
 
 /** The plan is created from the features step ("Review"). */
 async function plan(app: Page): Promise<void> {
-  await step(app, "features");
+  await toFeatures(app);
   await app.getByTestId("fsetup-plan").click();
 }
 
 async function detect(app: Page): Promise<void> {
-  await step(app, "environment");
+  await expect(app.getByTestId("fsetup")).toHaveAttribute("data-step", "environment");
   await app.getByTestId("fsetup-detect").click();
   await expect(app.getByTestId("fsetup-recommendation")).toBeVisible();
   await expect(app.getByTestId("fsetup-detecting")).toHaveCount(0);
@@ -72,12 +76,17 @@ test("F-01 standard GPU setup on a clean root: plan → confirm → progress →
   await expect(app.getByTestId("fsetup-vcredist")).toContainText("導入済み");
   await expect(app.getByTestId("fsetup-standard-summary")).toContainText("NVIDIA CUDA");
   await expect(app.getByTestId("fsetup-standard-summary")).toContainText("large-v3-turbo");
-  await expect(app.getByTestId("fsetup-runtime-reason")).toContainText("CUDA 用の実行環境がまだない");
+  await expect(app.getByTestId("fsetup-runtime-reason")).toContainText("実行環境の作成後に確認");
   await plan(app);
   await expect(app.getByTestId("fsetup-review")).toBeVisible();
-  await expect(app.getByTestId("fsetup-changes")).toContainText("実行環境 cuda を新しく作成");
-  await expect(app.getByTestId("fsetup-estimate")).toContainText("不明");
-  await expect(app.getByTestId("fsetup-steps")).toContainText("実行の検証");
+  await expect(app.getByTestId("fsetup-changes")).toContainText("NVIDIA CUDA の実行環境");
+  await expect(app.getByTestId("fsetup-changes")).toContainText("新規作成");
+  // UX-014/015: no tautology; the plan cannot size a new runtime, so the total is "not calculated".
+  await expect(app.getByTestId("fsetup-estimate")).toHaveText("未算出（実行環境の準備を含むため）");
+  // UX-017: the internal steps are in the folded details (in the DOM, not repeated in the table).
+  await expect(app.getByTestId("fsetup-steps")).toContainText("簡易試験");
+  await expect(app.getByTestId("fsetup-steps")).toContainText("capability_smoke");
+  await expect(app.getByTestId("fsetup-start")).toHaveText("開始");
   // Nothing ran yet: no operation exists before the explicit start.
   const before = await request.get("/api/v1/setup-operations", { headers: AUTH });
   expect(((await before.json()) as { items: unknown[] }).items).toEqual([]);
@@ -86,9 +95,11 @@ test("F-01 standard GPU setup on a clean root: plan → confirm → progress →
   await expect(app.getByTestId("fsetup-queue-paused")).toBeVisible();
   await app.getByTestId("fsetup-queue-resume").click();
   await runToEnd(app);
-  await expect(app.getByTestId("fsetup-op-steps").locator('[data-step="capability_smoke"]')).toHaveAttribute("data-status", "succeeded");
+  // Done: the per-step results are in the folded details.
+  await expect(app.getByTestId("fsetup-op-details-steps").locator('[data-step="capability_smoke"]')).toHaveAttribute("data-status", "succeeded");
   await expect(app.getByTestId("fsetup-defaults-created")).toBeVisible();
-  await expect(app.getByTestId("fsetup-ready-yes")).toContainText("fw-cuda");
+  await expect(app.getByTestId("fsetup-ready-yes")).toContainText("文字起こしを実行できます");
+  await expect(app.getByTestId("fsetup-ready-details")).toContainText("fw-cuda");
   // The defaults are a real B5 Preset/Policy; a job with them is admitted by the real B7 path.
   const presets = (await (await request.get("/api/v1/presets", { headers: AUTH })).json()) as { items: { id: string; revision: number }[] };
   const policies = (await (await request.get("/api/v1/execution-policies", { headers: AUTH })).json()) as { items: { id: string; revision: number }[] };
@@ -129,7 +140,7 @@ test("F-03 custom CPU: failed verification → retry succeeds; an additional set
   await app.getByTestId("fsetup-mode-switch-custom").click();
   await app.getByTestId("fsetup-profile").click();
   await app.getByRole("option", { name: /Intel/ }).click();
-  await expect(app.getByTestId("gsetup-variant")).toContainText("vulkan");
+  await expect(app.getByTestId("gsetup-variant")).toContainText("Vulkan");
   await expect(app.getByTestId("fsetup-model-base").locator("input")).toBeChecked();
   await app.getByTestId("fsetup-profile").click();
   await app.getByRole("option", { name: /^CPU/ }).click();
@@ -138,16 +149,21 @@ test("F-03 custom CPU: failed verification → retry succeeds; an additional set
   await expect(app.getByTestId("fsetup-changes")).toContainText("small");
   await startPlan(app);
   await runToEnd(app, "failed");
-  await expect(app.getByTestId("fsetup-op-steps").locator('[data-step="capability_smoke"]')).toContainText("ドライバー");
+  await expect(app.getByTestId("fsetup-op-steps").locator('[data-step="capability_smoke"]')).toHaveAttribute("data-status", "failed");
+  // UX-024: a specific heading (the failed step), the known cause and the next action.
+  await expect(app.getByTestId("fsetup-op-status")).toHaveText("簡易試験に失敗しました");
+  await expect(app.getByTestId("fsetup-op-error")).toContainText("ドライバー");
   await app.getByTestId("fsetup-retry").click();
   await runToEnd(app);
   await expect(app.getByTestId("fsetup-defaults-created")).toBeVisible();
-  await expect(app.getByTestId("fsetup-ready-yes")).toContainText("fw-cpu");
-  // A second, additional setup never rewrites the defaults.
-  await app.getByTestId("fsetup-dismiss").click();
-  await expect(app.getByTestId("fsetup")).toHaveAttribute("data-step", "welcome");
-  await app.getByTestId("fsetup-mode-custom").click();
-  await step(app, "environment");
+  await expect(app.getByTestId("fsetup-ready-details")).toContainText("fw-cpu");
+  // A second, additional setup never rewrites the defaults. Done returns to the Setup page.
+  await app.getByTestId("wizard-done").click();
+  await expect(app.getByTestId("setup-page")).toBeVisible();
+  await expect(app.getByTestId("fsetup-ready-yes")).toBeVisible();
+  await app.getByTestId("env-setup").click();
+  await expect(app.getByTestId("fsetup")).toHaveAttribute("data-step", "environment");
+  await app.getByTestId("fsetup-mode-switch-custom").click();
   await app.getByTestId("fsetup-model-large-v3").locator("input").check();
   await plan(app);
   await startPlan(app);
@@ -155,7 +171,12 @@ test("F-03 custom CPU: failed verification → retry succeeds; an additional set
   await expect(app.getByTestId("fsetup-defaults-kept")).toBeVisible();
 });
 
+test.describe("first-run window kept", () => {
+  // The reload below lands in the first-run window, which this test inspects itself.
+  test.use({ keepFirstRun: true });
 test("F-04 reload during a running setup recovers its progress; cooperative cancel ends it", async ({ app, backend }) => {
+  await app.locator('[data-first-run="wizard"]').getByTestId("wizard-close").click();
+  await normalShell(app);
   trigger(backend.root, "hold-download");
   await openSetup(app);
   await detect(app);
@@ -164,8 +185,12 @@ test("F-04 reload during a running setup recovers its progress; cooperative canc
   await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", "running", { timeout: 20_000 });
   await app.reload();
   await expect(app.getByTestId("app-ready")).toBeVisible();
-  await openSetup(app);
-  await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", /running|cancelling/);
+  // The data root has no defaults yet, so the reload opens the first-run window. It never shows the
+  // welcome or "Later" before the running operation was recovered; then it shows its progress.
+  const firstRun = app.locator('[data-first-run="wizard"]');
+  await expect(firstRun.getByTestId("fsetup-operation")).toHaveAttribute("data-status", /running|cancelling/);
+  await expect(firstRun.getByTestId("fsetup-welcome")).toHaveCount(0);
+  await expect(firstRun.getByTestId("wizard-close")).toHaveCount(0);
   await app.getByTestId("fsetup-cancel").click();
   await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", "cancelling");
   // The running child is never killed: it stops at the next step boundary.
@@ -173,12 +198,15 @@ test("F-04 reload during a running setup recovers its progress; cooperative canc
   unlinkSync(`${backend.root}/setup/hold-download`);
   await runToEnd(app, "cancelled");
   await expect(app.getByTestId("fsetup-retry")).toBeVisible();
+  // Finished: "Later" is offered again (it keeps the result; nothing is dismissed).
+  await expect(firstRun.getByTestId("wizard-close")).toBeVisible();
+});
 });
 
 test("F-05 diarization needs a token and the agreement; without them nothing can start", async ({ app }) => {
   await openSetup(app);
   await detect(app);
-  await step(app, "features");
+  await toFeatures(app);
   await app.getByTestId("fsetup-diarization").locator("input").check();
   await expect(app.getByTestId("fsetup-token-state")).toContainText("未登録");
   await plan(app);
@@ -207,12 +235,14 @@ test("F-06 a first setup that succeeded while the setup page was closed still ge
   expect(((await (await request.get("/api/v1/presets", { headers: AUTH })).json()) as { items: unknown[] }).items).toHaveLength(0);
   await app.goto(appUrl);
   await expect(app.getByTestId("app-ready")).toBeVisible();
-  await openSetup(app);
+  // Still no defaults on the server: the first-run window recovers the success and finishes them.
   await expect(app.getByTestId("fsetup-defaults-created")).toBeVisible();
   await expect(app.getByTestId("fsetup-ready-yes")).toBeVisible();
   await app.reload();
   await expect(app.getByTestId("app-ready")).toBeVisible();
-  await openSetup(app);
+  await normalShell(app);
+  await app.getByTestId("nav-setup").click();
+  await expect(app.getByTestId("setup-page")).toBeVisible();
   await expect(app.getByTestId("fsetup-defaults-created")).toHaveCount(0); // read only, nothing more
   expect(((await (await request.get("/api/v1/presets", { headers: AUTH })).json()) as { items: unknown[] }).items).toHaveLength(1);
 });
@@ -230,9 +260,10 @@ test("F-07 (#95 review P2) plan A finished → plan B is approved and started wi
   await plan(app);
   await startPlan(app);
   await runToEnd(app);
-  await app.getByTestId("fsetup-dismiss").click();
-  await expect(app.getByTestId("fsetup")).toHaveAttribute("data-step", "welcome");
+  await app.getByTestId("wizard-done").click();
+  await expect(app.getByTestId("setup-page")).toBeVisible();
   // Same choice, a new plan B: reviewed and started from the beginning.
+  await app.getByTestId("env-setup").click();
   await plan(app);
   await expect(app.getByTestId("fsetup-review")).toBeVisible();
   await app.getByTestId("fsetup-start").click();

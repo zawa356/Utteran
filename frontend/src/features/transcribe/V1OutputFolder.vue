@@ -26,7 +26,7 @@ const draft = computed(() => form.value.draft);
         :hint="draft.outputSource === 'saved_default' ? t('tx.output.source.saved_default') : undefined"
         :persistent-hint="draft.outputSource === 'saved_default'"
         hide-details="auto"
-        density="compact"
+       
         autocomplete="off"
         spellcheck="false"
         data-testid="v1-output-path"

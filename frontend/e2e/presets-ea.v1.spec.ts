@@ -120,7 +120,7 @@ test("Normal uses an adopted glossary revision, then duplicates and deletes the 
   const deleted = app.waitForResponse(response => response.request().method() === "DELETE" && new URL(response.url()).pathname === presetPath);
   await editor.getByTestId("ea-confirm").click();
   expect((await deleted).status()).toBe(204);
-  await expect(editor.getByRole("status").filter({ hasText: "Presetを削除しました" })).toBeVisible();
+  await expect(editor.getByRole("status").filter({ hasText: "プリセットを削除しました" })).toBeVisible();
   expect((await request.get(presetPath, { headers: SESSION_HEADER })).status()).toBe(404);
   expect((await request.get(`${presetPath}?revision=2`, { headers: SESSION_HEADER })).status()).toBe(200);
 

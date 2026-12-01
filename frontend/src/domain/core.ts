@@ -23,6 +23,7 @@ import { V1BatchController } from "./v1/batchJobs";
 import { QueueMutationGate } from "./v1/queueGate";
 import { V1JobBoardController } from "./v1/jobBoard";
 import { V1DeletionController } from "./v1/jobDeletion";
+import { FirstRunController } from "./v1/firstRun";
 import { V1LibraryController } from "./v1/library";
 import { V1ReexportController } from "./v1/reexport";
 import { SetupController } from "./v1/setup";
@@ -49,6 +50,8 @@ export interface V1Core {
   reexport: V1ReexportController;
   /** 束F: B8 setup (plan → approval → operation), diagnostics and readiness. */
   setup: SetupController;
+  /** #96 UX-013: the first-run setup shell (decided from the real Preset/Policy lists). */
+  firstRun: FirstRunController;
 }
 
 /**
@@ -161,7 +164,8 @@ export function createCore(deps: { fetch: FetchLike; host: HostBridge; eventSour
         await library.select("policy", policy.id);
       },
     });
-    v1 = { api, queueGate, library, job, batch, rerun, board, deletion, worksets, reexport, setup };
+    const firstRun = new FirstRunController(library.store);
+    v1 = { api, queueGate, library, job, batch, rerun, board, deletion, worksets, reexport, setup, firstRun };
   }
   return {
     host: deps.host,
@@ -182,6 +186,7 @@ export function createCore(deps: { fetch: FetchLike; host: HostBridge; eventSour
       v1?.deletion.dispose();
       v1?.reexport.dispose();
       v1?.setup.dispose();
+      v1?.firstRun.dispose();
       batch.dispose();
       job.dispose();
       transcription.dispose();

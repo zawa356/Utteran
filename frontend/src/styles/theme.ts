@@ -42,9 +42,23 @@ export const componentDefaults = {
   VTextField: { variant: "outlined", density: "compact" },
 } as const;
 
-export const v1Defaults = {
-  ...componentDefaults,
-  VBtn: { ...componentDefaults.VBtn, density: "default" },
-  VChip: { density: "default" },
+/**
+ * Design Freeze defaults (iteration 3, readability first), shared by the v1 product UI and the
+ * prototype (#96 port). Compact fields and lists, but buttons, tabs, chips and list items keep their
+ * normal height (buttons 36 px, icon buttons 40 px), so a target is never a tiny strip.
+ */
+export const freezeDefaults = {
+  global: { density: "compact" },
+  VBtn: { variant: "flat", rounded: "sm", density: "default" },
+  VCard: { variant: "outlined", rounded: "sm" },
+  VAlert: { variant: "tonal", density: "compact" },
+  VSelect: { variant: "outlined", density: "compact", hideDetails: "auto" },
+  VList: { density: "compact" },
+  VListItem: { density: "default" },
+  VTextField: { variant: "outlined", density: "compact" },
   VTabs: { density: "default" },
+  VChip: { density: "default", size: "small" },
 } as const;
+
+/** The v1 (`--next-ui-v1`) product UI uses the Design Freeze defaults unchanged. */
+export const v1Defaults = freezeDefaults;

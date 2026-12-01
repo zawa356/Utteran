@@ -439,6 +439,23 @@ describe("SetupController", () => {
     expect(defaults).toEqual(["pre_1", "pol_1"]);
   });
 
+  it("#96: `recovered` turns true after the first recover() answers, also when it fails or finds nothing", async () => {
+    const empty = make();
+    expect(empty.controller.store.get().recovered).toBe(false);
+    await empty.controller.recover();
+    expect(empty.controller.store.get().recovered).toBe(true);
+    const running = make();
+    running.api.list = [operation("running")];
+    await running.controller.recover();
+    expect(running.controller.store.get()).toMatchObject({ recovered: true, operation: { status: "running" } });
+    running.controller.dispose();
+    const failing = make();
+    failing.api.listOperations = () => Promise.reject(new Error("offline"));
+    await failing.controller.recover();
+    expect(failing.controller.store.get().recovered).toBe(true);
+    expect(failing.controller.store.get().operationError).not.toBeNull();
+  });
+
   it("a setup that succeeded while the screen was closed is found and its defaults are finished", async () => {
     const { api, controller, defaults } = make();
     api.list = [operation("succeeded", { updatedAt: "2026-11-25T05:00:00Z" })];

@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { mdiFolderEditOutline, mdiFolderOutline, mdiUndoVariant } from "@mdi/js";
+import { computed, nextTick, ref } from "vue";
 import { useCodeText, useV1 } from "../../composables/v1";
 import { checkPath, MAX_JOB_PATH_LENGTH } from "../../domain/paths";
 import type { MessageKey } from "../../i18n";
 
 /**
- * #96: the output folder of the selected files (Expert) — the common folder or their own. A
- * mixed selection shows as mixed until a choice is made; every change applies at once.
+ * #96 (Design Freeze `output/OutputDirField.vue`): where the outputs of these files go — a property
+ * of the FILE (B5 `FileInput.output_dir`), shown as the folder a start will actually use: the
+ * file's own folder, or the common default (Settings / Expert ② common › output). "保存先を変更…"
+ * opens the OS folder dialog; "パスで指定" types an absolute path; "既定に戻す" follows the default
+ * again. A mixed selection shows as mixed and changes only by an explicit action.
  */
 const props = defineProps<{ ids: readonly string[] }>();
 const { core, inputs, form } = useV1();
@@ -18,41 +22,56 @@ const paths = computed(() => new Set(custom.value.map((r) => (r.output.kind === 
 const path = computed(() => (mode.value === "custom" && paths.value.size === 1 ? [...paths.value][0]! : ""));
 const problem = computed(() => (mode.value === "custom" && path.value !== "" ? checkPath(path.value, "output_folder") : null));
 const commonFolder = computed(() => form.value.draft.outputDir);
+/** Distinct folders a start of these files would use (own folders and/or the default). */
+const used = computed(() => new Set(rows.value.map((r) => (r.output.kind === "custom" ? r.output.path : commonFolder.value))));
+const kind = computed(() => (mode.value === null || used.value.size > 1 ? "mixed" : mode.value === "custom" ? "individual" : "default"));
+const shown = computed(() => {
+  if (kind.value === "mixed") return t("tx.output.mixedValue", { count: used.value.size });
+  if (mode.value === "custom") return path.value;
+  return commonFolder.value || t("tx.output.unset");
+});
+const pathField = ref<{ focus: () => void } | null>(null);
 
-function setMode(next: "inherit" | "custom" | null) {
-  if (next === "inherit") core.inputs.setRowOutput(props.ids, { kind: "inherit" });
-  if (next === "custom" && mode.value !== "custom") core.inputs.setRowOutput(props.ids, { kind: "custom", path: commonFolder.value || "" });
+async function typePath() {
+  if (mode.value !== "custom") core.inputs.setRowOutput(props.ids, { kind: "custom", path: commonFolder.value || "" });
+  await nextTick();
+  pathField.value?.focus();
 }
-function setPath(value: string) {
+function setPath(value: string | null) {
   core.inputs.setRowOutput(props.ids, { kind: "custom", path: value ?? "" });
 }
 </script>
 
 <template>
-  <fieldset class="u-fieldset u-field" data-testid="row-output">
-    <legend class="u-field__label">{{ t("tx.output.title") }}</legend>
-    <v-radio-group :model-value="mode" inline hide-details density="compact" @update:model-value="(v: unknown) => setMode(v as 'inherit' | 'custom' | null)">
-      <v-radio :label="t('ui3.output.common')" value="inherit" data-testid="row-output-inherit" />
-      <v-radio :label="t('ui3.output.own')" value="custom" data-testid="row-output-custom" />
-    </v-radio-group>
-    <p v-if="mode === null" class="text-caption" data-testid="row-output-mixed">{{ t("ui3.field.mixed") }}</p>
-    <p v-else-if="mode === 'inherit'" class="text-body-2 u-path" data-testid="row-output-common">{{ commonFolder || t("tx.output.noDefault") }}</p>
-    <div v-else class="u-row u-row--field">
-      <v-text-field
-        :label="t('tx.output.label')"
-        :model-value="path"
-        :placeholder="paths.size > 1 ? t('ui3.field.mixed') : undefined"
-        persistent-placeholder
-        :maxlength="MAX_JOB_PATH_LENGTH + 1"
-        :error-messages="problem ? [t(`tx.path.${problem}` as MessageKey)] : []"
-        density="compact"
-        autocomplete="off"
-        spellcheck="false"
-        hide-details="auto"
-        data-testid="row-output-path"
-        @update:model-value="setPath"
-      />
-      <v-btn variant="outlined" class="u-field-btn" :loading="inputs.picking" :disabled="inputs.picking" data-testid="row-output-pick" @click="core.inputs.pickRowOutput(ids, core.host)">{{ t("tx.output.pick") }}</v-btn>
+  <div class="u-stack" data-testid="row-output" :data-kind="kind">
+    <div class="p-outdir">
+      <v-icon :icon="mdiFolderOutline" size="small" aria-hidden="true" class="mt-1" />
+      <div class="p-outdir__text">
+        <div class="text-body-medium font-weight-medium">{{ t("tx.output.folder") }}<span class="font-weight-regular">{{ t("tx.output.kindParen", { kind: t(`tx.output.kind.${kind}` as MessageKey) }) }}</span></div>
+        <div class="text-body-medium p-break" :data-testid="kind === 'mixed' ? 'row-output-mixed' : mode === 'inherit' ? 'row-output-common' : 'row-output-value'">{{ shown }}</div>
+      </div>
     </div>
-  </fieldset>
+    <v-text-field
+      v-if="mode === 'custom'"
+      ref="pathField"
+      :label="t('tx.output.label')"
+      :model-value="path"
+      :placeholder="paths.size > 1 ? t('ui3.field.mixed') : undefined"
+      persistent-placeholder
+      :maxlength="MAX_JOB_PATH_LENGTH + 1"
+      :error-messages="problem ? [t(`tx.path.${problem}` as MessageKey)] : []"
+      autocomplete="off"
+      spellcheck="false"
+      hide-details="auto"
+      data-testid="row-output-path"
+      @update:model-value="setPath"
+    />
+    <div class="u-row">
+      <v-btn variant="outlined" :prepend-icon="mdiFolderEditOutline" :loading="inputs.picking" :disabled="inputs.picking || ids.length === 0" data-testid="row-output-pick" @click="core.inputs.pickRowOutput(ids, core.host)">
+        {{ ids.length > 1 ? t("tx.output.changeMany", { count: ids.length }) : t("tx.output.change") }}
+      </v-btn>
+      <v-btn variant="text" :disabled="ids.length === 0" data-testid="row-output-custom" @click="typePath">{{ t("tx.output.typePath") }}</v-btn>
+      <v-btn v-if="custom.length > 0" variant="text" :prepend-icon="mdiUndoVariant" data-testid="row-output-inherit" @click="core.inputs.setRowOutput(ids, { kind: 'inherit' })">{{ t("tx.output.reset") }}</v-btn>
+    </div>
+  </div>
 </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { mdiMagnify, mdiRefresh } from "@mdi/js";
+import { mdiAlertOutline, mdiInformationOutline, mdiMagnify, mdiPause, mdiPlay, mdiRefresh } from "@mdi/js";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { fileName } from "../../api/legacyJobs";
 import ErrorAlert from "../../components/ErrorAlert.vue";
@@ -12,7 +12,8 @@ import { buildQueueRows, QUEUE_FILTERS, QUEUE_SORTS, type QueueFilter, type Queu
 import QueueTable from "./QueueTable.vue";
 
 /**
- * Bundle D2-A (`--next-ui-v1`, Expert): the queue page. It reads the one board controller
+ * Bundle D2-A (`--next-ui-v1`, Expert): the queue page, laid out as the Design Freeze prototype
+ * (`sections/QueueSection.vue`, #96). It reads the one board controller
  * (`core.v1.board`; no other client, list or cache) and shows its queue as a table plus the
  * selected logical job's detail. Search, filter and sort are display-only and local; they never
  * change B7's order and never send anything. Operations use the shared board and app mutation gate.
@@ -83,93 +84,90 @@ const detailRow = computed(() => (s.value.phase === "done" ? (all.value.find((ro
 const filteredOut = computed(() => detailRow.value !== null && !shown.value.some((row) => row.rootId === detailRow.value!.rootId));
 
 const loading = computed(() => s.value.phase === "idle" || s.value.phase === "pending");
+const detailName = computed(() => detailRow.value?.name ?? null);
+const paused = computed(() => s.value.phase === "done" && s.value.queueView?.dispatch === "paused");
 const openAction = computed(() => (s.value.action?.phase === "pending" || s.value.action?.phase === "unknown" ? s.value.action.phase : null));
 </script>
 
 <template>
-  <section class="u-page u-page--wide u-stack u-queue" aria-labelledby="queue-heading" data-testid="section-queue" :data-phase="s.phase" :data-count="all.length" :data-shown="shown.length">
+  <section class="u-page p-page-wide u-stack" aria-labelledby="queue-heading" data-testid="section-queue" :data-phase="s.phase" :data-count="all.length" :data-shown="shown.length">
     <h1 id="queue-heading" class="u-heading">{{ t("section.queue") }}</h1>
 
-    <v-alert v-if="openAction" type="warning" density="compact" role="status" data-testid="queue-action-open" :data-action-phase="openAction">
+    <!-- Notices only while something needs attention (prototype JobStatusNotice). -->
+    <v-alert v-if="openAction" type="warning" variant="outlined" role="status" data-testid="queue-action-open" :data-action-phase="openAction">
       {{ t(openAction === "unknown" ? "queue.action.unknown" : "queue.action.pending") }}
-      <template #append>
-        <v-btn variant="text" size="small" data-testid="queue-open-transcribe" @click="core.shell.navigate('transcribe')">{{ t("queue.openTranscribe") }}</v-btn>
-      </template>
+      <div><v-btn class="ml-n2" variant="text" color="primary" data-testid="queue-open-transcribe" @click="core.shell.navigate('transcribe')">{{ t("queue.openTranscribe") }}</v-btn></div>
     </v-alert>
-    <v-alert v-if="s.action" :type="s.action.phase === 'done' ? 'info' : 'warning'" density="compact" role="status" data-testid="queue-write-state" :data-kind="s.action.kind" :data-action-phase="s.action.phase">
-      {{ t(`queue.write.${s.action.phase}` as MessageKey) }}
-      <span v-if="s.action.error?.code" class="u-break"> ({{ reason(s.action.error.code) }})</span>
-      <v-btn v-if="s.action.phase === 'unknown'" variant="text" size="small" data-testid="queue-recheck" @click="board.recheck()">{{ t("v1.unknown.recheck") }}</v-btn>
-    </v-alert>
-    <v-alert v-if="busy && !openAction" type="warning" density="compact" role="status" data-testid="queue-foreign-write">
-      {{ t("queue.disabled.busy") }}
-      <v-btn variant="text" size="small" @click="core.shell.navigate('transcribe')">{{ t("queue.openTranscribe") }}</v-btn>
-    </v-alert>
-    <div class="u-row queue-dispatch-bar">
-      <v-btn variant="outlined" :disabled="dispatchReason !== null" data-testid="queue-dispatch" @click="board.setDispatch(s.queueView!.dispatch === 'paused' ? 'running' : 'paused')">
-        {{ t(s.queueView?.dispatch === 'paused' ? "queue.resume" : "queue.pause") }}
-      </v-btn>
-      <p v-if="dispatchReason" class="text-caption">{{ t(`queue.disabled.${dispatchReason}` as MessageKey) }}</p>
+    <div v-if="s.action && (s.action.phase === 'pending' || s.action.phase === 'done')" class="p-feedback" role="status" data-testid="queue-write-state" :data-kind="s.action.kind" :data-action-phase="s.action.phase">
+      <v-icon :icon="mdiInformationOutline" size="small" aria-hidden="true" />
+      <span>{{ t(`queue.write.${s.action.phase}` as MessageKey) }}</span>
     </div>
-    <p class="text-caption" data-testid="queue-pause-semantics">{{ t("queue.pauseSemantics") }}</p>
-    <v-alert v-if="s.phase === 'done' && s.queueView?.dispatch === 'paused'" type="info" density="compact" data-testid="queue-dispatch-paused">{{ t("queue.paused") }}</v-alert>
+    <v-alert v-else-if="s.action" type="warning" variant="outlined" role="status" data-testid="queue-write-state" :data-kind="s.action.kind" :data-action-phase="s.action.phase">
+      {{ t(`queue.write.${s.action.phase}` as MessageKey) }}
+      <span v-if="s.action.error?.code" class="p-break"> ({{ reason(s.action.error.code) }} <code>{{ s.action.error.code }}</code>)</span>
+      <div v-if="s.action.phase === 'unknown'"><v-btn class="ml-n2" variant="text" color="primary" data-testid="queue-recheck" @click="board.recheck()">{{ t("v1.unknown.recheck") }}</v-btn></div>
+    </v-alert>
+    <v-alert v-if="busy && !openAction" type="warning" variant="outlined" role="status" data-testid="queue-foreign-write">
+      {{ t("queue.disabled.busy") }}
+      <div><v-btn class="ml-n2" variant="text" color="primary" @click="core.shell.navigate('transcribe')">{{ t("queue.openTranscribe") }}</v-btn></div>
+    </v-alert>
 
-    <div class="u-queue-toolbar" role="search">
+    <div class="p-filterbar" role="search">
       <v-text-field
         :model-value="draft"
         :label="t('queue.search')"
         :prepend-inner-icon="mdiMagnify"
-        density="compact"
         clearable
         hide-details
-        class="u-queue-toolbar__search"
+        class="p-filterbar__search"
         data-testid="queue-search"
         @update:model-value="onSearch"
         @compositionstart="composing = true"
         @compositionend="onCompositionEnd"
       />
-      <v-select v-model="filter" :items="filters" :label="t('queue.filterLabel')" density="compact" hide-details class="u-queue-toolbar__select" data-testid="queue-filter" />
-      <v-select v-model="sort" :items="sorts" :label="t('queue.sortLabel')" density="compact" hide-details class="u-queue-toolbar__select" data-testid="queue-sort" />
-      <v-btn variant="outlined" :prepend-icon="mdiRefresh" :disabled="loading && s.phase === 'pending'" data-testid="queue-reload" @click="board.refresh()">{{ t("queue.reload") }}</v-btn>
+      <v-select v-model="filter" :items="filters" :label="t('queue.filterLabel')" hide-details class="p-filterbar__select" data-testid="queue-filter" />
+      <v-select v-model="sort" :items="sorts" :label="t('queue.sortLabel')" hide-details class="p-filterbar__select" data-testid="queue-sort" />
+      <v-spacer />
+      <v-btn
+        variant="tonal"
+        :prepend-icon="s.queueView?.dispatch === 'paused' ? mdiPlay : mdiPause"
+        :disabled="dispatchReason !== null"
+        data-testid="queue-dispatch"
+        @click="board.setDispatch(s.queueView!.dispatch === 'paused' ? 'running' : 'paused')"
+      >
+        {{ t(s.queueView?.dispatch === "paused" ? "queue.resume" : "queue.pause") }}
+      </v-btn>
+      <v-btn variant="text" :prepend-icon="mdiRefresh" :disabled="loading && s.phase === 'pending'" data-testid="queue-reload" @click="board.refresh()">{{ t("queue.reload") }}</v-btn>
     </div>
-    <p v-if="s.phase === 'done' && all.length > 0" class="text-caption" role="status" data-testid="queue-count">
+    <p v-if="dispatchReason && s.phase === 'done'" class="text-body-small" data-testid="queue-dispatch-reason">{{ t(`queue.disabled.${dispatchReason}` as MessageKey) }}</p>
+    <div v-if="paused" class="p-feedback" role="status" data-testid="queue-dispatch-paused">
+      <v-icon :icon="mdiPause" size="small" color="warning" aria-hidden="true" />
+      <span data-testid="queue-pause-semantics">{{ t("queue.pausedLine") }}</span>
+    </div>
+    <p v-if="s.phase === 'done' && all.length > 0" class="text-body-medium" role="status" data-testid="queue-count">
       {{ t("queue.count", { shown: shown.length, total: all.length }) }}<template v-if="sort !== 'queue'"> · <span data-testid="queue-sort-note">{{ t("queue.sortNote") }}</span></template>
     </p>
 
     <div v-if="s.phase === 'error' && s.error" data-testid="queue-error" :data-error-kind="s.error.kind" :data-error-code="s.error.code ?? undefined">
       <ErrorAlert :error="s.error" :title="t('queue.errorTitle')" :retry-label="t('queue.reload')" testid="queue-error-alert" @retry="board.refresh()" />
     </div>
-    <p v-else-if="loading" class="text-body-2" role="status" data-testid="queue-loading">{{ t("queue.loading") }}</p>
-    <div v-else class="u-queue-grid">
-      <div class="u-queue-grid__list">
-        <p v-if="all.length === 0" class="text-body-2" data-testid="queue-empty">{{ t("queue.empty") }}</p>
-        <p v-else-if="shown.length === 0" class="text-body-2" data-testid="queue-no-match">{{ t("queue.noMatch", { count: all.length }) }}</p>
-        <v-card v-else variant="outlined">
+    <div v-else-if="loading" role="status" aria-live="polite" data-testid="queue-loading">
+      <v-skeleton-loader type="list-item-two-line@3" />
+      <span class="text-body-medium">{{ t("queue.loading") }}</span>
+    </div>
+    <div v-else class="p-two-col">
+      <div>
+        <p v-if="all.length === 0" class="p-feedback" data-testid="queue-empty">
+          <v-icon :icon="mdiInformationOutline" size="small" aria-hidden="true" /><span>{{ t("queue.empty") }}</span>
+        </p>
+        <p v-else-if="shown.length === 0" class="p-feedback" data-testid="queue-no-match">
+          <v-icon :icon="mdiAlertOutline" size="small" aria-hidden="true" /><span>{{ t("queue.noMatch", { count: all.length }) }}</span>
+        </p>
+        <v-card v-else>
           <QueueTable :rows="shown" :selected="selected" @select="select" />
         </v-card>
       </div>
-      <QueueDetail :row="detailRow" :lost="lost" :filtered="filteredOut" :display="{ query: draft, sort, filter }" />
+      <QueueDetail :row="detailRow" :name="detailName" :lost="lost" :filtered="filteredOut" :display="{ query: draft, sort, filter }" />
     </div>
   </section>
 </template>
-
-<style scoped>
-.queue-notes { color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); }
-.queue-dispatch-bar {
-  padding: 8px;
-  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-  border-radius: 4px;
-}
-.u-queue-toolbar__search,
-.u-queue-toolbar__select { min-width: min(100%, 10rem); }
-.u-queue-grid :deep(.v-table__wrapper) {
-  max-height: 50dvh;
-}
-@container (max-width: 560px) {
-  .u-queue-grid :deep(th),
-  .u-queue-grid :deep(td) { padding-inline: 6px; }
-  .u-queue-grid :deep(.u-queue-table__order) { width: 22%; }
-  .u-queue-grid :deep(.u-queue-table__status) { width: 29%; }
-  .u-queue-grid :deep(.u-queue-table__stage) { width: 16%; }
-}
-</style>

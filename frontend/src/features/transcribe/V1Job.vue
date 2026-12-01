@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { mdiPlay } from "@mdi/js";
+import { mdiAlertOutline, mdiClose, mdiInformationOutline, mdiPlay } from "@mdi/js";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { fileName } from "../../api/legacyJobs";
 import ErrorAlert from "../../components/ErrorAlert.vue";
@@ -90,35 +90,24 @@ const needsRecords = computed(() => {
     || s.value.step === "unknown" || s.value.tracking === "lost" || s.value.recent.phase === "error";
 });
 const records = ref<string[]>(needsRecords.value ? ["records"] : []);
+/** An unfinished job shows an honest, indeterminate bar: B7 reports no progress (no made-up % or ETA). */
+const active = computed(() => !!view.value && s.value.tracking === "active" && (view.value.status === "running" || view.value.status === "cancelling"));
 watch(needsRecords, (needed) => {
   if (needed && !records.value.includes("records")) records.value = [...records.value, "records"];
 });
 </script>
 
 <template>
-  <section class="u-stack" aria-labelledby="v1-job-heading" data-testid="v1-job" :data-step="s.step">
-    <h2 id="v1-job-heading" :class="bare ? 'u-sr-only' : 'u-subheading'">{{ t("v1.job.title") }}</h2>
+  <section :class="bare ? 'u-run' : 'u-stack'" aria-labelledby="v1-job-heading" data-testid="v1-job" :data-step="s.step">
+    <h3 id="v1-job-heading" :class="bare ? 'p-sr-only' : 'u-subheading'">{{ t("v1.job.title") }}</h3>
 
-    <div v-if="evaluation.issues.length > 0" data-testid="v1-missing">
-      <ul class="text-body-2 u-notes">
-        <li v-for="i in evaluation.issues" :key="i.field + i.problem">{{ formIssue(i) }}</li>
-      </ul>
-    </div>
-    <p v-if="evaluation.selectedCount > 1 && !bare" class="text-caption" data-testid="v1-single-only">{{ t("v1.job.singleOnly", { count: evaluation.selectedCount }) }}</p>
-    <v-alert v-if="evaluation.workerLimits.length > 0" type="warning" density="compact" data-testid="v1-worker-limits">
-      {{ t("v1.job.workerLimits") }}
-      <ul class="u-notes">
-        <li v-for="c in evaluation.workerLimits" :key="c">{{ reason(c) }}</li>
-      </ul>
-    </v-alert>
-    <p v-if="block && block !== 'tracking'" class="text-body-2" role="status" data-testid="v1-block">{{ t(`v1.block.${block}` as MessageKey) }}</p>
-
-    <!-- Normal: one click starts (check → submit of the same request); it stops for anything the person must see. -->
-    <div v-if="bare" class="u-run-actions" data-testid="v1-actions">
+    <!-- Normal (Design Freeze run card): one click starts (check → submit of the same request); it stops for anything the person must see. -->
+    <div v-if="bare" class="u-stack" data-testid="v1-actions">
       <v-btn
         v-if="!(s.step === 'resolved' && prepared) || stale || expired"
         color="primary"
         size="large"
+        block
         :prepend-icon="mdiPlay"
         :disabled="!canCheck"
         :loading="busy"
@@ -127,51 +116,72 @@ watch(needsRecords, (needed) => {
       >
         {{ t("ui3.run.start") }}
       </v-btn>
-      <v-btn v-if="s.step === 'resolved' && prepared && !stale && !expired" color="primary" size="large" :prepend-icon="mdiPlay" :disabled="!canSubmit" data-testid="v1-submit" @click="v1.job.submit()">{{ t("ui3.run.startReviewed") }}</v-btn>
-      <v-btn variant="text" :disabled="!canCheck || busy" data-testid="v1-check" @click="v1.job.prepare()">{{ s.step === "resolved" && prepared ? t("ui3.run.recheck") : t("ui3.run.review") }}</v-btn>
-      <v-btn v-if="prepared && !busy && s.step !== 'unknown' && s.step !== 'accepted'" variant="text" data-testid="v1-reset" @click="v1.job.reset()">{{ t("v1.job.reset") }}</v-btn>
+      <v-btn v-if="s.step === 'resolved' && prepared && !stale && !expired" color="primary" size="large" block :prepend-icon="mdiPlay" :disabled="!canSubmit" data-testid="v1-submit" @click="v1.job.submit()">{{ t("ui3.run.startReviewed") }}</v-btn>
     </div>
     <div v-else class="u-row">
       <v-btn color="primary" variant="outlined" :disabled="!canCheck" :loading="s.step === 'validating' || s.step === 'resolving'" data-testid="v1-check" @click="v1.job.prepare()">{{ t("v1.job.check") }}</v-btn>
       <v-btn color="primary" :disabled="!canSubmit" :loading="s.step === 'submitting'" data-testid="v1-submit" @click="v1.job.submit()">{{ t("v1.job.submit") }}</v-btn>
-      <v-btn v-if="prepared && !busy && s.step !== 'unknown' && s.step !== 'accepted'" variant="text" size="small" data-testid="v1-reset" @click="v1.job.reset()">{{ t("v1.job.reset") }}</v-btn>
+      <v-btn v-if="prepared && !busy && s.step !== 'unknown' && s.step !== 'accepted'" variant="text" data-testid="v1-reset" @click="v1.job.reset()">{{ t("v1.job.reset") }}</v-btn>
     </div>
-    <p v-if="s.step === 'validating'" role="status" class="text-body-2" data-testid="v1-validating">{{ t("v1.job.validating") }}</p>
-    <p v-if="s.step === 'resolving'" role="status" class="text-body-2" data-testid="v1-resolving">{{ t("v1.job.resolving") }}</p>
-    <p v-if="s.step === 'submitting'" role="status" class="text-body-2" data-testid="v1-submitting">{{ t("v1.job.submitting") }}</p>
+
+    <!-- Why "start" is unavailable: short reasons (the fields themselves are in the cards on the left). -->
+    <div v-if="evaluation.issues.length > 0" class="u-stack u-tight" data-testid="v1-missing">
+      <div v-for="i in evaluation.issues" :key="i.field + i.problem" class="p-reason">
+        <v-icon :icon="mdiAlertOutline" size="small" aria-hidden="true" />
+        <span class="p-break">{{ formIssue(i) }}</span>
+      </div>
+    </div>
+    <p v-if="evaluation.selectedCount > 1 && !bare" class="text-body-small" data-testid="v1-single-only">{{ t("v1.job.singleOnly", { count: evaluation.selectedCount }) }}</p>
+    <v-alert v-if="evaluation.workerLimits.length > 0" type="warning" data-testid="v1-worker-limits">
+      {{ t("v1.job.workerLimits") }}
+      <ul class="u-notes">
+        <li v-for="c in evaluation.workerLimits" :key="c">{{ reason(c) }}</li>
+      </ul>
+    </v-alert>
+    <div v-if="block && block !== 'tracking'" class="p-reason" role="status" data-testid="v1-block">
+      <v-icon :icon="mdiInformationOutline" size="small" aria-hidden="true" />
+      <span>{{ t(`v1.block.${block}` as MessageKey) }}</span>
+    </div>
+    <div v-if="bare" class="u-row">
+      <v-btn variant="text" :disabled="!canCheck || busy" data-testid="v1-check" @click="v1.job.prepare()">{{ s.step === "resolved" && prepared ? t("ui3.run.recheck") : t("ui3.run.review") }}</v-btn>
+      <v-btn v-if="prepared && !busy && s.step !== 'unknown' && s.step !== 'accepted'" variant="text" data-testid="v1-reset" @click="v1.job.reset()">{{ t("v1.job.reset") }}</v-btn>
+    </div>
+    <p v-if="s.step === 'validating'" role="status" class="text-body-medium" data-testid="v1-validating">{{ t("v1.job.validating") }}</p>
+    <p v-if="s.step === 'resolving'" role="status" class="text-body-medium" data-testid="v1-resolving">{{ t("v1.job.resolving") }}</p>
+    <p v-if="s.step === 'submitting'" role="status" class="text-body-medium" data-testid="v1-submitting">{{ t("v1.job.submitting") }}</p>
 
     <!-- The frozen request: what will run (engine, model, device); the basis is folded. -->
     <div v-if="prepared && effective && s.step !== 'accepted'" class="u-stack u-tight" data-testid="v1-prepared">
-      <p class="text-body-2 u-break" data-testid="v1-prepared-summary">{{ fileName(prepared.inputPath) ?? "?" }} · {{ effective.model }} · {{ langText(effective.language) }} · {{ effective.formats.join(", ").toUpperCase() }}</p>
-      <p class="text-body-2 u-path" data-testid="v1-prepared-output">{{ prepared.outputDir }}</p>
-      <p v-if="prepared.validation" class="text-caption" data-testid="v1-validated">{{ t("ui3.run.validated") }}</p>
-      <v-alert v-if="prepared.validation?.files[0]?.warnings.length" type="warning" density="compact" data-testid="ea-validation-warnings">
+      <p class="text-body-medium u-break" data-testid="v1-prepared-summary">{{ fileName(prepared.inputPath) ?? "?" }} · {{ effective.model }} · {{ langText(effective.language) }} · {{ effective.formats.join(", ").toUpperCase() }}</p>
+      <p class="text-body-small u-path" data-testid="v1-prepared-output">{{ prepared.outputDir }}</p>
+      <p v-if="prepared.validation" class="text-body-small" data-testid="v1-validated">{{ t("ui3.run.validated") }}</p>
+      <v-alert v-if="prepared.validation?.files[0]?.warnings.length" type="warning" data-testid="ea-validation-warnings">
         <ul class="u-notes">
           <li v-for="w in prepared.validation.files[0].warnings" :key="w.path + w.code">{{ issue(w) }}</li>
         </ul>
       </v-alert>
-      <ul v-if="prepared.validation?.files[0]?.issues.length" class="text-body-2 u-notes">
+      <ul v-if="prepared.validation?.files[0]?.issues.length" class="text-body-medium u-notes">
         <li v-for="i in prepared.validation.files[0].issues" :key="i.path + i.code">{{ issue(i) }}</li>
       </ul>
       <div v-if="spec && resolution" class="u-stack u-tight" data-testid="v1-resolution">
-        <p class="text-body-2" data-testid="v1-resolution-run">{{ t("ui3.run.willRun", { backend: spec.backend, model: spec.modelId, device: deviceText(spec.device), compute: spec.computeType }) }}</p>
-        <v-alert v-if="spec.warnings.length > 0" type="warning" density="compact" data-testid="v1-resolution-warnings">
+        <p class="text-body-medium" data-testid="v1-resolution-run">{{ t("ui3.run.willRun", { backend: spec.backend, model: spec.modelId, device: deviceText(spec.device), compute: spec.computeType }) }}</p>
+        <v-alert v-if="spec.warnings.length > 0" type="warning" data-testid="v1-resolution-warnings">
           <ul class="u-notes">
             <li v-for="w in spec.warnings" :key="w.path + w.code">{{ issue(w) }}</li>
           </ul>
         </v-alert>
         <details class="u-more" data-testid="v1-resolution-details">
           <summary>{{ t("ui3.run.basis") }}</summary>
-          <p class="text-caption u-break" data-testid="v1-resolution-spec">
+          <p class="text-body-small u-break" data-testid="v1-resolution-spec">
             {{ t("v1.job.spec", { profile: spec.profileId, recipe: spec.recipeId, model: spec.modelId, revision: spec.modelRevision, device: spec.device, compute: spec.computeType, confidence: spec.confidence }) }}
           </p>
-          <p class="text-caption" data-testid="v1-resolution-evidence">{{ t("v1.job.evidence", { kinds: spec.evidenceKinds.join(", ") || "-" }) }}</p>
-          <p class="text-caption u-break">{{ t("ui3.run.library", { preset: prepared.presetName, policy: prepared.policyName }) }}</p>
-          <p v-if="spec.fallbackCandidateIds.length > 0" class="text-caption">{{ t("v1.job.fallbackRecorded", { count: spec.fallbackCandidateIds.length }) }}</p>
+          <p class="text-body-small" data-testid="v1-resolution-evidence">{{ t("v1.job.evidence", { kinds: spec.evidenceKinds.join(", ") || "-" }) }}</p>
+          <p class="text-body-small u-break">{{ t("ui3.run.library", { preset: prepared.presetName, policy: prepared.policyName }) }}</p>
+          <p v-if="spec.fallbackCandidateIds.length > 0" class="text-body-small">{{ t("v1.job.fallbackRecorded", { count: spec.fallbackCandidateIds.length }) }}</p>
         </details>
-        <p v-if="s.step === 'resolved' && expired" class="text-body-2" data-testid="v1-expires">{{ t("v1.job.expired") }}</p>
+        <p v-if="s.step === 'resolved' && expired" class="text-body-medium" data-testid="v1-expires">{{ t("v1.job.expired") }}</p>
       </div>
-      <v-alert v-if="stale && s.step === 'resolved'" type="warning" density="compact" data-testid="v1-stale">{{ t("v1.job.stale") }}</v-alert>
+      <v-alert v-if="stale && s.step === 'resolved'" type="warning" data-testid="v1-stale">{{ t("v1.job.stale") }}</v-alert>
     </div>
 
     <!-- Refusals (no job was created) -->
@@ -179,7 +189,7 @@ watch(needsRecords, (needed) => {
       <v-alert v-if="s.mismatch" type="error" data-testid="v1-mismatch">{{ t("v1.job.mismatch") }}</v-alert>
       <template v-else-if="s.error">
         <ErrorAlert :error="s.error" :title="t('v1.job.rejected', { stage: stageTitle })" testid="v1-rejected" />
-        <ul v-if="s.error.issues.length > 0" class="text-body-2 u-notes" data-testid="v1-rejected-issues">
+        <ul v-if="s.error.issues.length > 0" class="text-body-medium u-notes" data-testid="v1-rejected-issues">
           <li v-for="i in s.error.issues" :key="i.path + i.code">{{ issue(i) }}</li>
         </ul>
         <!-- #96 P1: these exact settings may only need a one-time verification -->
@@ -190,78 +200,92 @@ watch(needsRecords, (needed) => {
     <!-- Unknown outcome: the same key + frozen body only, on request -->
     <v-alert v-if="s.step === 'unknown'" type="warning" :title="t('v1.unknown.title', { stage: stageTitle })" data-testid="v1-unknown">
       <p>{{ s.failedAt === "submission" ? t("v1.unknown.submission") : t("v1.unknown.other") }}</p>
-      <p class="text-caption">{{ t("v1.unknown.memory") }}</p>
+      <p class="text-body-small">{{ t("v1.unknown.memory") }}</p>
       <div class="u-row mt-2">
-        <v-btn variant="outlined" size="small" data-testid="v1-recheck" @click="v1.job.recheck()">{{ t("v1.unknown.recheck") }}</v-btn>
-        <v-btn variant="text" size="small" data-testid="v1-recent-open" @click="v1.job.loadRecent()">{{ t("v1.recent.reload") }}</v-btn>
-        <v-btn variant="text" size="small" data-testid="v1-unknown-acknowledge" @click="v1.job.reset()">{{ t("v1.unknown.acknowledge") }}</v-btn>
+        <v-btn variant="outlined" data-testid="v1-recheck" @click="v1.job.recheck()">{{ t("v1.unknown.recheck") }}</v-btn>
+        <v-btn variant="text" data-testid="v1-recent-open" @click="v1.job.loadRecent()">{{ t("v1.recent.reload") }}</v-btn>
+        <v-btn variant="text" data-testid="v1-unknown-acknowledge" @click="v1.job.reset()">{{ t("v1.unknown.acknowledge") }}</v-btn>
       </div>
     </v-alert>
 
     <!-- The durable job (GET is the authority): short state; ids and reasons are folded. -->
-    <div v-if="view || s.tracking === 'lost'" class="u-stack u-tight" data-testid="v1-status-card">
+    <div v-if="view || s.tracking === 'lost'" class="u-stack" :class="{ 'u-run__first': bare }" data-testid="v1-status-card">
       <template v-if="view">
         <div class="u-row">
-          <span class="text-body-1 font-weight-medium u-break" data-testid="v1-tracked-input">{{ previousInput ? t("v1.job.previousInput", { file: trackedName }) : trackedName }}</span>
+          <span class="text-body-large font-weight-medium u-break" data-testid="v1-tracked-input">{{ previousInput ? t("v1.job.previousInput", { file: trackedName }) : trackedName }}</span>
           <span role="status" aria-live="polite" data-testid="v1-status"><V1StatusChip :value="view.status" /></span>
-          <span v-if="s.origin === 'submitted'" class="text-caption" data-testid="v1-accepted-note">{{ t("ui3.run.accepted") }}</span>
-          <span v-else-if="s.origin === 'followed'" class="text-caption" data-testid="v1-followed-note">{{ t("ui3.run.followed") }}</span>
+          <span v-if="s.origin === 'submitted'" class="text-body-small" data-testid="v1-accepted-note">{{ t("ui3.run.accepted") }}</span>
+          <span v-else-if="s.origin === 'followed'" class="text-body-small" data-testid="v1-followed-note">{{ t("ui3.run.followed") }}</span>
         </div>
-        <p v-if="view.held" class="text-body-2">{{ t("v1.job.held") }}</p>
-        <p v-if="view.blockReason" class="text-body-2" data-testid="v1-job-block">{{ t("v1.job.blocked", { reason: reason(view.blockReason) }) }}</p>
-        <p v-if="view.recoveryRequired" class="text-body-2" data-testid="v1-job-recovery">{{ t("v1.job.recovery", { reason: reason(view.recoveryRequired) }) }}</p>
-        <p v-if="view.errorCode" class="text-body-2" data-testid="v1-job-error">{{ t("v1.job.error", { reason: reason(view.errorCode) }) }}</p>
-        <p v-if="view.artifactCount !== null" class="text-body-2" data-testid="v1-job-artifacts">{{ t("v1.job.artifacts", { count: view.artifactCount }) }}</p>
+        <v-progress-linear v-if="active" indeterminate color="primary" height="6" rounded :aria-label="status(view.status)" data-testid="v1-job-progress" />
+        <p v-if="view.held" class="text-body-medium">{{ t("v1.job.held") }}</p>
+        <div v-if="view.blockReason" class="p-reason" data-testid="v1-job-block">
+          <v-icon :icon="mdiAlertOutline" size="small" aria-hidden="true" />
+          <span class="p-break">{{ t("v1.job.blocked", { reason: reason(view.blockReason) }) }}</span>
+        </div>
+        <div v-if="view.recoveryRequired" class="p-reason" data-testid="v1-job-recovery">
+          <v-icon :icon="mdiAlertOutline" size="small" aria-hidden="true" />
+          <span class="p-break">{{ t("v1.job.recovery", { reason: reason(view.recoveryRequired) }) }}</span>
+        </div>
+        <v-alert v-if="view.errorCode" type="error" role="alert" data-testid="v1-job-error">
+          {{ t("v1.job.error", { reason: reason(view.errorCode) }) }}
+          <div class="text-body-small">{{ t("common.errorCode", { code: view.errorCode }) }}</div>
+        </v-alert>
         <!-- Result: the read-only view of this job's own output folder (formats, sizes, integrity). -->
-        <V1Artifacts v-if="s.tracking === 'final'" :job-id="view.id" />
+        <div v-if="s.tracking === 'final'" class="u-stack u-tight" data-testid="v1-job-result">
+          <h3 class="text-body-large font-weight-medium">{{ t("ui3.run.result") }}</h3>
+          <p v-if="view.artifactCount !== null" class="text-body-medium" data-testid="v1-job-artifacts">{{ t("v1.job.artifacts", { count: view.artifactCount }) }}</p>
+          <V1Artifacts :job-id="view.id" />
+        </div>
+        <p v-else-if="view.artifactCount !== null" class="text-body-medium" data-testid="v1-job-artifacts">{{ t("v1.job.artifacts", { count: view.artifactCount }) }}</p>
         <details class="u-more">
           <summary>{{ t("ui3.run.jobDetails") }}</summary>
-          <p class="text-caption u-break" data-testid="v1-job-id">{{ t("v1.job.id", { id: view.id, revision: view.revision }) }}</p>
-          <p class="text-caption u-break" data-testid="v1-job-reason">{{ t("v1.job.reason", { reason: reason(view.reasonCode) }) }}</p>
+          <p class="text-body-small u-break" data-testid="v1-job-id">{{ t("v1.job.id", { id: view.id, revision: view.revision }) }}</p>
+          <p class="text-body-small u-break" data-testid="v1-job-reason">{{ t("v1.job.reason", { reason: reason(view.reasonCode) }) }}</p>
         </details>
       </template>
-      <p v-if="s.tracking === 'lost'" class="text-body-2" data-testid="v1-lost">{{ t("v1.job.lost") }}</p>
-      <p v-if="s.tracking === 'stopped'" class="text-caption" data-testid="v1-stopped">{{ t("v1.job.stopped") }}</p>
-      <p v-if="s.poll.failures > 0" class="text-caption" data-testid="v1-poll-failing">{{ t("tx.job.poll.failing", { count: s.poll.failures }) }}</p>
-      <v-alert v-if="s.cancel.phase !== 'idle'" :type="s.cancel.phase === 'rejected' || s.cancel.phase === 'unknown' ? 'warning' : 'info'" density="compact" role="status" data-testid="v1-cancel-state">
+      <p v-if="s.tracking === 'lost'" class="text-body-medium" data-testid="v1-lost">{{ t("v1.job.lost") }}</p>
+      <p v-if="s.tracking === 'stopped'" class="text-body-small" data-testid="v1-stopped">{{ t("v1.job.stopped") }}</p>
+      <p v-if="s.poll.failures > 0" class="text-body-small" data-testid="v1-poll-failing">{{ t("tx.job.poll.failing", { count: s.poll.failures }) }}</p>
+      <v-alert v-if="s.cancel.phase !== 'idle'" :type="s.cancel.phase === 'rejected' || s.cancel.phase === 'unknown' ? 'warning' : 'info'" role="status" data-testid="v1-cancel-state">
         {{ t(`v1.cancel.${s.cancel.phase}` as MessageKey) }}
-        <div v-if="s.cancel.jobId" class="text-caption" data-testid="v1-cancel-target">{{ t("v1.cancel.target", { id: s.cancel.jobId }) }}</div>
+        <div v-if="s.cancel.jobId" class="text-body-small" data-testid="v1-cancel-target">{{ t("v1.cancel.target", { id: s.cancel.jobId }) }}</div>
         <template v-if="s.cancel.phase === 'unknown'" #append>
-          <v-btn variant="text" size="small" data-testid="v1-cancel-recheck" @click="v1.job.recheckCancel()">{{ t("v1.unknown.recheck") }}</v-btn>
-          <v-btn variant="text" size="small" data-testid="v1-cancel-discard" @click="v1.job.discardCancel()">{{ t("v1.cancel.discard") }}</v-btn>
+          <v-btn variant="text" data-testid="v1-cancel-recheck" @click="v1.job.recheckCancel()">{{ t("v1.unknown.recheck") }}</v-btn>
+          <v-btn variant="text" data-testid="v1-cancel-discard" @click="v1.job.discardCancel()">{{ t("v1.cancel.discard") }}</v-btn>
         </template>
       </v-alert>
       <ErrorAlert v-if="s.cancel.phase === 'rejected' && s.cancel.error" :error="s.cancel.error" testid="v1-cancel-error" />
       <div class="u-row">
-        <v-btn v-if="cancellable" variant="outlined" color="error" :loading="s.cancel.phase === 'pending'" :disabled="queueBusy" data-testid="v1-cancel" @click="v1.job.cancel()">{{ t("v1.cancel.button") }}</v-btn>
-        <v-btn variant="text" size="small" data-testid="v1-refresh" @click="v1.job.refresh()">{{ t("v1.job.refresh") }}</v-btn>
-        <v-btn v-if="s.tracking !== 'active'" variant="text" size="small" :disabled="switchBlocked !== null" data-testid="v1-dismiss" @click="v1.job.dismiss()">{{ t("tx.job.dismiss") }}</v-btn>
+        <v-btn v-if="cancellable" variant="outlined" :prepend-icon="mdiClose" :loading="s.cancel.phase === 'pending'" :disabled="queueBusy" data-testid="v1-cancel" @click="v1.job.cancel()">{{ t("v1.cancel.button") }}</v-btn>
+        <v-btn variant="text" data-testid="v1-refresh" @click="v1.job.refresh()">{{ t("v1.job.refresh") }}</v-btn>
+        <v-btn v-if="s.tracking !== 'active'" variant="text" :disabled="switchBlocked !== null" data-testid="v1-dismiss" @click="v1.job.dismiss()">{{ t("tx.job.dismiss") }}</v-btn>
       </div>
     </div>
 
-    <v-expansion-panels v-model="records" multiple variant="accordion" flat class="u-fold" data-testid="v1-records">
+    <v-expansion-panels v-model="records" multiple variant="accordion" flat class="p-editor__fold" data-testid="v1-records">
       <v-expansion-panel value="records" :data-needed="needsRecords">
         <v-expansion-panel-title data-testid="v1-records-toggle">
           {{ t("ui3.run.records") }}
-          <v-chip v-if="needsRecords" size="x-small" color="warning" variant="tonal" class="ml-2" data-testid="v1-records-needed">{{ t("ui3.normal.detailsNeeded") }}</v-chip>
+          <v-chip v-if="needsRecords" color="warning" variant="tonal" class="ml-2" data-testid="v1-records-needed">{{ t("ui3.normal.detailsNeeded") }}</v-chip>
         </v-expansion-panel-title>
         <v-expansion-panel-text>
           <div class="u-stack">
-            <v-alert v-if="queueBusy" type="info" density="compact">{{ t("queue.disabled.busy") }}</v-alert>
+            <v-alert v-if="queueBusy" type="info">{{ t("queue.disabled.busy") }}</v-alert>
             <!-- The v1 queue (paused after first start / recovery; resumed only explicitly) -->
-            <v-card variant="outlined" class="pa-3 u-stack" data-testid="v1-queue">
-              <h3 class="u-subheading">{{ t("v1.queue.title") }}</h3>
+            <section class="u-stack u-tight" aria-labelledby="v1-queue-heading" data-testid="v1-queue">
+              <h3 id="v1-queue-heading" class="p-editor__heading">{{ t("v1.queue.title") }}</h3>
               <ErrorAlert v-if="s.queue.phase === 'error' && s.queue.error" :error="s.queue.error" testid="v1-queue-error" @retry="v1.job.loadQueue()" />
               <template v-if="queue">
-                <p class="text-body-2" role="status" data-testid="v1-queue-dispatch">{{ queue.dispatch === "paused" ? t("v1.queue.paused") : t("v1.queue.running") }}</p>
-                <p class="text-caption" data-testid="v1-queue-count">{{ t("ui3.queue.count", { count: queue.items.length }) }}</p>
+                <p class="text-body-medium" role="status" data-testid="v1-queue-dispatch">{{ queue.dispatch === "paused" ? t("v1.queue.paused") : t("v1.queue.running") }}</p>
+                <p class="text-body-small" data-testid="v1-queue-count">{{ t("ui3.queue.count", { count: queue.items.length }) }}</p>
               </template>
-              <v-alert v-if="s.control.phase === 'conflict'" type="info" density="compact" data-testid="v1-queue-conflict">{{ t("v1.queue.conflict") }}</v-alert>
+              <v-alert v-if="s.control.phase === 'conflict'" type="info" data-testid="v1-queue-conflict">{{ t("v1.queue.conflict") }}</v-alert>
               <ErrorAlert v-if="s.control.phase === 'rejected' && s.control.error" :error="s.control.error" testid="v1-queue-control-error" />
-              <v-alert v-if="s.control.phase === 'unknown'" type="warning" density="compact" data-testid="v1-queue-unknown">
+              <v-alert v-if="s.control.phase === 'unknown'" type="warning" data-testid="v1-queue-unknown">
                 {{ t("v1.queue.unknown") }}
                 <template #append>
-                  <v-btn variant="text" size="small" data-testid="v1-queue-recheck" @click="v1.job.recheckResume()">{{ t("v1.unknown.recheck") }}</v-btn>
+                  <v-btn variant="text" data-testid="v1-queue-recheck" @click="v1.job.recheckResume()">{{ t("v1.unknown.recheck") }}</v-btn>
                 </template>
               </v-alert>
               <div class="u-row">
@@ -275,32 +299,47 @@ watch(needsRecords, (needed) => {
                 >
                   {{ t("v1.queue.resume") }}
                 </v-btn>
-                <v-btn variant="text" size="small" :loading="s.queue.phase === 'pending'" data-testid="v1-queue-reload" @click="v1.job.loadQueue()">{{ t("v1.queue.reload") }}</v-btn>
+                <v-btn variant="text" :loading="s.queue.phase === 'pending'" data-testid="v1-queue-reload" @click="v1.job.loadQueue()">{{ t("v1.queue.reload") }}</v-btn>
               </div>
-            </v-card>
-
+            </section>
+            <v-divider />
             <!-- Durable jobs on the server (re-display after a restart; not a claim about an unknown send) -->
-            <v-card variant="outlined" class="pa-3 u-stack" data-testid="v1-recent" :data-phase="s.recent.phase">
-              <h3 class="u-subheading">{{ t("v1.recent.title") }}</h3>
+            <section class="u-stack u-tight" aria-labelledby="v1-recent-heading" data-testid="v1-recent" :data-phase="s.recent.phase">
+              <h3 id="v1-recent-heading" class="p-editor__heading">{{ t("v1.recent.title") }}</h3>
               <ErrorAlert v-if="s.recent.phase === 'error' && s.recent.error" :error="s.recent.error" testid="v1-recent-error" />
-              <p v-if="switchBlocked" class="text-caption" role="status" data-testid="v1-switch-blocked">{{ t(`v1.switch.${switchBlocked}` as MessageKey) }}</p>
-              <p v-if="s.recent.phase === 'done' && s.recent.items.length === 0" class="text-body-2" data-testid="v1-recent-empty">{{ t("v1.recent.empty") }}</p>
-              <v-list v-if="s.recent.items.length > 0" density="compact" data-testid="v1-recent-items">
+              <p v-if="switchBlocked" class="text-body-small" role="status" data-testid="v1-switch-blocked">{{ t(`v1.switch.${switchBlocked}` as MessageKey) }}</p>
+              <p v-if="s.recent.phase === 'done' && s.recent.items.length === 0" class="text-body-medium" data-testid="v1-recent-empty">{{ t("v1.recent.empty") }}</p>
+              <v-list v-if="s.recent.items.length > 0" data-testid="v1-recent-items">
                 <v-list-item v-for="item in s.recent.items" :key="item.id" data-testid="v1-recent-item" :data-status="item.status">
                   <v-list-item-title class="u-break">{{ status(item.status) }} · {{ t("v1.job.id", { id: item.id, revision: item.revision }) }}</v-list-item-title>
                   <v-list-item-subtitle>{{ item.createdAt }}</v-list-item-subtitle>
                   <template #append>
-                    <v-btn variant="text" size="small" :disabled="view?.id === item.id || switchBlocked !== null" data-testid="v1-recent-follow" @click="v1.job.follow(item.id)">{{ t("v1.recent.follow") }}</v-btn>
+                    <v-btn variant="text" :disabled="view?.id === item.id || switchBlocked !== null" data-testid="v1-recent-follow" @click="v1.job.follow(item.id)">{{ t("v1.recent.follow") }}</v-btn>
                   </template>
                 </v-list-item>
               </v-list>
               <div class="u-row">
-                <v-btn variant="text" size="small" :loading="s.recent.phase === 'pending'" data-testid="v1-recent-reload" @click="v1.job.loadRecent()">{{ t("v1.recent.reload") }}</v-btn>
+                <v-btn variant="text" :loading="s.recent.phase === 'pending'" data-testid="v1-recent-reload" @click="v1.job.loadRecent()">{{ t("v1.recent.reload") }}</v-btn>
               </div>
-            </v-card>
+            </section>
           </div>
         </v-expansion-panel-text>
       </v-expansion-panel>
     </v-expansion-panels>
   </section>
 </template>
+
+<style scoped>
+/* Normal run card: the shown job (state, progress, result) comes first, the next start below it. */
+.u-run {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.u-run > * {
+  margin: 0;
+}
+.u-run__first {
+  order: -1;
+}
+</style>

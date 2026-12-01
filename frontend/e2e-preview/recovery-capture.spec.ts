@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { choose, settled, test } from "./fixtures";
+import { choose, expect, settled, test } from "./fixtures";
 
 /**
  * UI-3 #96 design recovery: the Design Freeze half of the before/after comparison
@@ -73,4 +73,41 @@ test("Setup wizard and page", async ({ preview }) => {
     await preview.getByTestId("wizard-next").click();
     await capture(preview, name);
   }
+  // #96 port: the run and done steps, the failure and the interruption examples.
+  await preview.getByTestId("wizard-approve").click();
+  await capture(preview, "setup-wizard-run");
+  // The prototype advances its mock stages with demo buttons (hidden in product terms).
+  for (let i = 0; i < 20 && (await preview.getByTestId("wizard-demo-advance").count()); i++) await preview.getByTestId("wizard-demo-advance").click();
+  await expect(preview.getByTestId("setup-wizard")).toHaveAttribute("data-step", "done");
+  await capture(preview, "setup-wizard-done");
+  await choose(preview, "toolbar-setup", /^セットアップ失敗/);
+  await capture(preview, "setup-wizard-failed");
+  await choose(preview, "toolbar-setup", /^途中で中断/);
+  await capture(preview, "setup-wizard-interrupted");
+});
+
+test("Pages: settings, queue, results and history (#96 port)", async ({ preview }) => {
+  await preview.getByTestId("topnav-settings").click();
+  await capture(preview, "settings-normal");
+  await choose(preview, "toolbar-scenario", /^複数ファイル・処理中/);
+  await preview.getByTestId("mode-expert").click();
+  await preview.getByTestId("nav-settings").click();
+  await capture(preview, "settings-expert");
+  await preview.getByTestId("nav-queue").click();
+  await capture(preview, "queue");
+  await choose(preview, "toolbar-scenario", /^キューを片付けた後/);
+  await preview.getByTestId("nav-results").click();
+  await capture(preview, "results");
+  await preview.getByTestId("results-tab-history").click();
+  await capture(preview, "history");
+  await preview.setViewportSize({ width: 640, height: 900 });
+  await capture(preview, "history-640");
+});
+
+test("Normal failure and Expert busy queue pane (#96 port)", async ({ preview }) => {
+  await choose(preview, "toolbar-scenario", /^1ファイル・失敗/);
+  await capture(preview, "normal-failed");
+  await choose(preview, "toolbar-scenario", /^複数ファイル・処理中/);
+  await preview.getByTestId("mode-expert").click();
+  await capture(preview, "expert-busy");
 });
