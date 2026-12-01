@@ -90,4 +90,61 @@
 - UX-014 容量の内訳（planに内訳なし。venv/native工程があると「未算出（実行環境の準備を含むため）」）。UX-016 実ビルドと再利用の区別（planで判別不可のため native_build がある時だけ短い注記）。
 - ジョブの工程・%・ETA、ファイル長、フォルダ追加、ファイル別Preset適用、Policy編集、Preset取込/書出、Aboutの版、導入済みモデル一覧（G-01）。
 
-## 5. 試験・CI・比較撮影（実装後に記入）
+## 5. 試験・比較撮影
+
+### 5.1 ローカル試験（Linux cloud・headless Chromium・合成store/runner/B4証拠/Setup子）
+
+| ゲート | 結果 |
+|---|---|
+| lint / typecheck / build | 合格 |
+| Vitest | 63 files / **715 passed** |
+| 製品E2E（legacy＋v1、統合最終） | **192 passed・0 failed・5 skipped**（skip は `UI3_RECOVERY_SHOTS` 未指定の比較撮影spec） |
+| 試作E2E（`playwright.preview.config.ts`、撮影含む） | **102 passed** |
+| 試作分離（`playwright.isolation.config.ts`） | 1 passed |
+| uv lock --check / ruff check・format / PowerShell BOM | 合格 |
+| public scan（worktree）/ history delta（`ac03cfa`..HEAD） | blocking 0 / new_blocking 0 |
+
+改修前（基点 `ac03cfa`）のE2Eは初回シェル導入直後に6件が新しい初回画面で止まった（新規ページ・再起動・再読込）。fixture の
+`leaveFirstRun`/`normalShell` と v1 の旧画面リンクの期待値変更で解消。安全性 assertion の削除はない。新規 `first-run.v1.spec.ts`
+（FRS-01/02）と F-04（実行中の再読込で「ようこそ」「あとで」を出さない）を追加。
+
+並行実装の途中で一時的な中間コミットが公開履歴スキャンのパス検出に誤一致したため、オーナー承認のうえ内容同一の1コミットへ
+再構成した（`--force-with-lease`）。
+
+### 5.2 比較撮影（3者）
+
+再現: `frontend/` で `npm ci`、`npm run build`。
+
+- 試作: `UI3_RECOVERY_SHOTS=<dir> npx playwright test -c playwright.preview.config.ts e2e-preview/recovery-capture.spec.ts`（`freeze-*.png`）
+- 製品: `UI3_RECOVERY_SHOTS=<dir> npx playwright test --project=v1 e2e/ui3-recovery-capture.v1.spec.ts`（`product-*.png`）
+- 改修前は `ac03cfa` の checkout で同じ製品specを実行（当時のspecは初回シェルを持たない）。
+
+画像は `frontend/ui3-recovery/<dir>/`（git-ignored、合成データのみ、公開Issueへ転載しない）。状態: Normal（空・準備・確認・受付・完了・640px・英語ダーク）、
+Expert（共通/選択×5カテゴリ・1100/640px）、Setup（初回のようこそ〜確認・実行・完了・失敗と詳細・Setupページ・640px）、設定（Normal/Expert）、
+キュー、結果、履歴（640px含む）、モデル。開発版の帯と試作のレビュー帯・試作版バナーの差は評価から除外。
+
+**比較結果:** 画面構成・操作部品・階層・選択状態は試作に一致。合理的な差は §4。主な残差:
+- Normal は実機能（作業セット1行、パス入力、Preset/Policy/実行環境の折りたたみ、記録の折りたたみ）の分だけ縦に長い。
+- 確認画面の容量は計画に内訳がないため「未算出（実行環境の準備を含むため）」（試作は合成の内訳表）。
+- 結果表は形式列の代わりに出力数（API不足）。キュー・進捗は工程/%/ETAなし（不明を捏造しない）。
+- 製品の新規データ領域の既定アクセントは青（試作の既定は緑）。
+
+### 5.3 独立レビュー・文言監査
+
+読み取り専用レビュー（P1なし）の P2-1（Setupページで未知/読込中を「未完了」と表示）・P2-2（選択トグルの `aria-pressed`）・P3（初回「あとで」と
+開始unknown、成功後の戻る、キューの説明の可視化、見出し階層、Preset編集ダイアログの再マウント）を修正。未対応の軽微点: Normal 実行カードの
+状態ブロックは視覚順を試作に合わせ `order` で上に置くため読み上げ順と異なる、作業セット保存時刻とExpert①のフルパスは tooltip、
+「すべて共通に戻す」は確認なし（個別値の解除のみ）。
+
+文言監査77件を適用（旧画面誘導の撤去、v1/revision/再照合/計画/プロファイル等の内部語、用語統一: 出力先・キャンセル・結果を再確認・
+再読み込み・プリセット/実行ポリシー・版・実行環境・簡易試験・共通設定・（推奨））。legacy と共有する env.*・settings.profile・common.details・
+tx.input.clear は v1用キーへ分岐し legacy の文言は不変。
+
+### 5.4 #100 UX 対応状況（今回の表示範囲）
+
+| 状態 | UX |
+|---|---|
+| 対応（Cloud合成で確認、実機未確認） | 001, 002, 003, 004, 005, 006, 008, 009, 010, 012, 013, 015, 017, 018, 019, 022, 023, 024, 027、12/01追加コメント（完了画面・右下「完了」・選択状態・開始画面の実行可否パネル移設） |
+| 部分対応 | 011（同意チェックは契約どおり維持し配置のみ整理）、014（内訳はAPI不足、表示文言のみ）、016（実ビルド判別はAPI不足、native工程がある時だけ短い注記）、020（初回はセットアップの語で説明、再開は明示のまま）、025（v1全体の横断監査を適用。実機表示での再確認は未） |
+| 別系統・保留 | 007（モデル拡充＝バックエンド）、021（開始1回での実行＝安全契約の判断が必要）、026（#101/#102 で対応、実機確認待ち） |
+| 未検証 | 全UXの Windows WebView2 実機表示・DPI・IME・実モデル。最終統合候補HEADで実機担当がまとめて受入（オーナー決定 7297390132） |

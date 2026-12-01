@@ -18,9 +18,18 @@ async function capture(page: Page, name: string): Promise<void> {
   mkdirSync(dir, { recursive: true });
   await page.waitForTimeout(400);
   // #96 port: the v1 shell scrolls inside `.p-content` (as the prototype); expand it for a full-length image.
-  // The Expert workspace keeps its fixed panes.
-  const style = ".p-main:not(:has(.p-content--fill)) { height: auto !important; } .p-content:not(.p-content--fill) { overflow: visible !important; }";
-  await page.screenshot({ path: `${dir}/product-${name}.png`, animations: "disabled", fullPage: true, style });
+  // The Expert workspace keeps its fixed panes. Set through CSSOM (an injected <style> would be a CSP violation).
+  await page.evaluate(() => {
+    const content = document.querySelector<HTMLElement>(".p-content:not(.p-content--fill)");
+    if (!content) return;
+    content.style.overflow = "visible";
+    (content.closest(".p-main") as HTMLElement | null)?.style.setProperty("height", "auto");
+  });
+  await page.screenshot({ path: `${dir}/product-${name}.png`, animations: "disabled", fullPage: true });
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>(".p-content")?.style.removeProperty("overflow");
+    document.querySelector<HTMLElement>(".p-main")?.style.removeProperty("height");
+  });
 }
 
 async function seed(request: APIRequestContext, url: string): Promise<void> {
