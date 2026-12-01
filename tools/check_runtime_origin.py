@@ -30,7 +30,7 @@ import re
 import sys
 from pathlib import Path
 
-EXPECTED_REVISION = 2
+EXPECTED_REVISION = 3
 ROLES: dict[str, tuple[tuple[str, str | None], ...]] = {
     # (module, file that must carry DIAGNOSTICS_REVISION or None)
     "gui": (
@@ -43,6 +43,7 @@ ROLES: dict[str, tuple[tuple[str, str | None], ...]] = {
     "profile": (
         ("utteran", None),
         ("utteran.capabilities.smoke", "DIAGNOSTICS_REVISION"),
+        ("utteran.asr.whisper_cpp", None),  # #101 private staging fix (revision 3)
         ("utteran_contracts", None),
         ("utteran_paths", None),
     ),

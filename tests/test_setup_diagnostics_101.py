@@ -33,7 +33,7 @@ from test_b8_setup import (
 )
 from test_f_setup import TURBO, SmokeWorld, _model_ok, smoke_executor, verify_request
 from utteran.capabilities import smoke as core_smoke
-from utteran_contracts.redaction import redact_lines, redact_text
+from utteran_contracts.redaction import redact_identifier, redact_lines, redact_text
 from utteran_contracts.setup_report import SetupFailureReport
 from utteran_control.store import IdempotencyScope
 from utteran_gui.process_verifier import current_owner
@@ -393,6 +393,89 @@ def test_invalid_lines_make_the_log_partial_never_echoed(tmp_path: Path) -> None
     read = log.read(op)
     assert read.state == "partial" and read.invalid == 3 and len(read.records) == 1
     assert "PRIVATE" not in json.dumps(read.records)
+
+
+COMMUNITY = "pyannote:pyannote/speaker-diarization-community-1"  # 40-char repo id
+
+
+def test_plan_identifiers_round_trip_without_invalid_records(tmp_path: Path) -> None:
+    """#101/#102: the community-1 target was written as ``pyannote:<long>`` (the 40+
+    character run rule of the free-text redaction) and dropped on read, so every attempt
+    with diarization reported ``log.state=partial`` / ``invalid_records=1``."""
+    log = SetupLog(tmp_path / "setup")
+    op = "setup_" + "e" * 32
+    attempt = "att_" + "2" * 32
+    log.write(
+        op,
+        "info",
+        "attempt_started",
+        attempt_id=attempt,
+        model_ref="whisper-cpp:base",
+        recipe_id="wc-vulkan",
+        engine="whisper-cpp",
+        diarization=True,
+    )
+    for step, target in (("model-asr", "whisper-cpp:base"), ("model-diar", COMMUNITY)):
+        log.write(
+            op,
+            "info",
+            "step_started",
+            attempt_id=attempt,
+            step_id=step,
+            step_kind="model_download",
+            target=target,
+        )
+    log.write(
+        op,
+        "error",
+        "smoke_result",
+        attempt_id=attempt,
+        step_id="smoke",
+        step_kind="capability_smoke",
+        child_outcome="inference_failed",
+        execution={"variant": "vulkan", "diarization_model": COMMUNITY[len("pyannote:") :]},
+    )
+    read = log.read(op)
+    assert read.state == "available" and read.invalid == 0
+    assert [r.get("target") for r in read.records if r["event"] == "step_started"] == [
+        "whisper-cpp:base",
+        COMMUNITY,
+    ]
+    smoke = read.records[-1]
+    assert smoke["execution"]["diarization_model"] == COMMUNITY[len("pyannote:") :]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(TOKEN, id="hf-token"),
+        pytest.param(USER_PATH, id="windows-path"),
+        pytest.param(POSIX_PATH, id="posix-path"),
+        pytest.param("org/" + "Q7x" * 14, id="opaque-run"),
+        pytest.param("token:" + "abcdefgh", id="assignment"),
+        pytest.param("has space", id="space"),
+    ],
+)
+def test_identifier_fields_are_kept_verbatim_or_dropped_never_partial(
+    tmp_path: Path, value: str
+) -> None:
+    log = SetupLog(tmp_path / "setup")
+    op = "setup_" + "f" * 32
+    log.write(
+        op,
+        "info",
+        "step_started",
+        attempt_id="att_" + "3" * 32,
+        step_id="model-x",
+        step_kind="model_download",
+        target=value,
+        execution={"variant": "vulkan", "model_id": value},
+    )
+    raw = (tmp_path / "setup" / f"{op}.jsonl").read_text(encoding="utf-8")
+    read = log.read(op)
+    assert read.invalid == 0 and "target" not in read.records[0]
+    assert value not in raw and "<long>" not in raw and "<path>" not in raw
+    assert redact_identifier(value) is None
 
 
 # --------------------------------------------------------------------------- 4. B4 smoke
@@ -1286,7 +1369,9 @@ def test_origin_check_reports_this_tree_and_revision(role: str) -> None:
         pytest.skip("this interpreter does not import the checkout under test")
     assert code == 0 and body["ok"] is True and body["isolated"] is True
     marker = "utteran_gui.setup_trace" if role == "gui" else "utteran.capabilities.smoke"
-    assert body["modules"][marker]["diagnostics_revision"] == 2
+    assert body["modules"][marker]["diagnostics_revision"] == 3
+    if role == "profile":
+        assert body["modules"]["utteran.asr.whisper_cpp"]["under_expected_root"] is True
 
 
 def test_origin_check_fails_for_another_tree(tmp_path: Path) -> None:

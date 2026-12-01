@@ -185,6 +185,7 @@ class WhisperCppBackend(ASRBackend):
             temporary_path = Path(temporary)
             output_prefix = temporary_path / "result"
             staged_model = _stage_model(self._model_path, temporary_path / "model")
+            staged_vad: Path | None = None
             run_settings = self.settings
             if run_settings.vad:
                 if self._private_model is None:
@@ -211,7 +212,7 @@ class WhisperCppBackend(ASRBackend):
             if private:
                 staged_audio = temporary_path / "audio.wav"
                 _link_or_copy(audio_path, staged_audio)
-                staged_model = staged_model.relative_to(temporary_path)
+                staged_model = _private_relative(staged_model, temporary_path)
             command = build_command(
                 self._executable,
                 staged_model,
@@ -225,8 +226,14 @@ class WhisperCppBackend(ASRBackend):
             if private and self._variant == "openvino":
                 command.append("--no-gpu")
             if private and "--vad-model" in command:
+                # #101: build_command() resolves the VAD path (symlinks, Windows 8.3 short
+                # names, junctions), so its absolute form may not share the lexical TEMP
+                # root of the other staged children. Bind the staged file we created to the
+                # same root instead of deriving the argument from the resolved spelling.
+                if staged_vad is None:
+                    raise BackendUnavailableError("private staging path outside root")
                 index = command.index("--vad-model") + 1
-                command[index] = str(Path(command[index]).relative_to(temporary_path))
+                command[index] = str(_private_relative(staged_vad, temporary_path))
             try:
                 if private:
                     stderr = _run_process(
@@ -671,6 +678,40 @@ def _stage_model(source: Path, directory: Path) -> Path:
         if companion.is_file():
             _link_or_copy(companion, directory / companion.name)
     return destination
+
+
+def _private_relative(path: Path, root: Path) -> Path:
+    """Return ``path`` as a relative argument bound to the private staging ``root`` (#101).
+
+    ``path`` must be a child that was built from ``root`` itself (same spelling, no
+    ``..``), and it must also be physically inside ``root`` once both are resolved with
+    the same mechanism (so a symlinked/junctioned staging directory or file that points
+    outside is refused). Comparing the two resolved forms - never a resolved child with an
+    unresolved root - keeps Windows short/long names, Unicode TEMP and symlinked TMPDIR
+    equivalent. The error text is fixed: no path is repeated.
+    """
+    try:
+        relative = path.relative_to(root)
+        if (
+            relative.is_absolute()
+            or relative.anchor
+            or not relative.parts
+            or any(part in {"", ".", ".."} for part in relative.parts)
+        ):
+            raise ValueError
+        candidate = root / relative
+        real_root = root.resolve(strict=True)
+        real = candidate.resolve(strict=True)
+        if (
+            candidate.is_symlink()
+            or not real.is_file()
+            or real.relative_to(real_root) != relative
+            or not os.path.samefile(candidate, path)
+        ):
+            raise ValueError
+    except (OSError, ValueError, RuntimeError):
+        raise BackendUnavailableError("private staging path outside root") from None
+    return relative
 
 
 def _link_or_copy(source: Path, destination: Path) -> None:

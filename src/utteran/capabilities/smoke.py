@@ -120,8 +120,9 @@ SMOKE_OUTCOMES: frozenset[str] = frozenset(get_args(SmokeOutcome))
 
 # --------------------------------------------------------------------------- private trace
 
-# Checked by tools/check_runtime_origin.py before a Windows re-run (#101/#102).
-DIAGNOSTICS_REVISION = 2
+# Checked by tools/check_runtime_origin.py before a Windows re-run (#101/#102; 3 = private
+# whisper.cpp staging fix, PR #102 2026-12-01).
+DIAGNOSTICS_REVISION = 3
 TRACE_NAME = "smoke-diagnostic.json"
 TRACE_LIMIT = 32 * 1024
 TRACE_MAX_STAGES = 32

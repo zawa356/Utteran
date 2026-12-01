@@ -39,7 +39,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, get_args
 
-from utteran_contracts.redaction import redact_lines, redact_text
+from utteran_contracts.redaction import redact_identifier, redact_lines, redact_text
 from utteran_contracts.setup import (
     EvidenceKind,
     SetupErrorCode,
@@ -51,8 +51,9 @@ from utteran_contracts.setup_report import FailureCause
 
 LOGGER = logging.getLogger("utteran_gui.setup_diagnostics")
 
-# Checked by tools/check_runtime_origin.py before a Windows re-run (#101/#102).
-DIAGNOSTICS_REVISION = 2
+# Checked by tools/check_runtime_origin.py before a Windows re-run (#101/#102; 3 = private
+# whisper.cpp staging fix, PR #102 2026-12-01).
+DIAGNOSTICS_REVISION = 3
 LOG_SUBDIR = "setup"
 DEBUG_ENV = "UTTERAN_SETUP_DEBUG"
 MAX_LINE = 16 * 1024
@@ -71,6 +72,8 @@ DEBUG_LINES = 64
 _OPERATION = re.compile(r"^setup_[0-9a-f]{32}$")
 _FILE = re.compile(r"^(setup_[0-9a-f]{32})(\.1)?\.jsonl$")
 _DETAIL_KEYS = frozenset({"detail"})
+# Plan/catalog identifiers: kept verbatim or dropped, never free-text redacted (#101/#102).
+_IDENTIFIER_KEYS = frozenset({"target", "recipe_id", "model_ref", "engine"})
 _LEVELS = {
     "debug": logging.DEBUG,
     "info": logging.INFO,
@@ -757,7 +760,15 @@ class SetupLog:
             "operation_id": operation_id,
         }
         for key, value in fields.items():
-            if value is not None:
+            if value is None:
+                continue
+            if key in _IDENTIFIER_KEYS:
+                identifier = redact_identifier(value)
+                if identifier is not None:
+                    record[key] = identifier
+            elif key == "execution" and isinstance(value, Mapping):
+                record[key] = _clean_identifiers(value)
+            else:
                 record[key] = _clean(value, DETAIL_LIMIT if key in _DETAIL_KEYS else TEXT_LIMIT)
         self._mirror(level, record)
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
@@ -897,6 +908,19 @@ class SetupLog:
         if not found:
             return ReadResult([], "missing")
         return ReadResult(records, "partial" if invalid else "available", invalid)
+
+
+def _clean_identifiers(values: Mapping[str, Any]) -> dict[str, Any]:
+    """The execution block: allowlisted keys, identifiers verbatim or dropped (#101/#102)."""
+    clean: dict[str, Any] = {}
+    for key, value in clean_execution(values).items():
+        if isinstance(value, str):
+            identifier = redact_identifier(value)
+            if identifier is not None:
+                clean[key] = identifier
+        else:
+            clean[key] = value
+    return clean
 
 
 def _clean(value: Any, limit: int, depth: int = 0) -> Any:

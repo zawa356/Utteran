@@ -105,6 +105,31 @@ def redact_text(
     return text
 
 
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9._:/+-]{1,128}$")
+_IDENTIFIER_SEPARATORS = re.compile(r"[._:/+-]")
+
+
+def redact_identifier(value: object) -> str | None:
+    """Keep a fixed catalog/plan identifier verbatim, or drop it (``None``) - never mangle.
+
+    ``redact_text`` replaces any unbroken run of 40+ token characters with ``<long>``; a
+    separator-rich identifier such as ``pyannote/speaker-diarization-community-1`` (exactly
+    40 characters) was turned into ``pyannote:<long>``, which no identifier reader accepts
+    (#101/#102: ``invalid_records=1`` on every attempt with community-1). An identifier is
+    kept only when it has the identifier shape, every separator-delimited part is shorter
+    than 32 characters (no opaque token can hide in it), and no other redaction rule
+    (URL, ``hf_``, credential assignment, path, ...) would change it. Anything else is
+    dropped as a whole, so the result is never a partially redacted value.
+    """
+    if not isinstance(value, str) or _IDENTIFIER.fullmatch(value) is None:
+        return None
+    if any(len(part) >= 32 for part in _IDENTIFIER_SEPARATORS.split(value)):
+        return None
+    if redact_text(value, limit=len(value)) != _LONG.sub("<long>", value):
+        return None
+    return value
+
+
 def _strip_private_prefix(text: str, private: list[str]) -> str:
     """Drop a trailing beginning of a private value that the cut left behind."""
     for secret in private[:256]:
