@@ -1,5 +1,7 @@
 # Architecture documents — where to start
 
+> **2026-12-03 束Hの監査結果:** [H1監査報告](program/h1-audit-report.md)、[指摘台帳](program/h1-findings.md)、[H2〜H5計画](program/h1-remediation-plan.md)。候補 #103 のv1 runtimeはlayout v8。旧版のv7記述は導入当時の記録。工程の最新状態は [#105](https://github.com/zawa356/Utteran/issues/105)。
+
 > **2026-12-01 最新入口:** [全体ロードマップ #17](https://github.com/zawa356/Utteran/issues/17) / [束H #105](https://github.com/zawa356/Utteran/issues/105) と [program roadmap](program/roadmap-2026-11-16.md)。main `f859a5d6345f4a824de5c43f6b8f1baa77688d78`（0.1.69、未リリース）と、最新実機検証対象の [Draft #103](https://github.com/zawa356/Utteran/pull/103) `0ba180a95d2763ef37f9eb9a6ed74a3e03132cb6`（0.1.73）を区別する。後者のコードレビュー・合成CIはPASS。2026-12-01実機は既存root・通常TEMP/TMPのSetup簡易試験/ready PASS、GUI実ジョブ/診断性 FAIL。実機受入中断。 下記の旧「現在地」・提出記録は当時の履歴。H1でコード/schema/承認仕様・未完了Issueと照合する。[Design Freeze](ui3/design-freeze.md)、[移植記録](ui3/design-freeze-port.md)、[Setup診断](ui3/setup-diagnostics.md) を参照。Windows native再出力は無効を維持。
 
 追補（2026-11-30、0.1.72据え置き）。[#101 Setup診断](ui3/setup-diagnostics.md)。`GET /api/v1/setup-operations/{id}/report`（private、読取専用、`SetupFailureReport`をB8 schemaへ追加）と`<data root>/logs/setup`の有界・秘匿化ログ。DB layout・B9 diagnostics・stdoutプロトコルは不変。
@@ -27,7 +29,7 @@ UI刷新（U0〜U3）やバックエンド変更を始める前に、まず次�
 
 PR [#49](https://github.com/zawa356/Utteran/pull/49) → [#50](https://github.com/zawa356/Utteran/pull/50) → [#51](https://github.com/zawa356/Utteran/pull/51) → [#52](https://github.com/zawa356/Utteran/pull/52) → [#53](https://github.com/zawa356/Utteran/pull/53)の束A1/A2/C1/C2a/C2bを**main統合済み**。HEAD `c5af76726f913e4044f6e73492fee851c2acdd8c`、[main CI](https://github.com/zawa356/Utteran/actions/runs/44033681672)初回success。開発専用`--next-ui-v1`で原子的batch、論理ジョブのキュー/履歴、非表示/再表示、成果物の形式別照合を利用できる。**既定GUI・`--next-ui`・CLIは従来経路のまま**。
 
-Windows差分は[UI-3 S5-B](ui3/s5b-multi-job-board.md#0-統合windows差分受入の確定記録2026-11-17)と[PR #53受入レビュー](https://github.com/zawa356/Utteran/pull/53#pullrequestreview-5934044093)で**CONDITIONAL**。W-01・日英案内・実CPUのhide/show同期はPASS、OS DPIとExplorer D&Dは[#22](https://github.com/zawa356/Utteran/issues/22)でBLOCKED。回復性の未実施は[#55](https://github.com/zawa356/Utteran/issues/55)、legacy E2E間欠失敗は[#45](https://github.com/zawa356/Utteran/issues/45)・[#54](https://github.com/zawa356/Utteran/issues/54)。削除機能C2cは**0.1.57でDraft PR**（[c2c設計](program/c2c-deletion-design.md)、layout v8、③履歴の墓標化のみ。**成果物削除は全環境で無効**（PR #58レビュー）、Windows実機未受入）、[#56](https://github.com/zawa356/Utteran/issues/56)。下記の古い進捗節は作成当時の記録であり、本節が現況の正本。
+Windows差分は[UI-3 S5-B](ui3/s5b-multi-job-board.md#0-統合windows差分受入の確定記録2026-11-17)と[PR #53受入レビュー](https://github.com/zawa356/Utteran/pull/53#pullrequestreview-5934044093)で**CONDITIONAL**。W-01・日英案内・実CPUのhide/show同期はPASS、OS DPIとExplorer D&Dは[#22](https://github.com/zawa356/Utteran/issues/22)でBLOCKED。回復性の未実施は[#55](https://github.com/zawa356/Utteran/issues/55)、legacy E2E間欠失敗は[#45](https://github.com/zawa356/Utteran/issues/45)・[#54](https://github.com/zawa356/Utteran/issues/54)。削除機能C2cは**0.1.57でDraft PR**（[c2c設計](program/c2c-deletion-design.md)、layout v8、③履歴の墓標化のみ。**成果物削除は全環境で無効**（PR #58レビュー）、Windows実機未受入）、[#56](https://github.com/zawa356/Utteran/issues/56)。本節と下記の旧進捗節は作成当時の記録。
 
 ## 現在の実装の正本（current）
 
