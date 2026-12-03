@@ -1,5 +1,7 @@
 # Backend — current state (正本)
 
+> **2026-12-01 追補:** main `f859a5d6345f4a824de5c43f6b8f1baa77688d78`（0.1.69、未リリース）と、最新実機検証対象の [Draft #103](https://github.com/zawa356/Utteran/pull/103) `0ba180a95d2763ef37f9eb9a6ed74a3e03132cb6`（0.1.73）を区別する。後者のコードレビュー・合成CIはPASS。2026-12-01実機は既存root・通常TEMP/TMPのSetup簡易試験/ready PASS、GUI実ジョブ/診断性 FAIL。実機受入中断。 現在の計画は [全体ロードマップ #17](https://github.com/zawa356/Utteran/issues/17) / [束H #105](https://github.com/zawa356/Utteran/issues/105)、診断/実ジョブ障害は [#104](https://github.com/zawa356/Utteran/issues/104)。以下の過去版の実装/提供状況表を最終候補の現況とみなさず、H1で対象SHAのコード・schema・証拠と照合する。Windows native再出力/成果物削除等の既存安全制約は解除しない。
+
 更新: 2026-11-03 JST。開発版 **0.1.39（未リリース）**。基点 `main` = `e803ecc3`（PR #33 B8+B9 merge）。
 追補: 2026-11-12 JST、開発版 **0.1.50**（B4 ready/smokeの明示実行・private evidence。下表のB4/B7行）。
 追補: 2026-11-12 JST、開発版 **0.1.51**（UI-3 S5-A: `--next-ui-v1`の新UIがB5/B7の単一ジョブ経路を使う。B5 store初回並行openの競合修正。下表のB5行と[ui3/s5a](../ui3/s5a-v1-single-job.md)）。

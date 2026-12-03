@@ -4,6 +4,8 @@ Short rules only. Long specifications live in the linked documents; do not dupli
 
 ## Read first
 
+0. [Roadmap #17](https://github.com/zawa356/Utteran/issues/17) and [Stabilization #105](https://github.com/zawa356/Utteran/issues/105) — current order, scope, and next task. Check the target SHA and open PRs before work. GitHub Issues are the durable task/decision ledger; keep the issue body current, record PR/CI/real-hardware evidence, and do not leave decisions only in chat. Code/schema describe observed behavior, not necessarily the approved target specification. Older phase documents and AISTATE entries are historical unless confirmed current. Do not publish private evidence.
+
 1. [docs/architecture/README.md](docs/architecture/README.md) — which documents are current vs. historical.
 2. [docs/architecture/backend/README.md](docs/architecture/backend/README.md) — current backend state and limits.
 3. [AISTATE.md](AISTATE.md) top section — latest work state. [docs/リリース手順.md](docs/リリース手順.md) — versioning.
