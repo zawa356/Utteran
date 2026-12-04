@@ -198,16 +198,16 @@ class WorksetStore:
 
     def _verify(self, created: bool = False) -> None:
         with self._transaction(write=created, initialize=created) as db:
-            version = db.execute("PRAGMA user_version").fetchone()[0]
+            # auto_vacuum can write an empty SQLite header before the creator
+            # commits tables. Check version and schema in one read snapshot.
+            version, has_schema = db.execute(
+                "SELECT user_version, EXISTS (SELECT 1 FROM sqlite_schema) FROM pragma_user_version"
+            ).fetchone()
             if version == 0 and created:
                 self._create_schema(db)
                 version = STORE_VERSION
-            if version == 0:
-                if db.execute("PRAGMA page_count").fetchone()[0] == 0:
-                    raise _CreatorPending
-                # An empty file has no read snapshot yet. The creator can commit
-                # between these pragmas; once pages exist re-read the version.
-                version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0 and not has_schema:
+                raise _CreatorPending
             if version != STORE_VERSION:
                 raise WorksetError("store_schema_unsupported", retryable=False)
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":

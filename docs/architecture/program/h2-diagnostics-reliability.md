@@ -23,7 +23,7 @@
 | H1-06 | 任意のrawログが書き込めない場合も元のnative成功／失敗を保持する。保存結果は固定の警告で追跡。 |
 | H1-07 | JobとSetupの準備をロック外で行い、停止判定・試行確定・active公開を調整。準備中の停止では子を起動せず、確定済みは協調取消へ進む。 |
 | H1-17 | 実ジョブと同じprofile側で、FFmpegの起動を入力なし・5秒上限で確認する。欠落／起動不能を入場・readinessで分類し、デコード失敗を実ジョブの診断で区別。B4の音声fixtureによる推論証拠をそのまま保持する。開始前検査の公開理由は既存の `candidate_unavailable`。 |
-| H1-18 | 作業セットの初期化中／中断を固定分類に変換する。読取ではDBを作成せず、未知schemaと既存データを保持。 |
+| H1-18 | 作業セットの初期化中／中断を固定分類に変換する。初期化側の `auto_vacuum` が先にSQLiteヘッダーを書いても、バージョンとスキーマの有無を同一の読取スナップショットで判定する。読取によるDB作成なし。未知schemaと既存データは保持。 |
 | H1-21 | legacyの起動／読取／wait障害を固定分類で記録し、終了確認までqueue slotを保持する。子を確認後、内外の終端を同期する。 |
 | H1-23 | 再観測例外を処理し、子終了が確認された場合にfence付き終端へ進む。DB終端確定と工程完了をログで区別する。fence失効・commit不能・未確認子では既存の回復境界を適用する。 |
 | H1-28 | 下記の追補。 |
@@ -65,7 +65,7 @@ F-06だけが既存 `keepFirstRun` fixtureを利用し、初回の「後で」�
 
 - サブエージェント6体が担当を分けて作業した。Worker／IPC、Core／native／FFmpeg、Setup／dispatcher／legacy制御、F-06、GUIログ導線／作業セット、診断の機密保護と終了・回復の独立レビュー。共有契約、固定基点、統合、試験、GitHubへの反映はメイン担当。
 - 停止barrier（Job、Setup）、Setupの再観測例外、legacyのwait障害は固定基点でFAILを確認した。新しい試験は終了未確認、取消競合、終端commit失敗、fence失効、後続Jobと再起動も確認する。制御関連は356件PASS、Windows専用3件skip。主な対象は `tests/test_b7_jobs.py`、`tests/test_b8_setup.py`、`tests/test_f_setup.py`、`tests/test_gui.py`。
-- 回転ファイル・別試行・別root、Setupのログ破損／書込不能、strict IPC・終了コード・応答欠損、合成VAD無音／短尺、FFmpegの欠落・起動不能・入力失敗、raw書込不能、作業セットの中断と読取専用経路を対象試験で確認。診断が失敗した試行の状態を書き換えず、本文や入力パス等を新規の型付き記録に含めないことを確認した。
+- 回転ファイル・別試行・別root、Setupのログ破損／書込不能、strict IPC・終了コード・応答欠損、合成VAD無音／短尺、FFmpegの欠落・起動不能・入力失敗、raw書込不能、作業セットの中断と読取専用経路を対象試験で確認。初回統合候補では同時bootstrapがヘッダーだけを見て `store_schema_unsupported` になる競合が再現した。既存の並行試験を使い、ヘッダーだけの場合の決定的な回帰を追加した。診断が失敗した試行の状態を書き換えず、本文や入力パス等を新規の型付き記録に含めないことを確認した。
 - Linux／win32のmypy、Ruff、offline schema 8件、lock、PowerShell BOM、フロントエンドlint・型検査・718単体試験・build、npm production auditを確認。製品Playwrightの最終全数とWindows pytest・NativeはDraftのActionsを参照する。
 - 子孫終了を証明できない場合、直接のWorker／Setup子PIDが消失しても、再起動時に `recovery_launch_unconfirmed` を維持する。安全な証明のない強制解除手段は提供されていない。実機で該当する場合は **BLOCKED** と記録し、DBやキューを変更せずオーナーへ引き継ぐ。
 - Windows IntelのVulkan/XPU実処理、WebView2からのファイルマネージャー操作、継承ACL・複数プロセスでログを共有したときの回転、および実機のFFmpeg・モデル・DLLは **NOT_RUN**。候補と資産の差分がある場合、メタデータidentityだけでファイルの同一内容を認定しない。

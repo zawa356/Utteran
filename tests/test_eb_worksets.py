@@ -149,15 +149,22 @@ def test_reads_never_create_the_store(client, tmp_path):
     }
 
 
-def test_interrupted_bootstrap_is_classified_without_touching_store(client, tmp_path):
+@pytest.mark.parametrize("sqlite_header", [False, True])
+def test_interrupted_bootstrap_is_classified_without_touching_store(
+    client, tmp_path, sqlite_header
+):
     path = tmp_path / "ws" / "worksets.sqlite3"
     path.parent.mkdir()
     path.touch()
+    if sqlite_header:
+        with sqlite3.connect(path) as db:
+            db.execute("PRAGMA auto_vacuum=INCREMENTAL")
+    before = path.read_bytes()
     response = client.get("/api/v1/worksets")
     assert response.status_code == 503
     error = response.json()["error"]
     assert (error["code"], error["retryable"]) == ("store_initializing", True)
-    assert path.read_bytes() == b""
+    assert path.read_bytes() == before
 
     with pytest.raises(WorksetError) as exc:
         WorksetStore(path, timeout=0).bootstrap("Synthetic")
@@ -166,7 +173,7 @@ def test_interrupted_bootstrap_is_classified_without_touching_store(client, tmp_
         409,
         False,
     )
-    assert path.read_bytes() == b""
+    assert path.read_bytes() == before
 
 
 def test_version_zero_database_with_existing_data_is_not_treated_as_creator_pending(
