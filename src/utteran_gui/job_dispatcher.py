@@ -18,18 +18,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from utteran_contracts.control import OwnerIdentity, ProcessIdentity
+from utteran_contracts.control import OperationView, OwnerIdentity, ProcessIdentity
 from utteran_contracts.engines import get_engine, worker_refusals
-from utteran_contracts.jobs import BlockReason, JobErrorCode, JobSnapshot
+from utteran_contracts.jobs import BlockReason, Job, JobErrorCode, JobSnapshot
 from utteran_contracts.output_naming import ID_LENGTHS, job_output_name
 from utteran_contracts.worker import WorkerCompleted, WorkerRequest
 from utteran_control.errors import ControlError, ErrorCode
 from utteran_control.job_repository import CompletionEvidence, JobControlStore
 from utteran_gui.job_admission import AdmissionError, capture_input
+from utteran_gui.logging_runtime import log_stage
 from utteran_gui.process_verifier import start_identity
+from utteran_gui.worker_client import WorkerClientError
 
 LOGGER = logging.getLogger(__name__)
 _WORKER_CODES = frozenset(JobErrorCode.__args__)  # type: ignore[attr-defined]
+
+
+def _job_trace(stage: str, *, level: int = logging.INFO, **fields: object) -> None:
+    with suppress(Exception):
+        log_stage(stage, level=level, **fields)
 
 
 class PlanError(Exception):
@@ -313,10 +320,10 @@ class JobDispatcher:
         Returns False when the attempt did not finish in time; its slot stays occupied
         and the next explicit v1 start resolves it through recovery.
         """
-        self._stop.set()
-        self._wake.set()
         with self._lock:
+            self._stop.set()
             active = self._active
+        self._wake.set()
         if active is not None:
             self._request_cancel(active)
         if self.setup is not None:
@@ -365,9 +372,22 @@ class JobDispatcher:
     def _dispatch(self, candidate: tuple[str, int]) -> bool:
         job_id, revision = candidate
         if self.setup is not None and job_id.startswith("setup_"):
-            return bool(self.setup.dispatch(job_id, revision, self.owner))
-        snapshot = self.store.get_snapshot(job_id)
-        reason = self.prestart(snapshot)
+            return bool(
+                self.setup.dispatch(job_id, revision, self.owner, stop_requested=self._stop)
+            )
+        try:
+            snapshot = self.store.get_snapshot(job_id)
+            reason = self.prestart(snapshot)
+        except Exception:
+            _job_trace(
+                "job_preflight_diagnostic",
+                phase="prestart_failed",
+                level=logging.WARNING,
+                job_id=job_id,
+            )
+            raise
+        if self._stop.is_set():
+            return False
         output: tuple[str, str | None] | None = None
         if reason is None:
             try:
@@ -384,13 +404,27 @@ class JobDispatcher:
             except ValueError:
                 reason = "worker_plan_unsupported"
         if reason is not None:
-            with suppress(ControlError):  # changed concurrently: re-evaluated next round
-                self.store.block_job(job_id, revision, reason)
+            with self._lock:
+                if self._stop.is_set():
+                    return False
+                with suppress(ControlError):  # changed concurrently: re-evaluated next round
+                    self.store.block_job(job_id, revision, reason)
+            _job_trace(
+                "job_preflight_diagnostic",
+                phase="prestart_blocked",
+                job_id=job_id,
+                reason=reason,
+            )
             return True
         try:
-            grant = self.store.begin_attempt(
-                job_id, revision, self.owner, lease_seconds=self.lease_seconds
-            )
+            with self._lock:
+                if self._stop.is_set():
+                    return False
+                grant = self.store.begin_attempt(
+                    job_id, revision, self.owner, lease_seconds=self.lease_seconds
+                )
+                active = _Active(job_id, grant.fencing_token, threading.Event())
+                self._active = active
         except ControlError as exc:
             if exc.code in {
                 ErrorCode.REVISION_CONFLICT,
@@ -400,11 +434,21 @@ class JobDispatcher:
                 ErrorCode.INVALID_TRANSITION,
             }:
                 return True
+            _job_trace(
+                "job_preflight_diagnostic",
+                phase="claim_failed",
+                level=logging.WARNING,
+                job_id=job_id,
+                control_code=exc.code.value,
+            )
             raise
-        active = _Active(job_id, grant.fencing_token, threading.Event())
-        with self._lock:
-            self._active = active
         try:
+            _job_trace(
+                "worker_attempt_diagnostic",
+                phase="attempt_claimed",
+                job_id=job_id,
+                attempt_id=grant.attempt_id,
+            )
             self._run(active, snapshot, grant.attempt_id, output)
         finally:
             with self._lock:
@@ -446,6 +490,8 @@ class JobDispatcher:
         beat.start()
         completed: WorkerCompleted | None = None
         error: JobErrorCode | None = None
+        child_exit_unconfirmed = False
+        descendants_unverified = False
         try:
             request = plan_request(
                 snapshot,
@@ -458,6 +504,9 @@ class JobDispatcher:
         except PlanError:
             error = "worker_plan_unsupported"
         except Exception as exc:
+            if isinstance(exc, WorkerClientError):
+                child_exit_unconfirmed = exc.child_exit_unconfirmed
+                descendants_unverified = exc.descendants_unverified
             code = getattr(exc, "code", None)
             value = getattr(code, "value", None)
             error = value if value in _WORKER_CODES else "worker_crash"
@@ -465,14 +514,35 @@ class JobDispatcher:
             done.set()
             beat.join(timeout=5)
         if lost.is_set():
+            _job_trace(
+                "worker_attempt_diagnostic",
+                phase="terminal_fence_lost",
+                job_id=job_id,
+                attempt_id=attempt_id,
+            )
             return
-        if spawned and spawned[0].poll() is None:
+        if spawned:
+            exit_confirmed = False
+            with suppress(Exception):
+                exit_confirmed = spawned[0].poll() is not None
+            child_exit_unconfirmed |= not exit_confirmed
+        if child_exit_unconfirmed:
             # The child may still run: never release the slot on an unobserved exit.
-            self._commit(lambda: self.store.flag_unconfirmed(job_id, fence))
+            self._commit(
+                lambda: self.store.flag_unconfirmed(
+                    job_id, fence, descendants_unverified=descendants_unverified
+                ),
+                job_id,
+                attempt_id,
+                "child_exit_unconfirmed",
+            )
             return
         if not spawned:
             self._commit(
                 lambda: self.store.record_launch(job_id, fence, outcome="failed"),
+                job_id,
+                attempt_id,
+                "launch_unavailable",
                 tolerate={ErrorCode.INVALID_TRANSITION},
             )
         if completed is not None:
@@ -494,29 +564,77 @@ class JobDispatcher:
                 ),
             )
             self._commit(
-                lambda: self.store.finish_attempt(job_id, fence, "succeeded", evidence=evidence)
+                lambda: self.store.finish_attempt(job_id, fence, "succeeded", evidence=evidence),
+                job_id,
+                attempt_id,
+                "terminal",
             )
         elif error == "cancelled":
-            self._commit(lambda: self.store.finish_attempt(job_id, fence, "cancelled"))
+            self._commit(
+                lambda: self.store.finish_attempt(job_id, fence, "cancelled"),
+                job_id,
+                attempt_id,
+                "terminal",
+            )
         else:
-            self._commit(lambda: self.store.finish_attempt(job_id, fence, "failed", error=error))
+            self._commit(
+                lambda: self.store.finish_attempt(job_id, fence, "failed", error=error),
+                job_id,
+                attempt_id,
+                "terminal",
+            )
 
     @staticmethod
     def _commit(
-        action: Callable[[], object], tolerate: frozenset[ErrorCode] | set[ErrorCode] = frozenset()
+        action: Callable[[], Job | OperationView],
+        job_id: str,
+        attempt_id: str,
+        phase: str,
+        tolerate: frozenset[ErrorCode] | set[ErrorCode] = frozenset(),
     ) -> None:
         """Retry transient store faults; leave the lease for recovery when it stays down."""
         for attempt in range(5):
             try:
-                action()
+                view = action()
+                _job_trace(
+                    "worker_attempt_diagnostic",
+                    phase=phase,
+                    reconciliation="committed",
+                    job_id=job_id,
+                    attempt_id=attempt_id,
+                    persisted_status=view.status,
+                    result=view.error.code if isinstance(view, Job) and view.error else None,
+                )
                 return
             except ControlError as exc:
                 if exc.code in tolerate:
                     return
                 if exc.code is ErrorCode.FENCING_TOKEN_STALE:
-                    return
-                if exc.code not in {ErrorCode.STORE_BUSY, ErrorCode.STORE_UNAVAILABLE}:
-                    LOGGER.warning("v1 terminal reconciliation refused: %s", exc.code.value)
-                    return
-            time.sleep(0.05 * 2**attempt)
-        LOGGER.warning("v1 terminal reconciliation deferred to recovery")
+                    reconciliation = "fence_lost"
+                elif exc.code not in {ErrorCode.STORE_BUSY, ErrorCode.STORE_UNAVAILABLE}:
+                    reconciliation = "refused"
+                elif attempt < 4:
+                    time.sleep(0.05 * 2**attempt)
+                    continue
+                else:
+                    reconciliation = "deferred"
+                _job_trace(
+                    "worker_attempt_diagnostic",
+                    phase=phase,
+                    reconciliation=reconciliation,
+                    level=logging.WARNING,
+                    job_id=job_id,
+                    attempt_id=attempt_id,
+                    control_code=exc.code.value,
+                )
+                return
+            except Exception:
+                _job_trace(
+                    "worker_attempt_diagnostic",
+                    phase=phase,
+                    reconciliation="deferred",
+                    level=logging.WARNING,
+                    job_id=job_id,
+                    attempt_id=attempt_id,
+                )
+                return

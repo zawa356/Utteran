@@ -6,7 +6,7 @@ utteranは、音声・動画から話者別の文字起こしをローカル生�
 会議・インタビュー・講演を、SRT / VTT / JSON / TXT / Markdownへ出力します。
 入力音声をクラウド文字起こしAPIへ送信しません。
 
-> 現在の開発版: `0.1.73`（未release）。API・設定は1.0まで変更されます。
+> 現在の開発版: `0.1.74`（未release）。API・設定は1.0まで変更されます。
 > 開発専用 v1 の名前付き作業セット（自動保存・復元）は [E-B の仕様](docs/architecture/ui3/e-b-worksets.md) を参照してください。
 > **0.1.73（#96 Design Freeze UI 移植・未リリース）**: `--next-ui-v1` の表示層を Design Freeze 第5案へ移植（初回専用シェル、Setup、Normal、Expert、キュー、結果と履歴、設定）。Windows 実機は未確認です。[移植記録](docs/architecture/ui3/design-freeze-port.md)
 >

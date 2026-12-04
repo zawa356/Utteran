@@ -64,12 +64,15 @@ from utteran.capabilities.evidence import (
 )
 from utteran.capabilities.fingerprints import current_fingerprints
 from utteran.capabilities.recipes import get_recipe
+from utteran.diagnostics import capture_diagnostics
+from utteran.errors import ChildExitUnconfirmedError
 from utteran.models.catalog import get_model
 from utteran.models.manager import ModelManager
 from utteran.types import TranscriptionResult
 from utteran_contracts import ProcessingSettings
 from utteran_contracts.base import VersionedContract
 from utteran_contracts.capabilities import CapabilityObservation, ExecutionIdentity, ModelID
+from utteran_contracts.diagnostics import WORKER_CHILD_EXIT_UNCONFIRMED, Diagnostic
 from utteran_contracts.redaction import redact_text
 from utteran_paths import DataPaths, resolve_data_paths
 
@@ -110,6 +113,7 @@ SmokeOutcome = Literal[
     "model_missing",
     "model_load_failed",
     "backend_unavailable",
+    "child_exit_unconfirmed",
     "out_of_memory",
     "inference_failed",
     "evidence_write_failed",
@@ -120,9 +124,8 @@ SMOKE_OUTCOMES: frozenset[str] = frozenset(get_args(SmokeOutcome))
 
 # --------------------------------------------------------------------------- private trace
 
-# Checked by tools/check_runtime_origin.py before a Windows re-run (#101/#102; 3 = private
-# whisper.cpp staging fix, PR #102 2026-12-01).
-DIAGNOSTICS_REVISION = 3
+# Checked by tools/check_runtime_origin.py before a Windows re-run.
+DIAGNOSTICS_REVISION = 4
 TRACE_NAME = "smoke-diagnostic.json"
 TRACE_LIMIT = 32 * 1024
 TRACE_MAX_STAGES = 32
@@ -169,6 +172,10 @@ class SmokeTrace:
         self.private_values: list[str] = []
         self.work_dir: Path | None = None
         self.issues: list[str] = []
+        self.diagnostics: dict[str, Diagnostic] = {}
+
+    def record_diagnostic(self, observation: Diagnostic) -> None:
+        self.diagnostics[observation.kind] = observation
 
     @contextlib.contextmanager
     def stage(self, name: SmokeStage) -> Iterator[None]:
@@ -240,6 +247,7 @@ class SmokeTrace:
             "stages": self.stages,
             "exception": self.exception,
             "execution": self.execution,
+            "diagnostics": [item.model_dump(mode="json") for item in self.diagnostics.values()],
             "issues": self.issues,
             "elapsed_ms": int((time.monotonic() - self.started) * 1000),
         }
@@ -630,6 +638,8 @@ def _native_smoke(
         return RuntimeReport(
             "gpu", (0,), "ggml", result.duration, None, None, backend.observed_route
         )
+    except ChildExitUnconfirmedError:
+        raise
     except (MemoryError, VramExhaustedError):
         raise SmokeFailure("out_of_memory") from None
     except ModelNotFoundError:
@@ -822,7 +832,7 @@ def run_smoke(
             variant=recipe.requested_route.native_variant,
             vad=settings.asr.vad.enabled,
             diarization=settings.diarization.enabled,
-            word_timestamps=str(settings.asr.word_timestamps),
+            word_timestamps=settings.asr.word_timestamps,
             beam_size=settings.asr.beam_size,
             language_set=settings.asr.language.strip().casefold() not in {"", "auto"},
         )
@@ -955,6 +965,10 @@ def run_smoke(
                 report = runtime.run(**runtime_args)  # type: ignore[arg-type]
         if settings.diarization.enabled:
             report = _diarization_smoke(report, identity, audio, settings, paths.models)
+    except ChildExitUnconfirmedError as exc:
+        if trace is not None:
+            trace.record_exception(exc)
+        return replace(failed("backend_unavailable"), outcome="child_exit_unconfirmed")
     except SmokeFailure as failure:
         _check_failed("native_load" if recipe.backend == "whisper-cpp" else "asr_load")
         if trace is not None:
@@ -1068,14 +1082,15 @@ def main(argv: list[str] | None = None) -> int:
             result = SmokeResult("profile_mismatch", "none")
         else:
             try:
-                result = run_smoke(
-                    request,
-                    runtime=FasterWhisperSmokeRuntime(),
-                    now=lambda: datetime.now(UTC),
-                    paths=resolve_data_paths(),
-                    profile_root=Path(sys.prefix),
-                    repo_root=Path.cwd(),
-                )
+                with capture_diagnostics(trace.record_diagnostic):
+                    result = run_smoke(
+                        request,
+                        runtime=FasterWhisperSmokeRuntime(),
+                        now=lambda: datetime.now(UTC),
+                        paths=resolve_data_paths(),
+                        profile_root=Path(sys.prefix),
+                        repo_root=Path.cwd(),
+                    )
             except Exception as exc:
                 trace.record_exception(exc)
                 result = SmokeResult("internal_error", "none")
@@ -1083,9 +1098,14 @@ def main(argv: list[str] | None = None) -> int:
         _TRACE.reset(token)
     # The private diagnostic first: the parent reads it only after this process exited.
     trace.write(result)
-    with os.fdopen(output_fd, "wb") as output:
-        output.write((json.dumps(result.to_wire()) + "\n").encode("utf-8"))
-    return 0
+    exit_code = WORKER_CHILD_EXIT_UNCONFIRMED if result.outcome == "child_exit_unconfirmed" else 0
+    try:
+        with os.fdopen(output_fd, "wb") as output:
+            output.write((json.dumps(result.to_wire()) + "\n").encode("utf-8"))
+    except OSError:
+        if not exit_code:
+            raise
+    return exit_code
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 # Architecture documents — where to start
 
+追補（2026-12-04 JST、0.1.74開発候補）。[束H H2-A 診断・ログ・実行制御](program/h2-diagnostics-reliability.md) に指摘対応、診断経路、検証と Windows Intel の引継ぎを集約。
+
 > **2026-12-03 束Hの監査結果:** [H1監査報告](program/h1-audit-report.md)、[指摘台帳](program/h1-findings.md)、[H2〜H5計画](program/h1-remediation-plan.md)。候補 #103 のv1 runtimeはlayout v8。旧版のv7記述は導入当時の記録。工程の最新状態は [#105](https://github.com/zawa356/Utteran/issues/105)。
 
 > **2026-12-01 最新入口:** [全体ロードマップ #17](https://github.com/zawa356/Utteran/issues/17) / [束H #105](https://github.com/zawa356/Utteran/issues/105) と [program roadmap](program/roadmap-2026-11-16.md)。main `f859a5d6345f4a824de5c43f6b8f1baa77688d78`（0.1.69、未リリース）と、最新実機検証対象の [Draft #103](https://github.com/zawa356/Utteran/pull/103) `0ba180a95d2763ef37f9eb9a6ed74a3e03132cb6`（0.1.73）を区別する。後者のコードレビュー・合成CIはPASS。2026-12-01実機は既存root・通常TEMP/TMPのSetup簡易試験/ready PASS、GUI実ジョブ/診断性 FAIL。実機受入中断。 下記の旧「現在地」・提出記録は当時の履歴。H1でコード/schema/承認仕様・未完了Issueと照合する。[Design Freeze](ui3/design-freeze.md)、[移植記録](ui3/design-freeze-port.md)、[Setup診断](ui3/setup-diagnostics.md) を参照。Windows native再出力は無効を維持。

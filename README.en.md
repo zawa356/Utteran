@@ -6,7 +6,7 @@ utteran is a local desktop app and CLI that creates speaker-aware transcripts fr
 It exports SRT, VTT, JSON, plain text, and Markdown without sending the recording to a cloud
 transcription API.
 
-> Current development version: `0.1.73` (unreleased).
+> Current development version: `0.1.74` (unreleased).
 > The development-only v1 UI saves and restores named worksets automatically. See the [E-B specification](docs/architecture/ui3/e-b-worksets.md).
 > **0.1.73 (#96 Design Freeze UI port, unreleased)**: the `--next-ui-v1` display layer now follows the Design Freeze iteration 5 (first-run shell, Setup, Normal, Expert, queue, results and history, settings). Not yet checked on real Windows hardware. See the [port record](docs/architecture/ui3/design-freeze-port.md).
 >

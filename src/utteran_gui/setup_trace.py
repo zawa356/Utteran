@@ -33,12 +33,16 @@ import re
 import stat
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, get_args
 
+from pydantic import TypeAdapter, ValidationError
+
+from utteran_contracts.diagnostics import Diagnostic
 from utteran_contracts.redaction import redact_identifier, redact_lines, redact_text
 from utteran_contracts.setup import (
     SETUP_MODELS,
@@ -54,7 +58,7 @@ LOGGER = logging.getLogger("utteran_gui.setup_diagnostics")
 
 # Checked by tools/check_runtime_origin.py before a Windows re-run (#101/#102; 3 = private
 # whisper.cpp staging fix, PR #102 2026-12-01).
-DIAGNOSTICS_REVISION = 3
+DIAGNOSTICS_REVISION = 4
 LOG_SUBDIR = "setup"
 DEBUG_ENV = "UTTERAN_SETUP_DEBUG"
 MAX_LINE = 16 * 1024
@@ -96,6 +100,8 @@ _APP_LOG_FIELDS = (
     "step_id",
     "step_kind",
     "outcome",
+    "reconciliation",
+    "persisted_status",
     "cause",
     "error_code",
     "reason_code",
@@ -125,6 +131,7 @@ CHILD_OUTCOMES = frozenset(
         "backend_unavailable",
         "out_of_memory",
         "inference_failed",
+        "child_exit_unconfirmed",
         "evidence_write_failed",
         "evidence_limit",
         "internal_error",
@@ -159,6 +166,7 @@ EXECUTION_KEYS = frozenset(
         "device",
         "device_index",
         "compute_type",
+        "beam_size",
         "model_id",
         "execution_path",
         "diarization",
@@ -436,6 +444,19 @@ def _issues(value: object) -> list[str]:
     return [_str(i, _ISSUE, 96) for i in _list(value, 16)]
 
 
+_DIAGNOSTIC: TypeAdapter[Diagnostic] = TypeAdapter(Diagnostic)
+
+
+def _diagnostics(value: object) -> list[dict[str, Any]]:
+    try:
+        diagnostics = [_DIAGNOSTIC.validate_python(item) for item in _list(value, 8)]
+    except ValidationError:
+        raise Invalid from None
+    if len({item.kind for item in diagnostics}) != len(diagnostics):
+        raise Invalid
+    return [item.model_dump(mode="json") for item in diagnostics]
+
+
 # Per-field validators of the JSONL records (unknown fields are dropped, not echoed).
 _FIELDS: dict[str, Callable[[object], Any]] = {
     "attempt_id": lambda v: _str(v, _ATTEMPT),
@@ -449,6 +470,14 @@ _FIELDS: dict[str, Callable[[object], Any]] = {
     "error_code": lambda v: _member(v, ERROR_CODES),
     "cause": lambda v: _member(v, CAUSES),
     "outcome": lambda v: _member(v, ATTEMPT_OUTCOMES),
+    "reconciliation": lambda v: _member(
+        v, frozenset({"committed", "deferred", "fence_lost", "refused"})
+    ),
+    "persisted_status": lambda v: _member(
+        v, frozenset({"succeeded", "failed", "cancelled", "waiting_user"})
+    ),
+    "reobserve_failed": _bool,
+    "sequence": lambda v: _int(v, 1),
     "waiting_reason": lambda v: _str(v, _CODE),
     "control_code": lambda v: _str(v, _CODE),
     "child_outcome": lambda v: _member(v, CHILD_OUTCOMES | {"unrecognized"}),
@@ -469,6 +498,8 @@ _FIELDS: dict[str, Callable[[object], Any]] = {
     "stderr_bytes": lambda v: _int(v, 0),
     "protocol_valid": _bool,
     "trace_present": _bool,
+    "diagnostics": _diagnostics,
+    "diagnostics_invalid": _bool,
     "truncated": _bool,
     "debug": _bool,
     "diarization": _bool,
@@ -555,6 +586,11 @@ def parse_child_trace(data: bytes) -> dict[str, Any] | None:
                 result[key] = check(raw[key]) if raw.get(key) is not None else None
             except Invalid:
                 result[key] = None
+        if "diagnostics" in raw:
+            try:
+                result["diagnostics"] = _diagnostics(raw["diagnostics"])
+            except Invalid:
+                result["diagnostics_invalid"] = True
         exception = raw.get("exception")
         if isinstance(exception, dict):
             raw_types = exception.get("types")
@@ -578,15 +614,25 @@ def clean_execution(values: Mapping[str, Any]) -> dict[str, Any]:
         if key not in EXECUTION_KEYS:
             continue
         allowed = (
-            isinstance(value, bool)
+            (isinstance(value, bool) and key not in {"device_index", "beam_size"})
             or value is None
             or (
-                isinstance(value, int)
-                and not isinstance(value, bool)
-                and key == "device_index"
-                and 0 <= value <= 64
+                type(value) is int
+                and (
+                    (key == "device_index" and 0 <= value <= 64)
+                    or (key == "beam_size" and 1 <= value <= 100)
+                )
             )
-            or (isinstance(value, str) and _SAFE.fullmatch(value) is not None)
+            or (
+                isinstance(value, str)
+                and (
+                    (key == "word_timestamps" and value in {"auto", "always", "never"})
+                    or (
+                        key not in {"device_index", "beam_size", "word_timestamps"}
+                        and _SAFE.fullmatch(value) is not None
+                    )
+                )
+            )
         )
         if allowed:
             clean[key] = value
@@ -699,6 +745,8 @@ class ReadResult:
     records: list[dict[str, Any]]
     state: str  # available | missing | partial | unavailable | disabled
     invalid: int = 0
+    attempt_files: dict[str, str] = field(default_factory=dict)
+    write_failures: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -717,14 +765,20 @@ class SetupLog:
     _writes: int = 0
     _warned: bool = False
     _pruned: bool = False
+    _sequences: OrderedDict[tuple[str, str], int] = field(default_factory=OrderedDict, repr=False)
+    _failures: OrderedDict[tuple[str, str], int] = field(default_factory=OrderedDict, repr=False)
 
     @classmethod
     def for_data_root(cls, logs: Path, **kwargs: Any) -> SetupLog:
         return cls(logs / LOG_SUBDIR, **kwargs)
 
     @staticmethod
-    def relative_file(operation_id: str) -> str:
-        return f"logs/{LOG_SUBDIR}/{operation_id}.jsonl"
+    def relative_file(operation_id: str, *, rotated: bool = False) -> str:
+        generation = ".1" if rotated else ""
+        return f"logs/{LOG_SUBDIR}/{operation_id}{generation}.jsonl"
+
+    def available_directory(self) -> Path | None:
+        return self._directory(create=False)
 
     # ------------------------------------------------------------------ write
 
@@ -751,16 +805,41 @@ class SetupLog:
 
     def write(self, operation_id: str, level: str, event: str, **fields: Any) -> None:
         """Append one record. Never raises; a failure is counted (and logged once)."""
-        try:
-            self._write(operation_id, level, event, **fields)
-        except Exception as exc:  # diagnostics are best effort
-            self._failed(type(exc).__name__)
+        if (level == "debug" and not self.debug) or level not in _LEVELS:
+            return
+        if not _OPERATION.fullmatch(operation_id):
+            return
+        attempt_id = fields.get("attempt_id")
+        key = (
+            (operation_id, attempt_id)
+            if isinstance(attempt_id, str) and _ATTEMPT.fullmatch(attempt_id)
+            else None
+        )
+        with self._lock:
+            if key is not None:
+                fields["sequence"] = self._increment(self._sequences, key)
+            try:
+                self._write(operation_id, level, event, **fields)
+            except Exception as exc:
+                if key is not None:
+                    self._increment(self._failures, key)
+                self._failed(type(exc).__name__)
+            finally:
+                if key is not None and event in {"attempt_finished", "attempt_waiting"}:
+                    self._sequences.pop(key, None)
+
+    def _increment(
+        self,
+        counters: OrderedDict[tuple[str, str], int],
+        key: tuple[str, str],
+    ) -> int:
+        count = counters.pop(key, 0) + 1
+        counters[key] = count
+        if len(counters) > MAX_FILES:
+            counters.popitem(last=False)
+        return count
 
     def _write(self, operation_id: str, level: str, event: str, **fields: Any) -> None:
-        if level == "debug" and not self.debug:
-            return
-        if not _OPERATION.fullmatch(operation_id) or level not in _LEVELS:
-            return
         record: dict[str, Any] = {
             "v": 1,
             "ts": now_iso(self.clock),
@@ -775,6 +854,11 @@ class SetupLog:
                 identifier = redact_identifier(value, known=_KNOWN_IDENTIFIERS)
                 if identifier is not None:
                     record[key] = identifier
+            elif key == "diagnostics":
+                try:
+                    record[key] = _diagnostics(value)
+                except Invalid:
+                    record["diagnostics_invalid"] = True
             elif key == "execution" and isinstance(value, Mapping):
                 record[key] = _clean_identifiers(value)
             else:
@@ -784,35 +868,35 @@ class SetupLog:
         if len(line.encode("utf-8")) > MAX_LINE:
             trimmed = {k: record[k] for k in ("v", "ts", "level", "event", "operation_id")}
             trimmed.update({k: record[k] for k in _APP_LOG_FIELDS if k in record and k in fields})
+            for key in ("sequence", "diagnostics", "diagnostics_invalid"):
+                if key in record:
+                    trimmed[key] = record[key]
             trimmed["truncated"] = True
             line = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
         data = (line + "\n").encode("utf-8")
-        with self._lock:
-            try:
-                directory = self._directory(create=True)
-                if directory is None:
-                    raise OSError("setup diagnostics directory unavailable")
-                path = directory / f"{operation_id}.jsonl"
-                current = _regular_or_absent(path)
-                if current is not None and current.st_size + len(data) > self.max_file_bytes:
-                    rotated = directory / f"{operation_id}.1.jsonl"
-                    _regular_or_absent(rotated)  # never replace a link / special file
-                    os.replace(path, rotated)
-                    current = None
-                flags = os.O_WRONLY | os.O_APPEND | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY
-                if current is None:
-                    flags |= os.O_CREAT | os.O_EXCL  # a racing creator makes this fail
-                descriptor = os.open(path, flags, 0o600)
-                try:
-                    _same_regular(descriptor, current)
-                    os.write(descriptor, data)
-                finally:
-                    os.close(descriptor)
-                self._writes += 1
-                if self._writes % PRUNE_EVERY == 0:
-                    self._prune(directory)
-            except OSError as exc:
-                self._failed(type(exc).__name__)
+        directory = self._directory(create=True)
+        if directory is None:
+            raise OSError("setup diagnostics directory unavailable")
+        path = directory / f"{operation_id}.jsonl"
+        current = _regular_or_absent(path)
+        if current is not None and current.st_size + len(data) > self.max_file_bytes:
+            rotated = directory / f"{operation_id}.1.jsonl"
+            _regular_or_absent(rotated)
+            os.replace(path, rotated)
+            current = None
+        flags = os.O_WRONLY | os.O_APPEND | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY
+        if current is None:
+            flags |= os.O_CREAT | os.O_EXCL
+        descriptor = os.open(path, flags, 0o600)
+        try:
+            _same_regular(descriptor, current)
+            if os.write(descriptor, data) != len(data):
+                raise OSError("incomplete setup diagnostic record")
+        finally:
+            os.close(descriptor)
+        self._writes += 1
+        if self._writes % PRUNE_EVERY == 0:
+            self._prune(directory)
 
     def _failed(self, kind: str) -> None:
         self.write_failures += 1
@@ -873,23 +957,31 @@ class SetupLog:
         records: list[dict[str, Any]] = []
         invalid = 0
         found = False
+        attempt_files: dict[str, str] = {}
         with self._lock:
+            failures = {
+                attempt: count
+                for (operation, attempt), count in self._failures.items()
+                if operation == operation_id
+            }
             try:
                 if not _chain_is_safe(self.root):
-                    return ReadResult([], "unavailable")
+                    return ReadResult([], "unavailable", write_failures=failures)
                 try:
                     info = os.lstat(self.root)
                 except FileNotFoundError:
-                    return ReadResult([], "missing")
+                    return ReadResult([], "missing", write_failures=failures)
                 if _is_reparse(info) or not stat.S_ISDIR(info.st_mode):
-                    return ReadResult([], "unavailable")
-                for name in (f"{operation_id}.1.jsonl", f"{operation_id}.jsonl"):
-                    path = self.root / name
+                    return ReadResult([], "unavailable", write_failures=failures)
+                cutoff = (self.clock() - timedelta(days=self.retention_days)).timestamp()
+                for rotated in (True, False):
+                    relative = self.relative_file(operation_id, rotated=rotated)
+                    path = self.root / Path(relative).name
                     try:
                         present = _regular_or_absent(path)
                     except OSError:
-                        return ReadResult([], "unavailable")
-                    if present is None:
+                        return ReadResult([], "unavailable", write_failures=failures)
+                    if present is None or present.st_mtime < cutoff:
                         continue
                     found = True
                     data = _read_regular(path, READ_LIMIT)
@@ -912,11 +1004,16 @@ class SetupLog:
                             invalid += 1
                         else:
                             records.append(record)
+                            attempt = record.get("attempt_id")
+                            if isinstance(attempt, str):
+                                attempt_files[attempt] = relative
             except Exception:
-                return ReadResult([], "unavailable", invalid)
+                return ReadResult([], "unavailable", invalid, write_failures=failures)
         if not found:
-            return ReadResult([], "missing")
-        return ReadResult(records, "partial" if invalid else "available", invalid)
+            return ReadResult([], "missing", write_failures=failures)
+        return ReadResult(
+            records, "partial" if invalid else "available", invalid, attempt_files, failures
+        )
 
 
 def _clean_identifiers(values: Mapping[str, Any]) -> dict[str, Any]:

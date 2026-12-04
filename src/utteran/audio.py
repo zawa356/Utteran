@@ -5,10 +5,19 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
+from contextlib import suppress
 from pathlib import Path
+from typing import Literal
 
-from utteran.errors import AudioDecodeError, FfmpegNotFoundError, InputFileNotFoundError
+from utteran.diagnostics import record_diagnostic
+from utteran.errors import (
+    AudioDecodeError,
+    ChildExitUnconfirmedError,
+    FfmpegNotFoundError,
+    InputFileNotFoundError,
+)
 from utteran.types import CancelToken, ProgressCallback, ProgressEvent
+from utteran_contracts.diagnostics import FFmpegDiagnostic
 from utteran_paths import resolve_data_paths
 
 
@@ -27,7 +36,35 @@ def find_ffmpeg(configured_path: Path | None = None) -> Path:
         if candidate.is_file():
             return candidate
 
+    record_diagnostic(FFmpegDiagnostic(status="missing"))
     raise FfmpegNotFoundError
+
+
+def ffmpeg_version(path: Path, *, capture: bool) -> subprocess.CompletedProcess[str]:
+    """Run a bounded, non-writing startup check with no media input."""
+    return subprocess.run(
+        [str(path), "-version"],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+        stderr=subprocess.PIPE if capture else subprocess.DEVNULL,
+        text=True,
+        timeout=5,
+    )
+
+
+def ffmpeg_startup_issue() -> Literal["ffmpeg_missing", "ffmpeg_unavailable"] | None:
+    """Check the worker's PATH/bundle lookup without asserting any input can decode."""
+    try:
+        executable = find_ffmpeg()
+    except FfmpegNotFoundError:
+        return "ffmpeg_missing"
+    try:
+        if ffmpeg_version(executable, capture=False).returncode == 0:
+            return None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "ffmpeg_unavailable"
 
 
 def build_ffmpeg_command(ffmpeg_path: Path, input_path: Path, output_path: Path) -> list[str]:
@@ -89,6 +126,9 @@ def normalize_audio(
         while True:
             if cancel is not None and cancel.is_cancelled:
                 _stop_process(process)
+                record_diagnostic(
+                    FFmpegDiagnostic(status="cancelled", returncode=process.returncode)
+                )
                 cancel.raise_if_cancelled()
             try:
                 _, stderr = process.communicate(timeout=0.2)
@@ -97,12 +137,19 @@ def normalize_audio(
                 continue
 
         if process.returncode != 0:
+            record_diagnostic(
+                FFmpegDiagnostic(status="decode_failed", returncode=process.returncode)
+            )
             detail = _last_error_line(stderr.decode("utf-8", errors="replace"))
             suffix = f" ffmpeg: {detail}" if detail else ""
             raise AudioDecodeError(f"音声をデコードできません: {input_path.name}.{suffix}")
         if not temporary_path.is_file() or temporary_path.stat().st_size == 0:
+            record_diagnostic(
+                FFmpegDiagnostic(status="decode_failed", returncode=process.returncode)
+            )
             raise AudioDecodeError(f"ffmpeg が空の音声を生成しました: {input_path.name}")
         temporary_path.replace(output_path)
+        record_diagnostic(FFmpegDiagnostic(status="completed", returncode=process.returncode))
     except KeyboardInterrupt:
         if process is not None and process.poll() is None:
             _stop_process(process)
@@ -110,9 +157,18 @@ def normalize_audio(
     except OSError as exc:
         if process is not None and process.poll() is None:
             _stop_process(process)
+        record_diagnostic(
+            FFmpegDiagnostic(
+                status="launch_failed" if process is None else "failed",
+                returncode=process.returncode if process is not None else None,
+            )
+        )
         raise AudioDecodeError(f"ffmpeg を実行できません: {exc}") from None
     finally:
-        temporary_path.unlink(missing_ok=True)
+        # Windows may deny unlink while an unconfirmed child holds the file.
+        # Preserve the failure (especially its recovery classification).
+        with suppress(OSError):
+            temporary_path.unlink(missing_ok=True)
 
     if progress is not None:
         progress(ProgressEvent("audio", 1.0, 1.0, "音声抽出が完了しました"))
@@ -121,12 +177,20 @@ def normalize_audio(
 
 def _stop_process(process: subprocess.Popen[bytes]) -> None:
     """Terminate ffmpeg, escalating only when it does not stop promptly."""
-    process.terminate()
     try:
+        process.terminate()
         process.wait(timeout=2.0)
-    except subprocess.TimeoutExpired:
+        return
+    except (OSError, subprocess.TimeoutExpired):
+        if process.poll() is not None:
+            return
+    try:
         process.kill()
-        process.wait()
+        process.wait(timeout=5.0)
+    except (OSError, subprocess.TimeoutExpired):
+        if process.poll() is None:
+            record_diagnostic(FFmpegDiagnostic(status="child_exit_unconfirmed"))
+            raise ChildExitUnconfirmedError("FFmpeg child exit unconfirmed") from None
 
 
 def _last_error_line(stderr: str) -> str:

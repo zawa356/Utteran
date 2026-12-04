@@ -254,6 +254,46 @@ def test_capability_smoke_step_succeeds_only_on_a_passed_outcome(tmp_path: Path)
     assert SENTINEL not in json.dumps(view.to_wire())
 
 
+@pytest.mark.parametrize("source", ["status", "exit_code", "pipe_fault"])
+def test_capability_smoke_unconfirmed_descendant_keeps_slot_across_recovery(
+    tmp_path: Path, source: str
+) -> None:
+    from utteran_contracts.diagnostics import WORKER_CHILD_EXIT_UNCONFIRMED
+    from utteran_control.recovery import Liveness
+    from utteran_gui.setup_executor import ChildOutputError
+
+    class UnconfirmedWorld(SmokeWorld):
+        def run(self, argv, **kwargs):
+            result = super().run(argv, **kwargs)
+            if argv[-2:] == ["utteran.capabilities.smoke", "run"]:
+                if source == "exit_code":
+                    return ChildResult(WORKER_CHILD_EXIT_UNCONFIRMED, None)
+                if source == "pipe_fault":
+                    raise ChildOutputError(WORKER_CHILD_EXIT_UNCONFIRMED)
+            return result
+
+    world = UnconfirmedWorld(tmp_path, "child_exit_unconfirmed")
+    world.install("cpu")
+    _model_ok(world, TURBO)
+    store = make_store(tmp_path / "ops.sqlite3")
+    op = queued_setup(store, world, verify_request()).body["id"]
+    _run(store, world)
+    before = store.get_setup(op)
+    assert before.status == "running"
+    assert before.recovery_required == "recovery_launch_unconfirmed"
+    assert before.attempts[-1].launch == "confirmed"
+
+    class Verifier:
+        def check(self, _identity):
+            return Liveness.GONE
+
+    restarted = make_store(store.path)
+    assert op in restarted.recover(Verifier()).recovery_required
+    assert op in restarted.recover(Verifier()).recovery_required
+    assert restarted.get_setup(op).revision == before.revision
+    assert restarted.active_job() is not None
+
+
 @pytest.mark.parametrize(
     ("outcome", "reason"),
     [
@@ -1190,7 +1230,8 @@ def test_gate_orders_probe_and_dispatch_both_ways(tmp_path) -> None:
     class Setup:
         calls = 0
 
-        def dispatch(self, *args: Any) -> bool:
+        def dispatch(self, *args: Any, stop_requested: threading.Event) -> bool:
+            assert not stop_requested.is_set()
             Setup.calls += 1
             assert gate.holder == "dispatch"
             return True
@@ -1235,7 +1276,8 @@ def test_gate_is_released_when_the_probe_or_the_dispatch_raises(tmp_path) -> Non
             return ("setup_" + "0" * 32, 1)
 
     class Setup:
-        def dispatch(self, *args: Any) -> bool:
+        def dispatch(self, *args: Any, stop_requested: threading.Event) -> bool:
+            assert not stop_requested.is_set()
             raise RuntimeError("synthetic")
 
     dispatcher = JobDispatcher(

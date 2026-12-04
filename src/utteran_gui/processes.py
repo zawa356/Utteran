@@ -15,11 +15,20 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
 PopenFactory = Callable[..., subprocess.Popen[str]]
 TreeKiller = Callable[[subprocess.Popen[str]], None]
+
+
+class ChildLaunchUnconfirmed(RuntimeError):
+    """A child spawned without supervision and its exit could not be verified."""
+
+    def __init__(self, process: subprocess.Popen[str]) -> None:
+        super().__init__("child_launch_unconfirmed")
+        self.process = process
 
 
 class ProcessSupervisor:
@@ -42,18 +51,23 @@ class ProcessSupervisor:
         with self._lock:
             if self._closed:
                 raise RuntimeError("GUI process supervisor is shutting down")
-        process = cast(subprocess.Popen[str], subprocess.Popen(command, **kwargs))
-        try:
-            if self._job_handle is not None:
-                _assign_process_to_job(self._job_handle, process)
-        except Exception:
-            kill_process_tree(process)
-            raise
-        with self._lock:
-            if self._closed:
-                kill_process_tree(process)
-                raise RuntimeError("GUI process supervisor shut down during process launch")
+            process: subprocess.Popen[str] = subprocess.Popen(command, **kwargs)
             self._processes[process.pid] = process
+            try:
+                if self._job_handle is not None:
+                    _assign_process_to_job(self._job_handle, process)
+            except Exception:
+                with suppress(Exception):
+                    kill_process_tree(process)
+                try:
+                    process.wait(timeout=5)
+                except Exception:
+                    exited = False
+                    with suppress(Exception):
+                        exited = process.poll() is not None
+                    if not exited:
+                        raise ChildLaunchUnconfirmed(process) from None
+                raise
         return process
 
     def shutdown(self, *, timeout: float = 5.0) -> None:
@@ -63,20 +77,32 @@ class ProcessSupervisor:
                 return
             self._closed = True
             processes = list(self._processes.values())
-        for process in processes:
-            if process.poll() is None:
-                kill_process_tree(process)
-        deadline = time.monotonic() + timeout
-        for process in processes:
-            if process.poll() is not None:
-                continue
-            try:
-                process.wait(timeout=max(0.0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                continue
-        if self._job_handle is not None:
-            _close_windows_handle(self._job_handle)
-            self._job_handle = None
+            job_handle, self._job_handle = self._job_handle, None
+        error: Exception | None = None
+        try:
+            for process in processes:
+                try:
+                    if process.poll() is None:
+                        kill_process_tree(process)
+                except Exception as exc:
+                    error = error or exc
+            deadline = time.monotonic() + timeout
+            for process in processes:
+                try:
+                    if process.poll() is None:
+                        process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    continue
+                except Exception as exc:
+                    error = error or exc
+        finally:
+            if job_handle is not None:
+                try:
+                    _close_windows_handle(job_handle)
+                except Exception as exc:
+                    error = error or exc
+        if error is not None:
+            raise error
 
     def active_pids(self) -> tuple[int, ...]:
         """Return currently live direct children for diagnostics and tests."""

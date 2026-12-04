@@ -245,6 +245,51 @@ def test_real_hidden_process_tree_can_still_be_cancelled(tmp_path: Path) -> None
     assert process.poll() is not None
 
 
+def test_supervisor_closes_windows_job_even_if_kill_or_wait_fails(monkeypatch: Any) -> None:
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(processes, "_create_kill_on_close_job", lambda: 42)
+    monkeypatch.setattr(processes, "_assign_process_to_job", lambda *_: None)
+    handles: list[int] = []
+    monkeypatch.setattr(processes, "_close_windows_handle", handles.append)
+
+    def kill(_process):
+        raise OSError("synthetic kill failure")
+
+    def wait(*, timeout):
+        raise OSError("synthetic wait failure")
+
+    process = SimpleNamespace(pid=42, poll=lambda: None, wait=wait)
+    monkeypatch.setattr(processes.subprocess, "Popen", lambda *_, **__: process)
+    monkeypatch.setattr(processes, "kill_process_tree", kill)
+    supervisor = processes.ProcessSupervisor()
+    assert supervisor.popen(["test"]) is process
+    with pytest.raises(OSError, match="synthetic kill failure"):
+        supervisor.shutdown()
+    assert handles == [42]
+    assert supervisor.active_pids() == (42,)
+
+
+def test_supervisor_keeps_unconfirmed_attachment_failure_tracked(monkeypatch: Any) -> None:
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(processes, "_create_kill_on_close_job", lambda: 42)
+
+    def assign(*_):
+        raise OSError("synthetic attach failure")
+
+    def wait(*, timeout):
+        raise subprocess.TimeoutExpired(["test"], timeout)
+
+    process = SimpleNamespace(pid=42, poll=lambda: None, wait=wait)
+    monkeypatch.setattr(processes.subprocess, "Popen", lambda *_, **__: process)
+    monkeypatch.setattr(processes, "_assign_process_to_job", assign)
+    monkeypatch.setattr(processes, "kill_process_tree", lambda _: None)
+    supervisor = processes.ProcessSupervisor()
+    with pytest.raises(processes.ChildLaunchUnconfirmed) as error:
+        supervisor.popen(["test"])
+    assert error.value.process is process
+    assert supervisor.active_pids() == (42,)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job Object regression")
 def test_supervisor_shutdown_terminates_a_real_child(tmp_path: Path) -> None:
     supervisor = processes.ProcessSupervisor()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -17,10 +18,21 @@ from utteran_contracts.worker import WorkerErrorCode as Code
 from utteran_contracts.worker import WorkerRequest
 from utteran_contracts.worker_framing import ProtocolError
 from utteran_gui.cli import PROFILE_EXTRAS, PROFILE_MANIFEST
-from utteran_gui.worker_client import WorkerClient
+from utteran_gui.worker_client import WorkerClient, WorkerClientError
 
 ROOT = Path(__file__).parents[1]
 STUB = ROOT / "tests/fixtures/b3/worker_stub.py"
+
+
+def _attempt_request(request: WorkerRequest) -> WorkerRequest:
+    return request.model_copy(update={"job_id": "job_" + "0" * 32, "attempt_id": "att_" + "1" * 32})
+
+
+def _attempt_fields(caplog: pytest.LogCaptureFixture) -> dict[str, Any]:
+    records = [r for r in caplog.records if r.getMessage() == "worker_attempt_diagnostic"]
+    assert len(records) == 1
+    fields: dict[str, Any] = records[0].gui_fields
+    return fields
 
 
 def peer(monkeypatch: pytest.MonkeyPatch, mode: str, *args: str) -> WorkerClient:
@@ -167,7 +179,13 @@ def test_actual_profile_python_runs_worker(worker_request: WorkerRequest, tmp_pa
         client.execute(worker_request)
 
 
-def test_start_failure(worker_request: WorkerRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_start_failure(
+    worker_request: WorkerRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    worker_request = _attempt_request(worker_request)
+    caplog.set_level(logging.INFO, logger="utteran_gui.stage")
     client = peer(monkeypatch, "success")
 
     def fail(*args: Any, **kwargs: Any) -> Any:
@@ -176,6 +194,13 @@ def test_start_failure(worker_request: WorkerRequest, monkeypatch: pytest.Monkey
     monkeypatch.setattr("utteran_gui.worker_client.ProcessSupervisor.popen", fail)
     with pytest.raises(ProtocolError, match="start_failed"):
         client.execute(worker_request)
+    fields = _attempt_fields(caplog)
+    assert fields["job_id"] == worker_request.job_id
+    assert fields["attempt_id"] == worker_request.attempt_id
+    assert fields["phase"] == "launch" and fields["result"] == "start_failed"
+    assert fields["cleanup"] == "not_spawned" and fields["returncode"] == "unknown"
+    assert fields["observations"] == "unavailable"
+    assert "PRIVATE_PROMPT" not in str(fields)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX session cleanup; Windows uses Job Object")
@@ -240,31 +265,59 @@ def test_actual_worker_core_pipeline_and_protocol_isolation(
     assert first.core_job_id == second.core_job_id
     assert first.artifacts == second.artifacts
     assert events[0]["type"] == "accepted" and events[-1]["type"] == "completed"
+    assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
     assert any(e.get("stage") == "asr" for e in events)
     assert "PRIVATE_PROMPT" not in str(events)
     manifest = Path(second.manifest.path)
     assert not (manifest.parent / ".lock").exists()
 
 
-@pytest.mark.parametrize("mode,code", [("error", Code.CORE_FAILURE), ("cancel", Code.CANCELLED)])
+@pytest.mark.parametrize(
+    "mode,code,exception_class",
+    [
+        ("error", Code.CORE_FAILURE, "runtime"),
+        ("cancel", Code.CANCELLED, "cancelled"),
+        ("child_unconfirmed", Code.DEPENDENCY_MISSING, "child_exit_unconfirmed"),
+    ],
+)
 def test_actual_worker_core_failure_and_cooperative_cleanup(
     worker_request: WorkerRequest,
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
     code: Code,
+    exception_class: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    worker_request = _attempt_request(worker_request)
+    caplog.set_level(logging.INFO, logger="utteran_gui.stage")
     monkeypatch.setenv("UTTERAN_PROFILE", "cpu")
     Path(worker_request.input_path).write_bytes(b"synthetic")
     client = core_peer(monkeypatch, mode)
     cancel = threading.Event()
 
     def progress(event: dict[str, Any]) -> None:
+        assert event["type"] != "diagnostic"
         if mode == "cancel" and event.get("stage") == "asr":
             cancel.set()
 
-    with pytest.raises(ProtocolError) as caught:
+    with pytest.raises(WorkerClientError) as caught:
         client.execute(worker_request, cancel=cancel, on_event=progress)
     assert caught.value.code == code
+    assert caught.value.child_exit_unconfirmed is (mode == "child_unconfirmed")
+    fields = _attempt_fields(caplog)
+    assert fields["returncode"] == (3 if mode == "child_unconfirmed" else 1)
+    assert fields["worker_terminal"] == code.value
+    observations = {entry["kind"]: entry for entry in fields["observations"]}
+    assert observations["worker_phase"] == {
+        "kind": "worker_phase",
+        "phase": "asr",
+        "failure": exception_class,
+    }
+    assert (
+        observations["worker_configuration"]["model_id_sha256"]
+        == hashlib.sha256(worker_request.context.asr_model.encode()).hexdigest()
+    )
+    assert "PRIVATE_PROMPT" not in str(fields) and worker_request.input_path not in str(fields)
     jobs = Path(worker_request.context.base_config["general"]["job_dir"])
     assert not list(jobs.rglob(".lock"))
 
@@ -393,3 +446,17 @@ def test_actual_worker_client_preserves_pre_accepted_rejection(
     assert events[0]["sequence"] == 1 and events[0]["code"] == code
     assert "PRIVATE_PROMPT" not in str(caught.value) + str(events) + caplog.text
     assert worker_request.input_path not in str(caught.value) + str(events) + caplog.text
+
+
+def test_diagnostic_event_privacy_and_parent_opt_in(
+    worker_request: WorkerRequest, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Simulate the launch environment of a parent without the diagnostic opt-in.
+    monkeypatch.setattr("utteran_gui.worker_client.DIAGNOSTICS_ENV", "UNUSED_TEST_OPT_IN")
+    monkeypatch.setenv("UTTERAN_WORKER_DIAGNOSTICS", "1")  # ambient value must not leak
+    worker_request = _attempt_request(worker_request)
+    caplog.set_level(logging.INFO, logger="utteran_gui.stage")
+    Path(worker_request.input_path).write_bytes(b"synthetic")
+    with pytest.raises(WorkerClientError, match="core_failure"):
+        core_peer(monkeypatch, "error").execute(worker_request)
+    assert _attempt_fields(caplog)["observations"] == "unavailable"
