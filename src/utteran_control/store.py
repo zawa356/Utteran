@@ -1521,6 +1521,15 @@ class ControlStore:
                 decision = decisions.get((operation_id, active.fencing_token)) if active else None
                 if active is not None and decision is None:
                     continue  # lease changed after observation; leave it to a later call
+                if (
+                    active is not None
+                    and active.launch == "confirmed"
+                    and flagged == R.RECOVERY_LAUNCH_UNCONFIRMED.value
+                ):
+                    # An executor confirmed the direct launch but could not prove a
+                    # descendant stopped. The direct PID's exit cannot clear that flag.
+                    required.append(operation_id)
+                    continue
                 if decision is not None and decision.outcome is Outcome.OWNER_ALIVE:
                     alive.append(operation_id)
                     continue

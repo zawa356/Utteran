@@ -149,6 +149,42 @@ def test_reads_never_create_the_store(client, tmp_path):
     }
 
 
+def test_interrupted_bootstrap_is_classified_without_touching_store(client, tmp_path):
+    path = tmp_path / "ws" / "worksets.sqlite3"
+    path.parent.mkdir()
+    path.touch()
+    response = client.get("/api/v1/worksets")
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert (error["code"], error["retryable"]) == ("store_initializing", True)
+    assert path.read_bytes() == b""
+
+    with pytest.raises(WorksetError) as exc:
+        WorksetStore(path, timeout=0).bootstrap("Synthetic")
+    assert (exc.value.code, exc.value.status, exc.value.retryable) == (
+        "store_incomplete",
+        409,
+        False,
+    )
+    assert path.read_bytes() == b""
+
+
+def test_version_zero_database_with_existing_data_is_not_treated_as_creator_pending(
+    client, tmp_path
+):
+    path = tmp_path / "ws" / "worksets.sqlite3"
+    path.parent.mkdir()
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE retained (value TEXT)")
+        db.execute("INSERT INTO retained VALUES ('synthetic')")
+    before = path.read_bytes()
+    response = client.get("/api/v1/worksets")
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert (error["code"], error["retryable"]) == ("store_schema_unsupported", False)
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize(
     "headers,status",
     [
@@ -990,10 +1026,33 @@ def test_worksets_modules_do_not_log_or_add_handlers():
         assert "logging" not in text and "print(" not in text and "FileHandler" not in text
 
 
-def test_gui_log_rotation_limits_are_unchanged():
-    text = (ROOT / "src/utteran_gui/logging_runtime.py").read_text(encoding="utf-8")
-    assert "RotatingFileHandler" in text and "backupCount=5" in text
-    assert "10 * 1024 * 1024" in text
+def test_gui_log_rotation_limits_are_unchanged(tmp_path, monkeypatch):
+    from logging.handlers import RotatingFileHandler
+
+    from utteran_gui import logging_runtime
+
+    root = logging.getLogger()
+    level = root.level
+    handlers = list(root.handlers)
+    monkeypatch.setattr(logging_runtime, "_STATUS", None)
+    monkeypatch.setattr(
+        logging_runtime,
+        "load_logging_settings",
+        lambda: logging_runtime.GuiLoggingSettings(tmp_path, False, 30, 100 * 1024**2, 1024**3),
+    )
+    try:
+        logging_runtime.configure_gui_logging(install_dir=tmp_path)
+        added = [handler for handler in root.handlers if handler not in handlers]
+        assert len(added) == 1
+        handler = added[0]
+        assert isinstance(handler, RotatingFileHandler)
+        assert handler.backupCount == 5 and handler.maxBytes == 10 * 1024 * 1024
+    finally:
+        root.setLevel(level)
+        for handler in root.handlers[:]:
+            if handler not in handlers:
+                root.removeHandler(handler)
+                handler.close()
 
 
 # ---- schema document -----------------------------------------------------------------------

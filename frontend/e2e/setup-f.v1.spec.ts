@@ -215,36 +215,71 @@ test("F-05 diarization needs a token and the agreement; without them nothing can
   await expect(app.getByTestId("fsetup-start")).toBeDisabled();
 });
 
-test("F-06 a first setup that succeeded while the setup page was closed still gets its defaults (server, once)", async ({ app, backend, request }) => {
-  trigger(backend.root, "hold-download");
-  await openSetup(app);
-  await detect(app);
-  await plan(app);
-  await startPlan(app);
-  await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", "running", { timeout: 20_000 });
-  // Unload the app while the child is still held. Section navigation keeps the
-  // AppCore polling, so it cannot simulate completing with the GUI closed.
-  const appUrl = app.url();
-  await app.goto("about:blank");
-  const { unlinkSync } = await import("node:fs");
-  unlinkSync(`${backend.root}/setup/hold-download`);
-  await expect.poll(async () => {
-    const list = (await (await request.get("/api/v1/setup-operations", { headers: AUTH })).json()) as { items: { status: string }[] };
-    return list.items[0]?.status;
-  }, { timeout: 20_000 }).toBe("succeeded");
-  expect(((await (await request.get("/api/v1/presets", { headers: AUTH })).json()) as { items: unknown[] }).items).toHaveLength(0);
-  await app.goto(appUrl);
-  await expect(app.getByTestId("app-ready")).toBeVisible();
-  // Still no defaults on the server: the first-run window recovers the success and finishes them.
-  await expect(app.getByTestId("fsetup-defaults-created")).toBeVisible();
-  await expect(app.getByTestId("fsetup-ready-yes")).toBeVisible();
-  await app.reload();
-  await expect(app.getByTestId("app-ready")).toBeVisible();
-  await normalShell(app);
-  await app.getByTestId("nav-setup").click();
-  await expect(app.getByTestId("setup-page")).toBeVisible();
-  await expect(app.getByTestId("fsetup-defaults-created")).toHaveCount(0); // read only, nothing more
-  expect(((await (await request.get("/api/v1/presets", { headers: AUTH })).json()) as { items: unknown[] }).items).toHaveLength(1);
+test.describe("first-run recovery after Setup succeeds", () => {
+  // The fixture's automatic Later handler can dismiss the recovered Done screen
+  // during a visibility assertion. Drive both first-run exits explicitly.
+  test.use({ keepFirstRun: true });
+
+  test("F-06 a first setup that succeeded while the setup page was closed still gets its defaults (server, once)", async ({ app, backend, request }) => {
+    const firstRun = app.locator('[data-first-run="wizard"]');
+    await firstRun.getByTestId("wizard-close").click();
+    await normalShell(app);
+    trigger(backend.root, "hold-download");
+    await openSetup(app);
+    await detect(app);
+    await plan(app);
+    await startPlan(app);
+    await expect(app.getByTestId("fsetup-operation")).toHaveAttribute("data-status", "running", { timeout: 20_000 });
+    // Unload the app while the child is still held. Section navigation keeps the
+    // AppCore polling, so it cannot simulate completing with the GUI closed.
+    const appUrl = app.url();
+    await app.goto("about:blank");
+    const { unlinkSync } = await import("node:fs");
+    unlinkSync(`${backend.root}/setup/hold-download`);
+    const read = async <T>(path: string): Promise<T> => {
+      const response = await request.get(`/api/v1/${path}`, { headers: AUTH });
+      expect(response.status()).toBe(200);
+      return await response.json() as T;
+    };
+    type Operation = { id: string; status: string };
+    type Defaults = { items: { id: string; revision: number }[] };
+    const listOperations = () => read<{ items: Operation[] }>("setup-operations");
+    await expect.poll(async () => (await listOperations()).items[0]?.status, { timeout: 20_000 }).toBe("succeeded");
+    const { items: completed } = await listOperations();
+    expect(completed).toHaveLength(1);
+    const defaultsPath = `setup-operations/${completed[0]!.id}/defaults`;
+    expect(await read(defaultsPath)).toMatchObject({ state: "pending", preset: null, policy: null });
+    expect((await read<Defaults>("presets")).items).toEqual([]);
+    expect((await read<Defaults>("execution-policies")).items).toEqual([]);
+
+    const setupWrites: string[] = [];
+    app.on("request", (r) => {
+      const { pathname } = new URL(r.url());
+      if (r.method() !== "GET" && pathname.startsWith("/api/v1/setup")) setupWrites.push(pathname);
+    });
+    await app.goto(appUrl);
+    await expect(app.getByTestId("app-ready")).toBeVisible();
+    await expect(firstRun.getByTestId("fsetup-defaults-created")).toBeVisible();
+    await expect(firstRun.getByTestId("fsetup-ready-yes")).toBeVisible();
+    const presets = (await read<Defaults>("presets")).items;
+    const policies = (await read<Defaults>("execution-policies")).items;
+    expect(presets).toHaveLength(1);
+    expect(policies).toHaveLength(1);
+    expect(await read(defaultsPath)).toMatchObject({ state: "created", preset: { id: presets[0]!.id, revision: presets[0]!.revision }, policy: { id: policies[0]!.id, revision: policies[0]!.revision } });
+
+    await firstRun.getByTestId("wizard-done").click();
+    await normalShell(app);
+    await app.reload();
+    await expect(app.getByTestId("app-ready")).toBeVisible();
+    await normalShell(app);
+    await app.getByTestId("nav-setup").click();
+    await expect(app.getByTestId("setup-page")).toBeVisible();
+    await expect(app.getByTestId("fsetup-defaults-created")).toHaveCount(0);
+    expect((await read<Defaults>("presets")).items).toEqual(presets);
+    expect((await read<Defaults>("execution-policies")).items).toEqual(policies);
+    // Recovery may apply the approved defaults. It may not plan, approve or start again.
+    expect(setupWrites).toEqual([`/api/v1/${defaultsPath}`]);
+  });
 });
 
 test("F-07 (#95 review P2) plan A finished → plan B is approved and started with its own plan, approval and keys", async ({ app }) => {

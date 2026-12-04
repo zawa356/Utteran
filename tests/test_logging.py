@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from utteran.asr.whisper_cpp import _run_process
+from utteran.errors import BackendUnavailableError
 from utteran.logging import (
     clean_logs,
     close_runtime_logging,
@@ -101,6 +104,24 @@ def test_raw_subprocess_output_is_opt_in_and_redacted(tmp_path: Path) -> None:
     content = path.read_text(encoding="utf-8")
     assert "hf_rawsecret" not in content
     assert "hf_****" in content
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_raw_log_write_failure_preserves_native_result(tmp_path: Path, exit_code: int) -> None:
+    runtime = configure_runtime_logging(log_dir=tmp_path, raw_enabled=True, command="test")
+    (runtime.log_dir / "raw").write_text("obstructed", encoding="utf-8")
+    command = [sys.executable, "-c", f"raise SystemExit({exit_code})"]
+    try:
+        with execution_context("job-one"):
+            if exit_code:
+                with pytest.raises(BackendUnavailableError, match="exit=7"):
+                    _run_process(command, "cpu", None, None)
+            else:
+                assert _run_process(command, "cpu", None, None) == ""
+    finally:
+        close_runtime_logging()
+    assert runtime.cli_log is not None
+    assert "raw_subprocess_log_unavailable" in runtime.cli_log.read_text(encoding="utf-8")
 
 
 def test_cleanup_applies_age_and_separate_capacity_limits(tmp_path: Path) -> None:

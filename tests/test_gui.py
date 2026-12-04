@@ -8,8 +8,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import pytest
 from fastapi.testclient import TestClient
 
 from utteran_gui import __version__
@@ -1085,6 +1086,73 @@ def test_job_manager_cancel_uses_injected_tree_killer(tmp_path: Path) -> None:
     assert killed == [12345]
     assert final["status"] == "cancelled"
     assert final["exit_code"] == 130
+
+
+@pytest.mark.parametrize("failed_stage", ["stdout", "stderr", "wait"])
+def test_legacy_supervision_fault_retains_queue_until_child_exit(
+    tmp_path: Path, failed_stage: str
+) -> None:
+    from utteran_gui.operation_queue import OperationQueue
+
+    _create_profile(tmp_path, "cuda")
+    process = FakeProcess()
+    stop_requested = threading.Event()
+    following_started = threading.Event()
+    queue = OperationQueue()
+    synthetic_secret = "hf_" + "S" * 34
+
+    def broken_stream():
+        yield from ()
+        raise OSError(synthetic_secret)
+
+    class WaitFaultProcess(FakeProcess):
+        def wait(self, timeout: float | None = None) -> int:
+            if timeout is None:
+                raise OSError(synthetic_secret)
+            return super().wait(timeout)
+
+    if failed_stage == "stdout":
+        process.stdout = broken_stream()  # type: ignore[assignment]
+    elif failed_stage == "stderr":
+        process.stderr = broken_stream()
+    else:
+        process = WaitFaultProcess()
+
+    def following() -> Literal["completed"]:
+        following_started.set()
+        return "completed"
+
+    manager = JobManager(
+        CliAdapter(tmp_path),
+        operation_queue=queue,
+        popen_factory=lambda *args, **kwargs: process,  # type: ignore[arg-type]
+        tree_killer=lambda _: stop_requested.set(),
+    )
+    job = manager.start(
+        TranscriptionOptions(
+            input_path="in.wav",
+            output_dir="out",
+            profile="cuda",
+            asr_backend="faster-whisper",
+            asr_model="large-v3-turbo",
+            asr_device="cuda:0",
+            diarization_enabled=False,
+        )
+    )
+    job_id = str(job["id"])
+    queue.submit("following", kind="test", label="test", runner=following, canceller=lambda: None)
+    try:
+        assert stop_requested.wait(3)
+        assert manager.snapshot(job_id)["status"] == queue.snapshot(job_id)["status"] == "running"
+        assert queue.snapshot("following")["status"] == "waiting"
+    finally:
+        process.returncode = 0
+        process.finished.set()
+    assert following_started.wait(3)
+    final = manager.snapshot(job_id)
+    assert final["status"] == queue.snapshot(job_id)["status"] == "failed"
+    assert any(event.get("error_type") == f"{failed_stage}_failed" for event in final["events"])
+    assert synthetic_secret not in json.dumps(final)
 
 
 class FakeWizardProcess:

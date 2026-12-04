@@ -36,6 +36,7 @@ from utteran_settings.inheritance import safe_contract_issues
 
 T = TypeVar("T")
 _JOB_ID = re.compile(r"job_[0-9a-f]{32}")
+_ATTEMPT_ID = re.compile(r"att_[0-9a-f]{32}")
 _ITEM_ID = re.compile(r"qi_[0-9a-f]{32}")
 
 
@@ -173,6 +174,37 @@ def register_job_routes(app: FastAPI, runtime: JobRuntime) -> None:
         identifier = job_id_of(job_id)
         job = await call(lambda: parts()[0].get_job(identifier))
         return json(200, job.to_wire(), {"ETag": f'"{job.revision}"'})
+
+    @app.post("/jobs/{job_id}/log-folder")
+    async def job_log_folder(job_id: str, request: Request) -> Response:
+        from utteran_gui.log_locations import find_job_log, open_log_folder
+        from utteran_gui.logging_runtime import active_gui_log_dir
+
+        identifier = job_id_of(job_id)
+        requested = request.query_params.get("attempt_id")
+        if requested is not None and not _ATTEMPT_ID.fullmatch(requested):
+            raise JobApiError("resource_not_found", 404)
+
+        def locate() -> dict[str, Any]:
+            job = parts()[0].get_job(identifier)
+            attempts = {attempt.id for attempt in job.attempts}
+            if requested is not None and requested not in attempts:
+                raise JobApiError("resource_not_found", 404)
+            attempt_id = requested or (job.attempts[-1].id if attempts else None)
+            root = active_gui_log_dir()
+            location = None if root is None else find_job_log(root, identifier, attempt_id)
+            file = None if location is None else location.file
+            opened = bool(file is not None and root is not None and open_log_folder(root))
+            return {
+                "schema_version": 1,
+                "job_id": identifier,
+                "attempt_id": attempt_id,
+                "file": file,
+                "opened": opened,
+                "worker_recorded": bool(location is not None and location.worker_recorded),
+            }
+
+        return json(200, await call(locate), {"Cache-Control": "no-store"})
 
     def history(store: Any) -> Any:
         # Layout v7 only (HistoryControlStore). Older layouts refuse, never pretend.

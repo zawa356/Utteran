@@ -811,6 +811,7 @@ def test_launcher_command_environment_and_cleanup(settings, tmp_path, profile_cl
         (BridgeReadError("bridge_stdout_limit"), "smoke_output_limit"),
         (BridgeReadError("bridge_stderr_limit"), "smoke_output_limit"),
         (BridgeReadError("bridge_unavailable"), "smoke_unavailable"),
+        (BridgeReadError("bridge_unavailable", returncode=3), "child_exit_unconfirmed"),
         (subprocess.TimeoutExpired("PRIVATE", 1), "smoke_timeout"),
         (b'{"schema_version":1,"outcome":"PRIVATE","evidence":"none"}', "smoke_invalid"),
         (b"not json PRIVATE", "smoke_invalid"),

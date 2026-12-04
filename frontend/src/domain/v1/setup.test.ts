@@ -107,6 +107,7 @@ function fakeReport(opId: string, attemptId: string | null, extra: Partial<Setup
 }
 
 class FakeSetup implements SetupApi {
+  async openLogFolder(): Promise<string> { return ""; }
   reports: { id: string; attempt: string | null }[] = [];
   reportFails = 0;
   reportWait: Promise<void> | null = null;

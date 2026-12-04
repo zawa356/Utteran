@@ -7,6 +7,7 @@ import { bootSetup } from "./bootSetup";
 import ConfigCard from "./ConfigCard.vue";
 import MachineCard from "./MachineCard.vue";
 import RecoveryError from "./RecoveryError.vue";
+import SetupLogHistory from "./SetupLogHistory.vue";
 import SetupWizard from "./SetupWizard.vue";
 import { useSetupText } from "./useSetupText";
 
@@ -58,6 +59,7 @@ onMounted(() => bootSetup(core));
         <ConfigCard @setup="openWizard" @verify="openWizard" />
         <MachineCard />
       </div>
+      <SetupLogHistory />
     </section>
   </div>
 </template>

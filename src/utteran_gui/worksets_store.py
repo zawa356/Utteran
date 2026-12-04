@@ -55,7 +55,7 @@ from utteran_settings.errors import SettingsError
 STORE_VERSION = 1
 MAX_REPLAYS = 64
 Mode = Literal["normal", "expert"]
-_RETRYABLE = frozenset({"store_busy", "store_unavailable"})
+_RETRYABLE = frozenset({"store_busy", "store_initializing", "store_unavailable"})
 _CREATOR_POLL_SECONDS = 0.02
 
 
@@ -191,7 +191,7 @@ class WorksetStore:
                 except _CreatorPending:
                     pass
                 if time.monotonic() >= deadline:
-                    raise WorksetError("store_schema_unsupported", retryable=False)
+                    raise WorksetError("store_incomplete", 409, retryable=False)
                 time.sleep(_CREATOR_POLL_SECONDS)
         except (sqlite3.Error, OSError) as exc:
             raise _storage_error(exc) from None
@@ -203,7 +203,11 @@ class WorksetStore:
                 self._create_schema(db)
                 version = STORE_VERSION
             if version == 0:
-                raise _CreatorPending
+                if db.execute("PRAGMA page_count").fetchone()[0] == 0:
+                    raise _CreatorPending
+                # An empty file has no read snapshot yet. The creator can commit
+                # between these pragmas; once pages exist re-read the version.
+                version = db.execute("PRAGMA user_version").fetchone()[0]
             if version != STORE_VERSION:
                 raise WorksetError("store_schema_unsupported", retryable=False)
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -267,7 +271,11 @@ class WorksetStore:
     @contextmanager
     def _open(self, *, write: bool) -> Iterator[sqlite3.Connection]:
         if self._secret is None:
-            self._verify()
+            try:
+                self._verify()
+            except _CreatorPending:
+                # An empty file may belong to a creator that has not yet committed.
+                raise WorksetError("store_initializing") from None
         with self._transaction(write=write) as db:
             if db.execute("PRAGMA user_version").fetchone()[0] != STORE_VERSION:
                 raise WorksetError("store_schema_unsupported", retryable=False)

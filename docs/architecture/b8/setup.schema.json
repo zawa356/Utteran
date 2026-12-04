@@ -1378,7 +1378,7 @@
         "file": {
           "anyOf": [
             {
-              "pattern": "^logs/setup/setup_[0-9a-f]{32}\\.jsonl$",
+              "pattern": "^logs/setup/setup_[0-9a-f]{32}(?:\\.1)?\\.jsonl$",
               "type": "string"
             },
             {

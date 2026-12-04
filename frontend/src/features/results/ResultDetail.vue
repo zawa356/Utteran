@@ -6,6 +6,7 @@ import { useCodeText } from "../../composables/v1";
 import type { JobV1 } from "../../api/v1Resources";
 import type { LogicalJob } from "../../domain/v1/logicalJobs";
 import { canRerun } from "../../domain/v1/batchJobs";
+import V1JobLog from "../transcribe/V1JobLog.vue";
 import V1Artifacts from "../transcribe/V1Artifacts.vue";
 
 /**
@@ -97,6 +98,7 @@ function plan(attempt: JobV1): void {
           </div>
           <div class="text-body-small">{{ t("results.timestamps", { created: attempt.createdAt, updated: attempt.updatedAt }) }}</div>
           <div v-if="attempt.retryOf" class="text-body-small">{{ t("results.retryOf") }} {{ attempt.retryOf }}</div>
+          <V1JobLog :job="attempt" />
           <div v-if="attempt.rerunOf" class="text-body-small">{{ t("results.rerunOf") }} {{ attempt.rerunOf }}</div>
         </li>
       </ul>

@@ -57,6 +57,10 @@ class BackendUnavailableError(DependencyError):
     """Raised when a selected inference backend is not installed."""
 
 
+class ChildExitUnconfirmedError(BackendUnavailableError):
+    """A subprocess may still be active; the worker must surface uncertain ownership."""
+
+
 class ModelNotFoundError(DependencyError):
     """Raised when a requested model is unavailable locally."""
 

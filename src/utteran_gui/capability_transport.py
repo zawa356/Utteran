@@ -65,8 +65,9 @@ _ENVIRONMENT = frozenset(
 class BridgeReadError(CliError):
     """Only a fixed allowlisted code; never carries child output or request text."""
 
-    def __init__(self, code: ReasonCode) -> None:
+    def __init__(self, code: ReasonCode, *, returncode: int | None = None) -> None:
         self.code = code
+        self.returncode = returncode
         super().__init__(code)
 
 
@@ -219,7 +220,7 @@ def read_bridge(
         if not failures.empty():
             raise BridgeReadError(failures.get_nowait())
         if child.returncode != 0:
-            raise BridgeReadError("bridge_unavailable")
+            raise BridgeReadError("bridge_unavailable", returncode=child.returncode)
         return subprocess.CompletedProcess(command, child.returncode, bytes(output), b"")
     except BridgeReadError:
         raise
