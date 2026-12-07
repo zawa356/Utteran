@@ -294,6 +294,35 @@ def test_capability_smoke_unconfirmed_descendant_keeps_slot_across_recovery(
     assert restarted.active_job() is not None
 
 
+@pytest.mark.parametrize("raised", [False, True])
+def test_capability_smoke_native_abort_exit_is_an_ordinary_failure(
+    tmp_path: Path, raised: bool
+) -> None:
+    # H2-A review: MSVC abort()/GGML_ABORT exit with 3 on Windows. Without the child's
+    # own unconfirmed report, it must fail and release the shared slot, not wedge it.
+    from utteran_gui.setup_executor import ChildOutputError
+
+    class AbortWorld(SmokeWorld):
+        def run(self, argv, **kwargs):
+            result = super().run(argv, **kwargs)
+            if argv[-2:] == ["utteran.capabilities.smoke", "run"]:
+                if raised:
+                    raise ChildOutputError(3)
+                return ChildResult(3, None)
+            return result
+
+    world = AbortWorld(tmp_path, "internal_error")
+    world.install("cpu")
+    _model_ok(world, TURBO)
+    store = make_store(tmp_path / "ops.sqlite3")
+    op = queued_setup(store, world, verify_request()).body["id"]
+    _run(store, world)
+    view = store.get_setup(op)
+    assert view.status == "failed"
+    assert view.recovery_required is None
+    assert store.active_job() is None
+
+
 @pytest.mark.parametrize(
     ("outcome", "reason"),
     [

@@ -18,7 +18,10 @@ watch(selectedAttempt, () => { file.value = null; phase.value = "idle"; });
 async function load(): Promise<void> {
   phase.value = "loading";
   try {
-    operations.value = (await setup.logOperations()).filter(operation => operation.attempts.length > 0);
+    // Newest first: the operation to diagnose is usually the latest one.
+    operations.value = (await setup.logOperations())
+      .filter(operation => operation.attempts.length > 0)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     if (!selected.value) selectedId.value = operations.value[0]?.id ?? "";
     phase.value = "idle";
   } catch {

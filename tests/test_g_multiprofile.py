@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
+import signal
 import subprocess
 import sys
 import threading
@@ -14,7 +17,12 @@ from test_f_setup import asr_settings
 from utteran.asr.whisper_cpp import _observe_wav, _private_route, _run_process
 from utteran.diagnostics import capture_diagnostics
 from utteran.diarization import community
-from utteran.errors import BackendUnavailableError, ChildExitUnconfirmedError, ModelNotFoundError
+from utteran.errors import (
+    BackendUnavailableError,
+    CancelledError,
+    ChildExitUnconfirmedError,
+    ModelNotFoundError,
+)
 from utteran.pipeline import BackendPool
 from utteran.types import CancelToken
 from utteran_contracts import ProcessingSettings
@@ -304,6 +312,88 @@ def test_native_stalled_pipe_after_child_exit_requires_recovery(monkeypatch):
         release.set()
     assert observations[-1].status == "stderr_drain_timeout"
     assert observations[-1].returncode == 0
+
+
+def test_native_unconfirmed_exit_is_the_last_native_record(monkeypatch):
+    def unconfirmed(_process):
+        raise ChildExitUnconfirmedError("synthetic")
+
+    monkeypatch.setattr("utteran.asr.whisper_cpp._terminate_tree", unconfirmed)
+    cancel = CancelToken()
+    cancel.cancel()
+    observations = []
+    try:
+        with (
+            capture_diagnostics(observations.append),
+            pytest.raises(ChildExitUnconfirmedError),
+        ):
+            _run_process([sys.executable, "-c", "import time; time.sleep(30)"], "cpu", None, cancel)
+    finally:
+        monkeypatch.undo()
+    # Consumers keep the last native record: a later "cancelled" must not hide it.
+    assert [item.status for item in observations] == ["child_exit_unconfirmed"]
+
+
+def test_native_cancel_from_progress_callback_is_recorded_as_cancelled():
+    cancel = CancelToken()
+
+    def progress(_event):
+        cancel.cancel()
+        cancel.raise_if_cancelled()
+
+    script = (
+        "import sys, time; sys.stderr.write('progress = 10%\\n'); "
+        "sys.stderr.flush(); time.sleep(30)"
+    )
+    observations = []
+    with capture_diagnostics(observations.append), pytest.raises(CancelledError):
+        _run_process([sys.executable, "-c", script], "cpu", progress, cancel)
+    assert observations[-1].status == "cancelled"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal check of the descendant")
+def test_native_stdin_failure_after_exit_still_requires_pipe_close(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "utteran.capabilities.fingerprints.windows_display_adapter",
+        lambda: ("Synthetic GPU", "PCI\\VEN_8086", "0"),
+    )
+    monkeypatch.setattr("utteran.asr.whisper_cpp.resolve_runtime_library_dirs", lambda _: ())
+    monkeypatch.setattr("utteran.asr.whisper_cpp._PIPE_DRAIN_TIMEOUT", 0.5)
+    marker = tmp_path / "descendant.pid"
+    # The child closes stdin, leaves a descendant holding the inherited stderr, and exits.
+    script = (
+        "import subprocess, sys; sys.stdin.close(); "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL); "
+        f"open({str(marker)!r}, 'w').write(str(p.pid)); raise SystemExit(7)"
+    )
+    real_popen = subprocess.Popen
+
+    def launch(command, **kwargs):
+        process = real_popen([command[0], "-c", script], **kwargs)
+        process.wait(timeout=10)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    observations = []
+    try:
+        with (
+            capture_diagnostics(observations.append),
+            pytest.raises(ChildExitUnconfirmedError, match="pipes did not close"),
+        ):
+            _run_process(
+                [sys.executable, "--prompt", "x" * 200_000],
+                "vulkan",
+                None,
+                None,
+                private_cwd=tmp_path,
+            )
+    finally:
+        if marker.exists():
+            with contextlib.suppress(OSError):
+                os.kill(int(marker.read_text()), signal.SIGKILL)
+    assert observations[-1].status == "stderr_drain_timeout"
+    assert observations[-1].returncode == 7
 
 
 def test_offline_pinned_assets_reject_missing_and_modified_components(tmp_path, monkeypatch):

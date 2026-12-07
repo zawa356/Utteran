@@ -850,7 +850,9 @@ def _run_process(
             if cancel is not None and cancel.is_cancelled:
                 failure = "cancelled"
                 raise CancelledError
-            if writer_done.is_set() and writer_failed.is_set():
+            if writer_done.is_set() and writer_failed.is_set() and process.poll() is None:
+                # The live child is stopped in ``finally``. After the child exited, the
+                # same pipe-drain proof as a normal exit applies below (H1-03).
                 failure = "stdin_write_failed"
                 raise BackendUnavailableError("native stdin write failed")
             if process.poll() is not None:
@@ -897,6 +899,10 @@ def _run_process(
             percent = parse_progress(line)
             if percent is not None and progress is not None:
                 progress(ProgressEvent("asr", percent, 100, "whisper.cpp文字起こし中"))
+    except CancelledError:
+        # A cancel raised by the progress callback is still a cancel.
+        failure = failure or "cancelled"
+        raise
     except BaseException:
         failure = failure or "failed"
         raise
@@ -911,6 +917,8 @@ def _run_process(
                     "".join(captured) if private_cwd is not None else "", variant, None
                 ).model_copy(update={"status": "child_exit_unconfirmed"})
             )
+            # Consumers keep the last record per kind: do not overwrite this one.
+            failure = None
             raise
         finally:
             if failure is not None:

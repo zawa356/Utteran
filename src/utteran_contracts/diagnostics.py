@@ -9,7 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from utteran_contracts.engines import NativeVariant
 
 DIAGNOSTICS_ENV = "UTTERAN_WORKER_DIAGNOSTICS"
-WORKER_CHILD_EXIT_UNCONFIRMED = 3
+# Reserved exit evidence that a child could not confirm its own descendants exited.
+# It must not collide with codes a crash produces on its own, or an ordinary native
+# crash would hold the shared heavy slot for good: 0-2 (Python), 3 (MSVC abort(),
+# std::terminate, os.abort on Windows), 64-78 (sysexits), 120 (Python flush at exit),
+# 126+ (shell conventions, 128+N signals).
+WORKER_CHILD_EXIT_UNCONFIRMED = 86
 
 Count = Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
 ExitCode = Annotated[int, Field(strict=True, ge=-(2**31), le=2**32 - 1)]

@@ -99,11 +99,16 @@ class _AttemptDiagnostic:
     stderr_read_failed: bool = False
     child_exit_unconfirmed: bool = False
     descendants_unverified: bool = False
+    diagnostics_dropped: int = 0
+    parent_timeout: str = "none"
 
     def observe(self, observation: Diagnostic) -> None:
+        # Counted for the public sequence even when dropped below.
         self.event_count += 1
-        if self.event_count > _MAX_DIAGNOSTIC_EVENTS:
-            raise WorkerClientError(WorkerErrorCode.OVERSIZED_MESSAGE)
+        if self.event_count > _MAX_DIAGNOSTIC_EVENTS and observation.kind in self.observations:
+            # Bounded by kind already. Excess diagnostics must not replace the worker's
+            # own terminal error (H1-01): count them, keep the latest of each kind.
+            self.diagnostics_dropped += 1
         self.observations[observation.kind] = observation
         if (
             isinstance(observation, (NativeDiagnostic, FFmpegDiagnostic))
@@ -155,6 +160,8 @@ class _AttemptDiagnostic:
             stderr_read_failed=self.stderr_read_failed,
             child_exit_unconfirmed=self.child_exit_unconfirmed,
             descendants_unverified=self.descendants_unverified,
+            parent_timeout=self.parent_timeout,
+            diagnostics_over_limit=self.diagnostics_dropped,
             observations=(
                 [item.model_dump(mode="json") for item in self.observations.values()]
                 or "unavailable"
@@ -476,6 +483,7 @@ class WorkerClient:
                     and now - started > deadline_seconds
                 ):
                     timed_out = WorkerErrorCode.PROCESS_TIMEOUT
+                    diagnostic.parent_timeout = timed_out.value
                 if (
                     timed_out is None
                     and not validated
@@ -483,6 +491,7 @@ class WorkerClient:
                     and now - validation_started > validation_timeout
                 ):
                     timed_out = WorkerErrorCode.VALIDATION_TIMEOUT
+                    diagnostic.parent_timeout = timed_out.value
                 if (
                     state.terminal is None
                     and not state.cancel_sent

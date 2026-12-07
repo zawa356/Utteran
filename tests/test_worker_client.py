@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from utteran_contracts.diagnostics import WORKER_CHILD_EXIT_UNCONFIRMED
 from utteran_contracts.worker import WorkerErrorCode as Code
 from utteran_contracts.worker import WorkerRequest
 from utteran_contracts.worker_framing import ProtocolError
@@ -75,6 +76,51 @@ def test_subprocess_protocol_faults(
         client.execute(worker_request, handshake_timeout=0.5, io_timeout=0.5)
     assert caught.value.code == code
     assert "PRIVATE_PROMPT" not in str(caught.value) + caplog.text
+
+
+def test_native_abort_exit_code_is_an_ordinary_crash(
+    worker_request: WorkerRequest, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # MSVC abort()/GGML_ABORT exit with 3 on Windows; only the reserved code or the
+    # worker's own typed report may hold the shared slot for recovery.
+    caplog.set_level(logging.INFO, logger="utteran_gui.stage")
+    with pytest.raises(WorkerClientError) as caught:
+        peer(monkeypatch, "abort3").execute(_attempt_request(worker_request), io_timeout=5)
+    assert caught.value.code is Code.WORKER_CRASH
+    assert not caught.value.child_exit_unconfirmed
+    assert not caught.value.descendants_unverified
+    fields = _attempt_fields(caplog)
+    assert fields["returncode"] == 3 and fields["cleanup_faults"] == []
+
+
+def test_excess_diagnostics_keep_the_worker_terminal_error(
+    worker_request: WorkerRequest, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="utteran_gui.stage")
+    events: list[dict[str, Any]] = []
+    with pytest.raises(WorkerClientError) as caught:
+        peer(monkeypatch, "diagnostic_flood").execute(
+            _attempt_request(worker_request), on_event=events.append, io_timeout=5
+        )
+    assert caught.value.code is Code.CORE_FAILURE
+    # Private diagnostics never shift the public sequence.
+    assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
+    fields = _attempt_fields(caplog)
+    assert fields["worker_terminal"] == "core_failure"
+    assert fields["diagnostics_over_limit"] == 80 - 64
+
+
+def test_parent_validation_timeout_is_recorded(
+    worker_request: WorkerRequest, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="utteran_gui.stage")
+    with pytest.raises(WorkerClientError) as caught:
+        peer(monkeypatch, "validate_hang").execute(
+            _attempt_request(worker_request), validation_timeout=0.05, io_timeout=5
+        )
+    assert caught.value.code is Code.VALIDATION_TIMEOUT
+    fields = _attempt_fields(caplog)
+    assert fields["parent_timeout"] == "validation_timeout" and fields["cancel_sent"]
 
 
 def test_success_exit_and_private_artifact_verification(
@@ -305,7 +351,9 @@ def test_actual_worker_core_failure_and_cooperative_cleanup(
     assert caught.value.code == code
     assert caught.value.child_exit_unconfirmed is (mode == "child_unconfirmed")
     fields = _attempt_fields(caplog)
-    assert fields["returncode"] == (3 if mode == "child_unconfirmed" else 1)
+    assert fields["returncode"] == (
+        WORKER_CHILD_EXIT_UNCONFIRMED if mode == "child_unconfirmed" else 1
+    )
     assert fields["worker_terminal"] == code.value
     observations = {entry["kind"]: entry for entry in fields["observations"]}
     assert observations["worker_phase"] == {

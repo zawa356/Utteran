@@ -70,14 +70,35 @@ F-06だけが既存 `keepFirstRun` fixtureを利用し、初回の「後で」�
 - 子孫終了を証明できない場合、直接のWorker／Setup子PIDが消失しても、再起動時に `recovery_launch_unconfirmed` を維持する。安全な証明のない強制解除手段は提供されていない。実機で該当する場合は **BLOCKED** と記録し、DBやキューを変更せずオーナーへ引き継ぐ。
 - Windows IntelのVulkan/XPU実処理、WebView2からのファイルマネージャー操作、継承ACL・複数プロセスでログを共有したときの回転、および実機のFFmpeg・モデル・DLLは **NOT_RUN**。候補と資産の差分がある場合、メタデータidentityだけでファイルの同一内容を認定しない。
 
+## 独立レビュー追補（2026-12-07）
+
+#107の候補 `5c3f699` に対し、サブエージェント5体が領域別に読取専用で独立レビューした。対象はWorker／IPC、Core／native／FFmpeg、Setup／dispatcher／復旧、GUIログ導線／作業セット／F-06、機密保護／網羅性。統合と修正はメイン担当。機密保護、GUIログ導線、作業セット、F-06に確認済みの欠陥はなかった。F-06は、弱体化（timeout延長・retry・skip・assertion削除）がないこと、復元中の自動「後で」が原因であることをコードで再確認した。確認済みの欠陥は次のとおりで、いずれも修正前FAIL・修正後PASSの回帰試験を追加した。
+
+| 指摘 | 欠陥 | 修正 | 回帰試験 |
+|---|---|---|---|
+| H1-01/23 | 子孫回収未確認の予約終了値が3だった。WindowsのMSVC `abort()`（GGML_ABORT、`std::terminate`）も3を返すため、通常のnative異常終了で共有heavy枠が再起動後も保留されたままになる（Setup smoke、Worker） | 予約値をPython・`abort()`・sysexits・シェル慣習・シグナルと重ならない86へ変更（既存CLIもモデル系エラーで3を使う。[b2互換表](../b2/compatibility.md)）。回収未確認の判定条件は変えない | `test_capability_smoke_native_abort_exit_is_an_ordinary_failure`（2件）、`test_native_abort_exit_code_is_an_ordinary_crash` |
+| H1-21 | legacyで直接の子が終了した後、stdoutを保持した子孫が残ると、取消も効かずジョブと枠が保持され続ける | 枠はEOFまで保持したまま、CLI自身のPOSIXプロセスグループを停止する。Windowsは親終了後に木を限定して停止する手段がないため、待機を継続し、GUI終了時のJob Objectで終了する | `test_legacy_descendant_holding_stdout_does_not_hold_queue_forever` |
+| H1-01 | 診断が件数上限64を超えると、Workerの終端エラーが `oversized_message` に置き換わる | 種別ごとの最新を保持し、超過数を `diagnostics_over_limit` に記録 | `test_excess_diagnostics_keep_the_worker_terminal_error` |
+| H1-01 | 親の処理・検証期限による取消が試行ログに残らない | `parent_timeout` に固定コードを記録 | `test_parent_validation_timeout_is_recorded` |
+| H1-03 | native終了未確認の記録が後続の取消／失敗記録で上書きされる。進捗コールバック経由の取消を失敗と分類する。子の終了後のstdin書込失敗でパイプ閉鎖の確認を省く | 未確認記録を最後に残す。取消を取消と分類。終了後は通常終了と同じパイプ確認を適用し、閉じなければ回収未確認 | `test_native_unconfirmed_exit_is_the_last_native_record` ほか2件 |
+| H1-05 | Setupログ履歴が最も古い操作を既定選択する | 作成日時の新しい順に表示 | フロントエンド `logFolder.test.ts`（ジョブ・Setupのログ応答の固定名、他試行・他操作・パス・回転範囲外の拒否、13件） |
+
+レビューで挙がった未修正の懸念（いずれも再現なし、または後段で扱う）:
+
+- WindowsでGUIが `app.log` を読む間に回転が重なると、その1行の書込が失われる可能性がある。過去の実行が別のログフォルダ（startup fallback等）に書いた場合、現在のフォルダにないため「記録なし」と表示される。H2-Bで確認する。
+- Setupのログフォルダを開けなかった場合、履歴画面に相対ファイル名が出ない（失敗詳細では表示される）。H3の文言・導線整理で扱う。
+- FFmpegの実ジョブ時の非ゼロ終了は、起動不能とデコード失敗を区別せず `decode_failed` とする。起動不能は入場時の `-version` 検査で別に分類される。
+- `vad_min_speech_ms` / `vad_min_silence_ms` は未記録（unknown）。native stderr読取の障害、または直接の子の終了後で排出確認前の取消は、Worker側の木の回収で扱う（コア単体では子孫の終了を確認しない）。
+- 実ジョブのXPU到達を証明する型付き診断はない（H2-B手順4）。
+
 ## H2-B Windows Intel 限定検証
 
 判定は **NOT_RUN**。2026-12-01の既存rootではSetupとreadinessがPASS、GUIジョブがFAIL。独立Worker診断では期待経路 Vulkan/Vulkan、観測 unknown/unknown、双方のmarker数0で、音声変換は通過した。GUI失敗との同一性とGPU実経路は未確定。 [#104](https://github.com/zawa356/Utteran/issues/104) · [#22](https://github.com/zawa356/Utteran/issues/22)
 
-1. H2-A DraftのオーナーレビューとH2-Bの着手指示を待つ。候補の最終SHA、0.1.74、リポジトリorigin、GUIとIntel profileが同じ候補由来であることを確認する。Windowsで起動する前に旧GUIおよび同じrootを使う処理が停止していることを確認する。
-2. 既存の検証用rootと通常の `TEMP`/`TMP` を使う。既存profileのlock・実行元、モデルとnativeバイナリの復元可能な識別情報を記録する。候補への同期が必要な場合は、既存の[同期と起動元確認手順](../ui3/setup-diagnostics.md#64-profile-と-gui-環境を新コードへ同期正規手順)に沿って対象Intel profileとGUI環境だけをlocked同期する。両環境のPythonで `-I -B tools/check_runtime_origin.py --role gui|profile --expect-root <checkout>`（実行環境に応じて片方のrole）を実行し、`ok=true`、候補の `expected_head` と `trees` のSHA、診断revision 4を確認する。結果が一致しなければ再現を開始しない。
+1. H2-A DraftのオーナーレビューとH2-Bの着手指示を待つ。候補の最終SHA、0.1.74、リポジトリorigin、GUIとIntel profileが同じ候補由来であることを確認する。Windowsで起動する前に旧GUIおよび同じrootを使う処理が停止していることを確認する。既存のroot、DB、共有キュー、profile、モデル、成果物は削除・初期化・移動・手動編集しない。異常があっても状態を変更せず記録し、オーナーへ引き継ぐ。
+2. 既存の検証用rootと通常の `TEMP`/`TMP` を使う。既存profileのlock・実行元、モデルとnativeバイナリの復元可能な識別情報を記録し、候補のlockと差分があるかを `uv lock --check` 相当の手順と既存の識別情報で照合する。差分は同期前に記録する。候補への同期が必要な場合は、既存の[同期と起動元確認手順](../ui3/setup-diagnostics.md#64-profile-と-gui-環境を新コードへ同期正規手順)に沿って対象Intel profileとGUI環境だけをlocked同期する。両環境のPythonで `-I -B tools/check_runtime_origin.py --role gui|profile --expect-root <checkout>`（実行環境に応じて片方のrole）を実行し、`ok=true`、候補の `expected_head` と `trees` のSHA、診断revision 4を確認する。結果が一致しなければ再現を開始しない。この起動元確認は検証担当者が候補の構成を固定するための事前確認であり、利用者向けの手順やDB抽出・Pythonの直接実行による診断の代替ではない。再現と診断はGUIの通常経路と画面のログ導線で行う。
 3. GUIから前回と同じIntel構成（Vulkan ASR、同じモデル・VAD・XPU話者分離・出力設定）を選ぶ。Setupの簡易試験とreadinessを確認し、操作ID・試行ID、選択ルート、検証結果を控える。共有キューの状態を確認し、必要なら利用者が明示操作で再開する。
-4. GUIの通常ジョブ経路で、同一の非機密fixtureを実行する。ジョブと試行を特定し、成功／失敗、成果物、XPU到達の証拠を記録する。公開面へ入力・本文・個人パス・生ログを貼らない。
+4. GUIの通常ジョブ経路で、同一の非機密fixtureを実行する。ジョブと試行を特定し、成功／失敗と成果物を記録する。話者分離のXPU到達は、H2-Aの型付き診断では設定値（`diarization_device`）と実行段階しか記録しないため証明できない。証拠がなければ「unknown」と記録し、到達したと判定しない。公開面へ入力・本文・個人パス・生ログを貼らない。
 5. 画面から該当試行のログフォルダを開く。Setupと実ジョブの実効設定、資産・runtime identity、音声前処理／VAD、nativeの終了値、期待／観測ルートとmarker数を照合する。記録なし・期限切れ・利用不能はその状態を記録する。失敗を再試行した場合は旧試行と新試行を区別し、履歴再読込後も照合する。
 6. 確認した事実と未知値を分けて #104/#22 に記録する。VAD無音、native未起動、プロセス異常、route証拠不足を区別し、根因を支持する証拠が揃った段階でH2-Cへ引き継ぐ。H6の総合受入は別途実施する。
 

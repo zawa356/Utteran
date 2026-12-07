@@ -21,6 +21,7 @@ from utteran_gui.processes import (
     PopenFactory,
     TreeKiller,
     build_popen_kwargs,
+    kill_orphaned_process_group,
     kill_process_tree,
 )
 from utteran_gui.security import mask_secrets, sanitize_json
@@ -72,6 +73,7 @@ class JobManager:
         self.cli = cli
         self._popen_factory = popen_factory or cast(PopenFactory, subprocess.Popen)
         self._tree_killer = tree_killer or kill_process_tree
+        self._orphan_killer = kill_orphaned_process_group
         self._stall_seconds = stall_seconds
         self.queue = operation_queue or OperationQueue()
         self._lock = threading.RLock()
@@ -196,6 +198,16 @@ class JobManager:
             if stdout_thread.is_alive():
                 supervision_failed = True
                 self._record_supervision_fault(job_id, "stdout_eof_unconfirmed")
+                # The CLI exited but a descendant still holds stdout. Keep the queue
+                # slot until EOF, and stop the CLI's own process group where the OS
+                # allows it, so a lingering descendant cannot hold the slot for good.
+                try:
+                    stopped = self._orphan_killer(process)
+                except Exception as exc:
+                    stopped = False
+                    self._record_supervision_fault(job_id, "descendant_stop_failed", exc=exc)
+                if not stopped:
+                    self._record_supervision_fault(job_id, "descendant_stop_unavailable")
                 stdout_thread.join()
         for stream in (process.stderr, process.stdout):
             if stream is not None:

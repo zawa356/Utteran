@@ -180,6 +180,24 @@ def kill_process_tree(process: subprocess.Popen[str]) -> None:
         return
 
 
+def kill_orphaned_process_group(process: subprocess.Popen[str]) -> bool:
+    """Stop descendants left in a reaped child's own POSIX process group.
+
+    ``kill_process_tree`` does nothing once the direct child exited, but a descendant
+    can still hold its pipes (H1-21). The group created by ``start_new_session`` keeps
+    the leader's PID reserved while any member lives. Windows has no per-tree primitive
+    after the parent exited; returns ``False`` there and the caller keeps waiting (the
+    GUI's kill-on-close Job Object ends the tree at shutdown).
+    """
+    if os.name == "nt" or process.poll() is None:
+        return False
+    killpg = cast(Callable[[int, int], None], getattr(os, "killpg"))  # noqa: B009
+    sigkill = cast(int, getattr(signal, "SIGKILL", signal.SIGTERM))
+    with suppress(ProcessLookupError):
+        killpg(process.pid, sigkill)
+    return True
+
+
 def _create_kill_on_close_job() -> int:
     """Create a Windows Job Object whose members die when the GUI handle closes."""
     if sys.platform != "win32":
