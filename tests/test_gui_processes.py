@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import platform
+import signal
 import subprocess
 import sys
 import time
@@ -251,6 +252,7 @@ def test_supervisor_closes_windows_job_even_if_kill_or_wait_fails(monkeypatch: A
     monkeypatch.setattr(processes, "_assign_process_to_job", lambda *_: None)
     handles: list[int] = []
     monkeypatch.setattr(processes, "_close_windows_handle", handles.append)
+    monkeypatch.setattr(processes, "_end_windows_job", lambda *_: None)
 
     def kill(_process):
         raise OSError("synthetic kill failure")
@@ -267,6 +269,78 @@ def test_supervisor_closes_windows_job_even_if_kill_or_wait_fails(monkeypatch: A
         supervisor.shutdown()
     assert handles == [42]
     assert supervisor.active_pids() == (42,)
+
+
+def _windows_supervisor(monkeypatch: Any) -> processes.ProcessSupervisor:
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(processes, "_create_kill_on_close_job", lambda: 42)
+    monkeypatch.setattr(processes, "_assign_process_to_job", lambda *_: None)
+    # The direct worker is already gone and no descendant holds a standard pipe.
+    gone = SimpleNamespace(pid=42, poll=lambda: 0, wait=lambda *, timeout: 0)
+    monkeypatch.setattr(processes.subprocess, "Popen", lambda *_, **__: gone)
+    supervisor = processes.ProcessSupervisor()
+    supervisor.popen(["test"])
+    return supervisor
+
+
+def test_windows_job_end_failure_is_not_descendant_exit(monkeypatch: Any) -> None:
+    # P2-1: a gone direct child plus a failed job end must not count as tree exit.
+    supervisor = _windows_supervisor(monkeypatch)
+    handles: list[int] = []
+    monkeypatch.setattr(processes, "_close_windows_handle", handles.append)
+
+    def still_active(_handle, _timeout):
+        raise TimeoutError("synthetic: job processes still active")
+
+    monkeypatch.setattr(processes, "_end_windows_job", still_active)
+    with pytest.raises(processes.DescendantExitUnconfirmed):
+        supervisor.shutdown()
+    assert supervisor.descendants_confirmed is False
+    assert handles == [42]  # the handle is still released
+
+
+def test_windows_close_failure_after_empty_job_is_reported(monkeypatch: Any) -> None:
+    supervisor = _windows_supervisor(monkeypatch)
+    monkeypatch.setattr(processes, "_end_windows_job", lambda *_: None)
+
+    def close(_handle):
+        raise OSError("synthetic CloseHandle failure")
+
+    monkeypatch.setattr(processes, "_close_windows_handle", close)
+    with pytest.raises(OSError, match="CloseHandle"):
+        supervisor.shutdown()
+    # The job was reported empty before the close: that remains the exit evidence.
+    assert supervisor.descendants_confirmed is True
+
+
+def test_windows_empty_job_confirms_descendants(monkeypatch: Any) -> None:
+    supervisor = _windows_supervisor(monkeypatch)
+    monkeypatch.setattr(processes, "_end_windows_job", lambda *_: None)
+    monkeypatch.setattr(processes, "_close_windows_handle", lambda _: None)
+    supervisor.shutdown()
+    assert supervisor.descendants_confirmed is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_process_group_gone_requires_an_empty_group(tmp_path: Path) -> None:
+    kwargs = processes.build_popen_kwargs(cwd=tmp_path, env=dict(os.environ))
+    marker = tmp_path / "descendant.pid"
+    script = (
+        "import subprocess, sys; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"open({str(marker)!r}, 'w').write(str(p.pid))"
+    )
+    leader = subprocess.Popen([sys.executable, "-c", script], **kwargs)
+    leader.wait(timeout=10)
+    try:
+        assert processes.process_group_gone(leader) is False  # a descendant remains
+    finally:
+        os.kill(int(marker.read_text()), signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while not processes.process_group_gone(leader):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
 
 
 def test_supervisor_keeps_unconfirmed_attachment_failure_tracked(monkeypatch: Any) -> None:

@@ -16,7 +16,7 @@ from typing import BinaryIO, cast
 
 from utteran_contracts.capabilities import ReasonCode
 from utteran_gui.cli import CliError
-from utteran_gui.processes import ProcessSupervisor, build_popen_kwargs
+from utteran_gui.processes import DescendantExitUnconfirmed, ProcessSupervisor, build_popen_kwargs
 
 STDOUT_LIMIT = 8 * 1024 * 1024
 STDERR_LIMIT = 64 * 1024
@@ -106,7 +106,11 @@ def _reap(supervisor: ProcessSupervisor, process: subprocess.Popen[bytes]) -> No
         killpg = cast(Callable[[int, int], None], getattr(os, "killpg"))  # noqa: B009
         with suppress(ProcessLookupError):
             killpg(process.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-    supervisor.shutdown(timeout=2.0)
+    try:
+        supervisor.shutdown(timeout=2.0)
+    except DescendantExitUnconfirmed:
+        # Same class as pipes still held after exit: never a clean bridge result.
+        raise BridgeReadError("bridge_io_error") from None
     if process.poll() is None:
         process.kill()
     try:

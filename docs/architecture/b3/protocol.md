@@ -146,7 +146,8 @@ DBで生成したjob/attempt IDで照合できる。公開DTO/SSEには診断を
 診断pipeが破損しても終了値から回収未確認を扱える。予約値はクラッシュ自体が生じる終了値と重ならない値とする。
 Windowsの`abort()`（GGML_ABORT等）が返す3を予約値にすると、通常のnative異常終了で共有枠が保留されたままになるため使わない。
 件数上限（64）を超えた診断は種別ごとの最新だけを保持して超過数を記録し、Workerの終端エラーを置き換えない。
-親が処理・検証期限で取消を送った場合は `parent_timeout` に固定コードを残す。親が確認できたWorker自身の終了と、内側の子の回収確認は別条件であり、
+親が処理・検証期限で取消を送った場合は `parent_timeout` に固定コードを残す。
+直接のWorkerの終了は子孫の終了を示さない。親は、POSIXではWorker自身のプロセスグループが空であること、Windowsでは試行ごとのJob Objectを終了して `ActiveProcesses` が0になったことを、子孫終了の証拠とする。証拠がなければ `descendants_unverified` としてrecovery_requiredを維持する（P2-1）。親が確認できたWorker自身の終了と、内側の子の回収確認は別条件であり、
 回収未確認はdispatcherがrecovery_requiredとして保持する。
 
 ## キャンセル・timeout

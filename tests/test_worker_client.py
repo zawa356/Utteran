@@ -93,6 +93,72 @@ def test_native_abort_exit_code_is_an_ordinary_crash(
     assert fields["returncode"] == 3 and fields["cleanup_faults"] == []
 
 
+def _windows_like_cleanup(monkeypatch: pytest.MonkeyPatch, *, job_empty: bool) -> None:
+    """No POSIX group proof (as on Windows); the job end decides descendant exit."""
+    from utteran_gui import processes, worker_client
+
+    monkeypatch.setattr(worker_client, "_end_posix_group", lambda _process: False)
+    real_shutdown = processes.ProcessSupervisor.shutdown
+
+    def shutdown(self: processes.ProcessSupervisor, *, timeout: float = 5.0) -> None:
+        real_shutdown(self, timeout=timeout)
+        if not job_empty:
+            raise processes.DescendantExitUnconfirmed()
+        self.descendants_confirmed = True
+
+    monkeypatch.setattr(processes.ProcessSupervisor, "shutdown", shutdown)
+
+
+@pytest.mark.parametrize("mode", ["error", "abort3"])
+def test_unproven_descendant_exit_after_worker_exit_requires_recovery(
+    worker_request: WorkerRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+) -> None:
+    # P2-1: the direct worker is gone and no descendant holds a standard pipe, but the
+    # job end failed: descendant exit is not proven, so recovery keeps the slot.
+    caplog.set_level(logging.INFO, logger="utteran_gui.stage")
+    _windows_like_cleanup(monkeypatch, job_empty=False)
+    with pytest.raises(WorkerClientError) as caught:
+        peer(monkeypatch, mode).execute(_attempt_request(worker_request), io_timeout=5)
+    assert caught.value.child_exit_unconfirmed and caught.value.descendants_unverified
+    assert "supervisor_job_exit" in _attempt_fields(caplog)["cleanup_faults"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "code"), [("error", Code.CORE_FAILURE), ("abort3", Code.WORKER_CRASH)]
+)
+def test_empty_job_after_worker_exit_is_an_ordinary_terminal(
+    worker_request: WorkerRequest, monkeypatch: pytest.MonkeyPatch, mode: str, code: Code
+) -> None:
+    _windows_like_cleanup(monkeypatch, job_empty=True)
+    with pytest.raises(WorkerClientError) as caught:
+        peer(monkeypatch, mode).execute(_attempt_request(worker_request), io_timeout=5)
+    assert caught.value.code is code
+    assert not caught.value.child_exit_unconfirmed
+    assert not caught.value.descendants_unverified
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_posix_group_check_failure_is_not_descendant_exit(
+    worker_request: WorkerRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from utteran_gui import worker_client
+
+    real_killpg = os.killpg
+
+    def killpg(pgid: int, sig: int) -> None:
+        if sig != 0:
+            raise PermissionError("synthetic group kill failure")
+        real_killpg(pgid, sig)
+
+    monkeypatch.setattr(worker_client.os, "killpg", killpg)
+    with pytest.raises(WorkerClientError) as caught:
+        peer(monkeypatch, "error").execute(_attempt_request(worker_request), io_timeout=5)
+    assert caught.value.child_exit_unconfirmed and caught.value.descendants_unverified
+
+
 def test_excess_diagnostics_keep_the_worker_terminal_error(
     worker_request: WorkerRequest, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -218,8 +218,37 @@ def _broken_factory(argv: list[str], **kwargs: Any) -> _BrokenStdout:
 
 def test_reader_failure_after_exit_is_a_confirmed_output_error(tmp_path: Path) -> None:
     error, spawned = run_child("print('x')", tmp_path, popen_factory=_broken_factory)
-    assert isinstance(error, ChildOutputError)
     assert spawned[0].poll() is not None
+    if sys.platform == "win32":
+        # P2-1: a failed reader is not an EOF, and Windows has no per-child group proof.
+        assert isinstance(error, ChildUnconfirmed) and error.descendants_unverified
+    else:
+        assert isinstance(error, ChildOutputError)  # the empty process group proves it
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_reader_failure_with_a_descendant_left_is_unconfirmed(tmp_path: Path) -> None:
+    # P2-1: the direct child exited and no descendant holds a standard pipe, but its
+    # process group is not empty. A reader error must not count as descendant exit.
+    import os
+    import signal
+
+    marker = tmp_path / "descendant.pid"
+    code = (
+        "import subprocess, sys; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"open({str(marker)!r}, 'w').write(str(p.pid)); print('x')"
+    )
+    try:
+        error, spawned = run_child(code, tmp_path, popen_factory=_broken_factory)
+        assert spawned[0].poll() is not None
+        assert isinstance(error, ChildUnconfirmed) and error.descendants_unverified
+        assert error.result is not None and error.result.exit_code == 0
+    finally:
+        if marker.exists():
+            with contextlib.suppress(OSError):
+                os.kill(int(marker.read_text()), signal.SIGKILL)
 
 
 def test_reader_failure_with_live_child_is_unconfirmed(tmp_path: Path) -> None:

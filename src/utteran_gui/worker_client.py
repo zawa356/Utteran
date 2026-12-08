@@ -51,9 +51,11 @@ from utteran_gui.cli import PROFILE_NAMES, CliAdapter, CliError
 from utteran_gui.logging_runtime import log_stage
 from utteran_gui.processes import (
     ChildLaunchUnconfirmed,
+    DescendantExitUnconfirmed,
     ProcessSupervisor,
     build_popen_kwargs,
     kill_process_tree,
+    linux_group_contains_only_zombies,
 )
 
 
@@ -574,6 +576,7 @@ class WorkerClient:
         diagnostic: _AttemptDiagnostic,
     ) -> None:
         forced = False
+        group_gone = False
         if process is not None:
             try:
                 forced = process.poll() is None
@@ -582,28 +585,25 @@ class WorkerClient:
                 with suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=5)
                 # A dead group leader can leave descendants holding pipes open.
-                if sys.platform != "win32":
-                    import signal
-
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    else:
-                        if not _wait_for_group_exit(process.pid):
-                            diagnostic.cleanup_failed("worker_group_exit", descendants=True)
+                group_gone = _end_posix_group(process)
             except Exception:
                 diagnostic.cleanup_failed("worker_tree_cleanup")
         try:
-            # Windows job handle closure precedes pipe teardown, including
-            # descendants that outlive the worker.
+            # Windows ends the job (and waits until it is empty) before pipe
+            # teardown, including descendants that outlive the worker.
             supervisor.shutdown()
             if supervisor.active_pids():
                 diagnostic.cleanup_failed("supervisor_active_children")
+        except DescendantExitUnconfirmed:
+            diagnostic.cleanup_failed("supervisor_job_exit", descendants=True)
         except Exception:
             diagnostic.cleanup_failed("supervisor_shutdown")
         if process is None:
             return
+        # P2-1: the direct worker's exit says nothing about its descendants. Only an
+        # empty POSIX group or an empty Windows job proves them gone.
+        if not (group_gone or supervisor.descendants_confirmed):
+            diagnostic.cleanup_failed("descendant_exit_unproven", descendants=True)
         try:
             diagnostic.returncode = process.poll()
         except Exception:
@@ -630,6 +630,19 @@ class WorkerClient:
                     diagnostic.cleanup_faults.append("pipe_close")
 
 
+def _end_posix_group(process: Any) -> bool:
+    """POSIX: kill the worker's own process group and prove no live member remains."""
+    if sys.platform == "win32":
+        return False  # proven by the supervisor's Job Object instead
+    import signal
+
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    return _wait_for_group_exit(process.pid)
+
+
 def _wait_for_group_exit(pgid: int) -> bool:
     """SIGKILL delivery is asynchronous; check that no live group member remains."""
     if sys.platform == "win32":
@@ -640,22 +653,8 @@ def _wait_for_group_exit(pgid: int) -> bool:
             os.killpg(pgid, 0)
         except ProcessLookupError:
             return True
-        if sys.platform == "linux" and _linux_group_contains_only_zombies(pgid):
+        if sys.platform == "linux" and linux_group_contains_only_zombies(pgid):
             return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.01)
-
-
-def _linux_group_contains_only_zombies(pgid: int) -> bool:
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdecimal():
-            continue
-        try:
-            # comm can contain spaces and parentheses; pgrp is after the final ')'.
-            state, _, group, *_ = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-        except (FileNotFoundError, ProcessLookupError, PermissionError):
-            continue
-        if int(group) == pgid and state not in {"Z", "X"}:
-            return False
-    return True

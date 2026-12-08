@@ -361,6 +361,14 @@ class ProcessChildRunner:
         for stream in (process.stdout, process.stderr):
             _close(stream)
         if any(drain.error is not None for drain in drains):
+            # P2-1: a failed reader is not an observed EOF, so it says nothing about
+            # descendants. Only an empty POSIX process group proves them gone.
+            from utteran_gui.processes import process_group_gone
+
+            if not process_group_gone(process):
+                raise ChildUnconfirmed(
+                    descendants_unverified=True, result=ChildResult(int(code), None)
+                )
             raise ChildOutputError(int(code))
         status = next((d.status() for d in drains if d.capture), None)
         return ChildResult(int(code), status, tails[0], tails[1])

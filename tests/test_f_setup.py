@@ -254,13 +254,13 @@ def test_capability_smoke_step_succeeds_only_on_a_passed_outcome(tmp_path: Path)
     assert SENTINEL not in json.dumps(view.to_wire())
 
 
-@pytest.mark.parametrize("source", ["status", "exit_code", "pipe_fault"])
+@pytest.mark.parametrize("source", ["status", "exit_code", "pipe_fault", "reader_unproven"])
 def test_capability_smoke_unconfirmed_descendant_keeps_slot_across_recovery(
     tmp_path: Path, source: str
 ) -> None:
     from utteran_contracts.diagnostics import WORKER_CHILD_EXIT_UNCONFIRMED
     from utteran_control.recovery import Liveness
-    from utteran_gui.setup_executor import ChildOutputError
+    from utteran_gui.setup_executor import ChildOutputError, ChildUnconfirmed
 
     class UnconfirmedWorld(SmokeWorld):
         def run(self, argv, **kwargs):
@@ -270,6 +270,10 @@ def test_capability_smoke_unconfirmed_descendant_keeps_slot_across_recovery(
                     return ChildResult(WORKER_CHILD_EXIT_UNCONFIRMED, None)
                 if source == "pipe_fault":
                     raise ChildOutputError(WORKER_CHILD_EXIT_UNCONFIRMED)
+                if source == "reader_unproven":
+                    # P2-1: the runner's reader failed after an ordinary exit and the
+                    # process group could not be proven empty.
+                    raise ChildUnconfirmed(descendants_unverified=True, result=ChildResult(0, None))
             return result
 
     world = UnconfirmedWorld(tmp_path, "child_exit_unconfirmed")

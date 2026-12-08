@@ -91,15 +91,35 @@ F-06だけが既存 `keepFirstRun` fixtureを利用し、初回の「後で」�
 - `vad_min_speech_ms` / `vad_min_silence_ms` は未記録（unknown）。native stderr読取の障害、または直接の子の終了後で排出確認前の取消は、Worker側の木の回収で扱う（コア単体では子孫の終了を確認しない）。
 - 実ジョブのXPU到達を証明する型付き診断はない（H2-B手順4）。
 
+## オーナーレビュー P2-1 — 子孫終了の証明（2026-12-08）
+
+[オーナーレビュー](https://github.com/zawa356/Utteran/pull/107#pullrequestreview-6233755637)はH2-AをCONDITIONAL PASSとし、H2-B前の限定修正としてP2-1を指定した。直接の子の終了は、その子孫が終了したことの証明にならない。共有heavy枠の解放には、子孫終了の明示的な証拠を要する。
+
+| 経路 | 修正前 | 修正後 |
+|---|---|---|
+| Windows Job Object | `CloseHandle` のBOOLを検査しない。`KILL_ON_JOB_CLOSE` の閉鎖は非同期で、成功しても終了の証拠にならない。直接のWorkerが消え、子孫が標準pipeを保持していないと通常終端に進む | `TerminateJobObject` の後、`QueryInformationJobObject` の `ActiveProcesses` が0になるまで待つ（上限はshutdownの残り時間、最低0.5秒）。0を観測した場合だけ `descendants_confirmed`。終了・照会の失敗やtimeoutは `DescendantExitUnconfirmed`。`CloseHandle` の失敗は別のエラーとして報告し、終了の証拠にはしない |
+| Worker（`worker_client`） | 監督終了の例外を `descendants=False` で記録するため、再起動後に直接PIDの消失だけで枠を解放し得る | POSIXのプロセスグループが空（`ESRCH`、またはLinuxで全員zombie）か、Windowsのjobが空の場合だけ子孫終了とする。それ以外は `descendant_exit_unproven` / `supervisor_job_exit` として `descendants_unverified` を永続側へ渡し、既存の `recovery_launch_unconfirmed` を維持する。POSIXのgroup停止の失敗も同じ分類 |
+| Setup（`ProcessChildRunner`） | 読取例外の後、直接の子の終了だけで `ChildOutputError` → `step_exited` へ進む | 読取例外は正常EOFの観測ではない。POSIXのグループが空の場合だけ従来の失敗、それ以外は既存の `ChildUnconfirmed(descendants_unverified=True)`。WindowsのSetupはGUI全体のjobを共有し、子ごとの証明手段がないため回収未確認とする |
+| B4 bridge | 監督終了の例外は分類外で送出される | パイプ保持と同じ `bridge_io_error` |
+
+正常終了と、通常のabort（終了値3）は、空のグループまたは空のjobを観測できれば従来どおり枠を解放する。プロセスグループの判定はグループの存在照会に限定し、空のグループを生存とする誤判定は保守的な側に倒れる。PID再利用で無関係なプロセスを停止することはない。
+
+回帰試験（修正前FAIL・修正後PASS）:
+- **Worker:** `test_unproven_descendant_exit_after_worker_exit_requires_recovery`（直接子の消失＋job終了失敗、通常エラー／abort 3の2件）、`test_posix_group_check_failure_is_not_descendant_exit`。対照の `test_empty_job_after_worker_exit_is_an_ordinary_terminal` 2件は通常終端。
+- **Setup:** `test_reader_failure_with_a_descendant_left_is_unconfirmed`（実プロセス）。executor経由で、再起動後に回復済みPIDがGONEでも保持することは `test_capability_smoke_unconfirmed_descendant_keeps_slot_across_recovery[reader_unproven]` で確認。
+- **Supervisor:** `test_windows_job_end_failure_is_not_descendant_exit`、`test_windows_close_failure_after_empty_job_is_reported`、`test_windows_empty_job_confirms_descendants`、`test_process_group_gone_requires_an_empty_group`。
+
+修正前の挙動として、Windows相当の構成（グループの証明なし）でjob閉鎖に失敗した場合に `descendants_unverified=False` となることを、スクラッチ試験で確認した。Windows APIは合成置換による試験のみで、実機での `TerminateJobObject` / `ActiveProcesses` の挙動は **NOT_RUN**。H2-Bで確認する。
+
 ## H2-B Windows Intel 限定検証
 
 判定は **NOT_RUN**。2026-12-01の既存rootではSetupとreadinessがPASS、GUIジョブがFAIL。独立Worker診断では期待経路 Vulkan/Vulkan、観測 unknown/unknown、双方のmarker数0で、音声変換は通過した。GUI失敗との同一性とGPU実経路は未確定。 [#104](https://github.com/zawa356/Utteran/issues/104) · [#22](https://github.com/zawa356/Utteran/issues/22)
 
-1. H2-A DraftのオーナーレビューとH2-Bの着手指示を待つ。候補の最終SHA、0.1.74、リポジトリorigin、GUIとIntel profileが同じ候補由来であることを確認する。Windowsで起動する前に旧GUIおよび同じrootを使う処理が停止していることを確認する。既存のroot、DB、共有キュー、profile、モデル、成果物は削除・初期化・移動・手動編集しない。異常があっても状態を変更せず記録し、オーナーへ引き継ぐ。
+1. H2-A DraftのオーナーレビューとH2-Bの着手指示を待つ。候補（#107の最終HEAD、PR本文に記録）のSHA、0.1.74、リポジトリorigin、GUIとIntel profileが同じ候補由来であることを確認する。Windowsで起動する前に旧GUIおよび同じrootを使う処理が停止していることを確認する。既存のroot、DB、共有キュー、profile、モデル、成果物は削除・初期化・移動・手動編集しない。異常があっても状態を変更せず記録し、オーナーへ引き継ぐ。
 2. 既存の検証用rootと通常の `TEMP`/`TMP` を使う。既存profileのlock・実行元、モデルとnativeバイナリの復元可能な識別情報を記録し、候補のlockと差分があるかを `uv lock --check` 相当の手順と既存の識別情報で照合する。差分は同期前に記録する。候補への同期が必要な場合は、既存の[同期と起動元確認手順](../ui3/setup-diagnostics.md#64-profile-と-gui-環境を新コードへ同期正規手順)に沿って対象Intel profileとGUI環境だけをlocked同期する。両環境のPythonで `-I -B tools/check_runtime_origin.py --role gui|profile --expect-root <checkout>`（実行環境に応じて片方のrole）を実行し、`ok=true`、候補の `expected_head` と `trees` のSHA、診断revision 4を確認する。結果が一致しなければ再現を開始しない。この起動元確認は検証担当者が候補の構成を固定するための事前確認であり、利用者向けの手順やDB抽出・Pythonの直接実行による診断の代替ではない。再現と診断はGUIの通常経路と画面のログ導線で行う。
 3. GUIから前回と同じIntel構成（Vulkan ASR、同じモデル・VAD・XPU話者分離・出力設定）を選ぶ。Setupの簡易試験とreadinessを確認し、操作ID・試行ID、選択ルート、検証結果を控える。共有キューの状態を確認し、必要なら利用者が明示操作で再開する。
 4. GUIの通常ジョブ経路で、同一の非機密fixtureを実行する。ジョブと試行を特定し、成功／失敗と成果物を記録する。話者分離のXPU到達は、H2-Aの型付き診断では設定値（`diarization_device`）と実行段階しか記録しないため証明できない。証拠がなければ「unknown」と記録し、到達したと判定しない。公開面へ入力・本文・個人パス・生ログを貼らない。
-5. 画面から該当試行のログフォルダを開く。Setupと実ジョブの実効設定、資産・runtime identity、音声前処理／VAD、nativeの終了値、期待／観測ルートとmarker数を照合する。記録なし・期限切れ・利用不能はその状態を記録する。失敗を再試行した場合は旧試行と新試行を区別し、履歴再読込後も照合する。
+5. 画面から該当試行のログフォルダを開く。Setupと実ジョブの実効設定、資産・runtime identity、音声前処理／VAD、nativeの終了値、期待／観測ルートとmarker数を照合する。記録なし・期限切れ・利用不能はその状態を記録する。試行ログの `cleanup_faults` に `descendant_exit_unproven` / `supervisor_job_exit` が出た場合は、ジョブ・Setupが回復待ちとして共有枠を保持しているかを記録する（P2-1。強制解除しない）。失敗を再試行した場合は旧試行と新試行を区別し、履歴再読込後も照合する。
 6. 確認した事実と未知値を分けて #104/#22 に記録する。VAD無音、native未起動、プロセス異常、route証拠不足を区別し、根因を支持する証拠が揃った段階でH2-Cへ引き継ぐ。H6の総合受入は別途実施する。
 
 ## 後続への引継ぎ
