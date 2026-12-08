@@ -352,6 +352,11 @@ class ProcessChildRunner:
         except BaseException:
             if process.poll() is None:
                 raise ChildUnconfirmed from None
+            # P2-1: the direct child exited, but nothing proved its descendants did.
+            from utteran_gui.processes import process_group_gone
+
+            if not process_group_gone(process):
+                raise ChildUnconfirmed(descendants_unverified=True) from None
             raise
         deadline = time.monotonic() + self.eof_grace
         for drain in drains:

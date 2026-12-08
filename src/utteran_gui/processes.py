@@ -55,6 +55,8 @@ class ProcessSupervisor:
         # True only after Windows reported the Job Object empty (P2-1). POSIX callers
         # prove their own process group instead.
         self.descendants_confirmed = False
+        # An empty job proves nothing about a child that never joined it.
+        self._unassigned = False
 
     def popen(self, command: list[str], **kwargs: Any) -> subprocess.Popen[str]:
         """Start and immediately attach one direct child to this supervisor."""
@@ -67,6 +69,7 @@ class ProcessSupervisor:
                 if self._job_handle is not None:
                     _assign_process_to_job(self._job_handle, process)
             except Exception:
+                self._unassigned = True
                 with suppress(Exception):
                     kill_process_tree(process)
                 try:
@@ -116,6 +119,8 @@ class ProcessSupervisor:
             if job_handle is not None:
                 try:
                     _end_windows_job(job_handle, max(0.5, deadline - time.monotonic()))
+                    if self._unassigned:
+                        raise RuntimeError("a supervised child never joined the job")
                     self.descendants_confirmed = True
                 except Exception:
                     unconfirmed = DescendantExitUnconfirmed()

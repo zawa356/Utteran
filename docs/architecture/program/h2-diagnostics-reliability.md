@@ -109,6 +109,18 @@ F-06だけが既存 `keepFirstRun` fixtureを利用し、初回の「後で」�
 - **Setup:** `test_reader_failure_with_a_descendant_left_is_unconfirmed`（実プロセス）。executor経由で、再起動後に回復済みPIDがGONEでも保持することは `test_capability_smoke_unconfirmed_descendant_keeps_slot_across_recovery[reader_unproven]` で確認。
 - **Supervisor:** `test_windows_job_end_failure_is_not_descendant_exit`、`test_windows_close_failure_after_empty_job_is_reported`、`test_windows_empty_job_confirms_descendants`、`test_process_group_gone_requires_an_empty_group`。
 
+P2-1修正の独立レビュー（読取専用のサブエージェント1体）を受けて、次の4点を追加修正した。
+- Job Objectへの割当に失敗した子がある場合、空のjobを子孫終了の証拠にしない（`test_windows_unassigned_child_is_not_proven_by_an_empty_job`）。
+- Setupの監視ループで子の終了後に例外が起きた場合も、グループが空でなければ `ChildUnconfirmed(descendants_unverified=True)` とする。
+- B4 bridgeの回収失敗時も、reader threadのjoinとpipeのcloseを行う。
+- Windows CIで実行される実Job Objectの試験に `descendants_confirmed` の確認を追加した。
+
+レビューで挙がった残件:
+- 割当に失敗した子が5秒以内に終了した場合（起動失敗、handshake前でWorkerは子を起動しない）。
+- 起動から割当までの短い競合窓。
+- POSIXでは `start_new_session` のdevice probeがWorkerのグループ外に出る（修正前から）。
+- `CloseHandle` の失敗だけでも、Worker試行は回復確認へ回る（子孫は確認済みのため、再起動後の回復で解放され得る）。
+
 修正前の挙動として、Windows相当の構成（グループの証明なし）でjob閉鎖に失敗した場合に `descendants_unverified=False` となることを、スクラッチ試験で確認した。Windows APIは合成置換による試験のみで、実機での `TerminateJobObject` / `ActiveProcesses` の挙動は **NOT_RUN**。H2-Bで確認する。
 
 ## H2-B Windows Intel 限定検証

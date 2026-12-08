@@ -232,13 +232,22 @@ def read_bridge(
         raise BridgeReadError("bridge_unavailable") from None
     finally:
         if process is not None:
-            _reap(supervisor, process)
+            reap_error: BridgeReadError | None = None
+            try:
+                _reap(supervisor, process)
+            except BridgeReadError as exc:
+                reap_error = exc  # still join the readers and close the pipes below
             for thread in threads:
                 thread.join(timeout=2.0)
             for pipe in (process.stdin, process.stdout, process.stderr):
                 if pipe is not None:
                     pipe.close()
+            if reap_error is not None:
+                raise reap_error
             if any(thread.is_alive() for thread in threads):
                 raise BridgeReadError("bridge_io_error")
         else:
-            supervisor.shutdown()
+            try:
+                supervisor.shutdown()
+            except (DescendantExitUnconfirmed, OSError):
+                raise BridgeReadError("bridge_io_error") from None

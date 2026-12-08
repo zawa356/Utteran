@@ -299,6 +299,32 @@ def test_windows_job_end_failure_is_not_descendant_exit(monkeypatch: Any) -> Non
     assert handles == [42]  # the handle is still released
 
 
+def test_windows_unassigned_child_is_not_proven_by_an_empty_job(monkeypatch: Any) -> None:
+    # A child that never joined the job is not covered by its empty process count.
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(processes, "_create_kill_on_close_job", lambda: 42)
+
+    def assign(*_):
+        raise OSError("synthetic attach failure")
+
+    def wait(*, timeout):
+        raise subprocess.TimeoutExpired(["test"], timeout)
+
+    process = SimpleNamespace(pid=42, poll=lambda: None, wait=wait)
+    monkeypatch.setattr(processes.subprocess, "Popen", lambda *_, **__: process)
+    monkeypatch.setattr(processes, "_assign_process_to_job", assign)
+    monkeypatch.setattr(processes, "kill_process_tree", lambda _: None)
+    monkeypatch.setattr(processes, "_end_windows_job", lambda *_: None)
+    monkeypatch.setattr(processes, "_close_windows_handle", lambda _: None)
+    supervisor = processes.ProcessSupervisor()
+    with pytest.raises(processes.ChildLaunchUnconfirmed):
+        supervisor.popen(["test"])
+    process.poll = lambda: 0  # later killed by the caller
+    with pytest.raises(processes.DescendantExitUnconfirmed):
+        supervisor.shutdown()
+    assert supervisor.descendants_confirmed is False
+
+
 def test_windows_close_failure_after_empty_job_is_reported(monkeypatch: Any) -> None:
     supervisor = _windows_supervisor(monkeypatch)
     monkeypatch.setattr(processes, "_end_windows_job", lambda *_: None)
@@ -376,6 +402,8 @@ def test_supervisor_shutdown_terminates_a_real_child(tmp_path: Path) -> None:
 
     assert process.poll() is not None
     assert supervisor.active_pids() == ()
+    # P2-1: the real TerminateJobObject/QueryInformationJobObject path proves the exit.
+    assert supervisor.descendants_confirmed is True
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job Object parent-death regression")
