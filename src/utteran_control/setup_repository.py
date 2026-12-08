@@ -1186,18 +1186,25 @@ class SetupControlStore(JobControlStore):
             self._finish_common(db, operation_id, target, reason, last_fingerprint)
             return self._setup_view(db, operation_id)
 
-    def flag_setup_unconfirmed(self, operation_id: str, fencing_token: int) -> None:
+    def flag_setup_unconfirmed(
+        self, operation_id: str, fencing_token: int, *, descendants_unverified: bool = False
+    ) -> None:
         """Child exit could not be confirmed: keep the slot, mark recovery_required."""
         with self._transaction() as db:
             attempt_id = self._fenced(db, operation_id, fencing_token)
             _, status, _, flagged = self._row(db, operation_id)
-            if flagged != R.TERMINATION_FAILED.value:
+            reason = (
+                R.RECOVERY_LAUNCH_UNCONFIRMED
+                if descendants_unverified or flagged == R.RECOVERY_LAUNCH_UNCONFIRMED.value
+                else R.TERMINATION_FAILED
+            )
+            if flagged != reason.value:
                 self._record(
                     db,
                     operation_id,
                     status,
-                    R.TERMINATION_FAILED,
-                    recovery_required=R.TERMINATION_FAILED,
+                    reason,
+                    recovery_required=reason,
                     attempt_id=attempt_id,
                 )
 

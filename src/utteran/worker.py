@@ -7,10 +7,18 @@ import logging
 import os
 import sys
 import threading
+from contextlib import nullcontext, suppress
 from typing import Any, BinaryIO
 
 from pydantic import ValidationError
 
+from utteran_contracts.diagnostics import (
+    DIAGNOSTICS_ENV,
+    WORKER_CHILD_EXIT_UNCONFIRMED,
+    Diagnostic,
+    WorkerPhase,
+    WorkerPhaseDiagnostic,
+)
 from utteran_contracts.worker import (
     EVENT_ADAPTER,
     EVENT_LIMIT,
@@ -55,12 +63,25 @@ def serve(source: BinaryIO, output: BinaryIO, profile: str) -> int:
         )
         if request.profile != profile:
             raise ProtocolError(WorkerErrorCode.ID_MISMATCH)
+        from utteran.diagnostics import capture_diagnostics
         from utteran.types import CancelToken
-        from utteran.worker_runtime import error_code, execute
+        from utteran.worker_runtime import error_code, execute, failure_class
 
         cancel = CancelToken()
         control_error: list[WorkerErrorCode] = []
         emit("accepted")
+        diagnostics = os.environ.get(DIAGNOSTICS_ENV) == "1"
+        phase: WorkerPhase = "accepted"
+
+        def observe(observation: Diagnostic) -> None:
+            nonlocal phase
+            if isinstance(observation, WorkerPhaseDiagnostic):
+                phase = observation.phase
+            if diagnostics:
+                # A broken diagnostics write cannot replace the core error or its
+                # child-exit evidence. Normal protocol frames retain original handling.
+                with suppress(OSError):
+                    emit("diagnostic", observation=observation)
 
         def control() -> None:
             try:
@@ -87,15 +108,26 @@ def serve(source: BinaryIO, output: BinaryIO, profile: str) -> int:
 
         threading.Thread(target=control, daemon=True, name="worker-control").start()
         try:
-            result = execute(request, cancel, emit)
+            with capture_diagnostics(observe) if diagnostics else nullcontext():
+                result = execute(request, cancel, emit)
             with lock:
                 if control_error:
                     raise ProtocolError(control_error[0])
                 emit("completed", **result)
             return 0
         except Exception as exc:
-            emit("error", code=control_error[0] if control_error else error_code(exc))
-            return 1
+            failure = failure_class(exc)
+            # Reserved exit evidence remains available even when the parent loses the pipe.
+            with suppress(OSError, ValidationError, ProtocolError):
+                if diagnostics:
+                    observe(
+                        WorkerPhaseDiagnostic(
+                            phase="control" if control_error else phase,
+                            failure="protocol" if control_error else failure,
+                        )
+                    )
+                emit("error", code=control_error[0] if control_error else error_code(exc))
+            return WORKER_CHILD_EXIT_UNCONFIRMED if failure == "child_exit_unconfirmed" else 1
     except Exception as exc:
         code = exc.code if isinstance(exc, ProtocolError) else WorkerErrorCode.MALFORMED_MESSAGE
         emit("error", code=code)

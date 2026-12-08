@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from utteran_contracts.control import OwnerIdentity, ProcessIdentity
+from utteran_contracts.diagnostics import WORKER_CHILD_EXIT_UNCONFIRMED
 from utteran_contracts.redaction import redact_text
 from utteran_contracts.setup import (
     COMMUNITY_ASSETS_MISMATCH_EXIT,
@@ -45,11 +46,13 @@ from utteran_contracts.setup import (
     EvidenceKind,
     PlanContent,
     SetupErrorCode,
+    SetupOperation,
     SetupStep,
     StepReason,
 )
 from utteran_control.errors import ControlError, ErrorCode
 from utteran_control.setup_repository import SetupControlStore
+from utteran_gui.logging_runtime import log_stage
 from utteran_gui.process_verifier import start_identity
 from utteran_gui.setup_planner import SetupObserver, validate_dag
 from utteran_gui.setup_trace import (
@@ -114,18 +117,28 @@ def _smoke_status(status_line: str | None) -> tuple[str | None, str | None]:
     if (
         not isinstance(payload, dict)
         or set(payload) != {"schema_version", "outcome", "evidence"}
+        or type(payload["schema_version"]) is not int
         or payload["schema_version"] != 1
         or not isinstance(payload["outcome"], str)
     ):
         return None, None
     evidence = payload["evidence"]
     return payload["outcome"], (
-        evidence if evidence in {"none", "recorded", "invalidated"} else None
+        evidence
+        if isinstance(evidence, str) and evidence in {"none", "recorded", "invalidated"}
+        else None
     )
 
 
 class ChildUnconfirmed(Exception):
     """A spawned child's exit could not be observed; the slot must stay occupied."""
+
+    def __init__(
+        self, *, descendants_unverified: bool = False, result: ChildResult | None = None
+    ) -> None:
+        super().__init__()
+        self.descendants_unverified = descendants_unverified
+        self.result = result
 
 
 class StepUnsupported(Exception):
@@ -156,6 +169,10 @@ class ChildRunner(Protocol):
 
 class ChildOutputError(Exception):
     """A pipe reader failed after the child exit was observed (exit is confirmed)."""
+
+    def __init__(self, exit_code: int) -> None:
+        super().__init__()
+        self.exit_code = exit_code
 
 
 READ_CHUNK = 64 * 1024
@@ -281,7 +298,7 @@ class ProcessChildRunner:
         stdin: bytes | None = None,
         keep_tail: bool = False,
     ) -> ChildResult:
-        from utteran_gui.processes import build_popen_kwargs
+        from utteran_gui.processes import ChildLaunchUnconfirmed, build_popen_kwargs
 
         kwargs = build_popen_kwargs(cwd=cwd, env=env)
         # Binary pipes: bounded chunk reads (no line assembly in a text wrapper).
@@ -290,7 +307,12 @@ class ProcessChildRunner:
         kwargs["shell"] = False
         if stdin is not None:
             kwargs["stdin"] = subprocess.PIPE
-        process = self.popen_factory(argv, **kwargs)
+        try:
+            process = self.popen_factory(argv, **kwargs)
+        except ChildLaunchUnconfirmed as exc:
+            with contextlib.suppress(Exception):
+                on_spawn(exc.process)
+            raise ChildUnconfirmed from None
         try:
             on_spawn(process)
         except BaseException as exc:
@@ -330,16 +352,29 @@ class ProcessChildRunner:
         except BaseException:
             if process.poll() is None:
                 raise ChildUnconfirmed from None
+            # P2-1: the direct child exited, but nothing proved its descendants did.
+            from utteran_gui.processes import process_group_gone
+
+            if not process_group_gone(process):
+                raise ChildUnconfirmed(descendants_unverified=True) from None
             raise
         deadline = time.monotonic() + self.eof_grace
         for drain in drains:
             drain.thread.join(max(0.0, deadline - time.monotonic()))
         if any(drain.thread.is_alive() for drain in drains):
-            raise ChildUnconfirmed  # a descendant still holds the pipes
+            raise ChildUnconfirmed(descendants_unverified=True)  # pipes still held
         for stream in (process.stdout, process.stderr):
             _close(stream)
         if any(drain.error is not None for drain in drains):
-            raise ChildOutputError
+            # P2-1: a failed reader is not an observed EOF, so it says nothing about
+            # descendants. Only an empty POSIX process group proves them gone.
+            from utteran_gui.processes import process_group_gone
+
+            if not process_group_gone(process):
+                raise ChildUnconfirmed(
+                    descendants_unverified=True, result=ChildResult(int(code), None)
+                )
+            raise ChildOutputError(int(code))
         status = next((d.status() for d in drains if d.capture), None)
         return ChildResult(int(code), status, tails[0], tails[1])
 
@@ -489,6 +524,7 @@ class SetupExecutor:
         self.long_running_seconds = long_running_seconds
         self._lock = threading.Lock()
         self._active: _Run | None = None
+        self._stopping = False
 
     @property
     def active_operation(self) -> str | None:
@@ -498,6 +534,7 @@ class SetupExecutor:
     def request_cancel(self) -> None:
         """Shutdown: record cancelling (cooperative, honoured at the next child boundary)."""
         with self._lock:
+            self._stopping = True
             active = self._active
         if active is None:
             return
@@ -524,42 +561,81 @@ class SetupExecutor:
 
     # ------------------------------------------------------------------ dispatch
 
-    def dispatch(self, operation_id: str, revision: int, owner: OwnerIdentity) -> bool:
+    def dispatch(
+        self,
+        operation_id: str,
+        revision: int,
+        owner: OwnerIdentity,
+        *,
+        stop_requested: threading.Event | None = None,
+    ) -> bool:
         try:
             content, last = self.store.setup_plan_for(operation_id)
-        except ControlError:
-            return True
-        observation = self.observer.observe()
-        known = {content.inventory_fingerprint, *((last,) if last else ())}
-        try:
-            grant = self.store.begin_attempt(
-                operation_id, revision, owner, lease_seconds=self.lease_seconds
-            )
         except ControlError as exc:
-            if exc.code in {
-                ErrorCode.REVISION_CONFLICT,
-                ErrorCode.NOT_DISPATCHABLE,
-                ErrorCode.SLOT_OCCUPIED,
-                ErrorCode.QUEUE_PAUSED,
-                ErrorCode.INVALID_TRANSITION,
-            }:
-                return True
+            log_stage(
+                "setup_preflight_diagnostic",
+                level=logging.WARNING,
+                operation_id=operation_id,
+                phase="plan_lookup",
+                control_code=exc.code.value,
+            )
+            return False
+        try:
+            observation = self.observer.observe()
+        except Exception:
+            log_stage(
+                "setup_preflight_diagnostic",
+                level=logging.WARNING,
+                operation_id=operation_id,
+                phase="observe",
+            )
             raise
-        run = _Run(
-            operation_id,
-            grant.fencing_token,
-            threading.Event(),
-            threading.Event(),
-            attempt_id=grant.attempt_id,
-        )
+        known = {content.inventory_fingerprint, *((last,) if last else ())}
         with self._lock:
+            if self._stopping or (stop_requested is not None and stop_requested.is_set()):
+                return False
+            try:
+                grant = self.store.begin_attempt(
+                    operation_id, revision, owner, lease_seconds=self.lease_seconds
+                )
+            except ControlError as exc:
+                if exc.code in {
+                    ErrorCode.REVISION_CONFLICT,
+                    ErrorCode.NOT_DISPATCHABLE,
+                    ErrorCode.SLOT_OCCUPIED,
+                    ErrorCode.QUEUE_PAUSED,
+                    ErrorCode.INVALID_TRANSITION,
+                }:
+                    return True
+                log_stage(
+                    "setup_preflight_diagnostic",
+                    level=logging.WARNING,
+                    operation_id=operation_id,
+                    phase="claim",
+                    control_code=exc.code.value,
+                )
+                raise
+            run = _Run(
+                operation_id,
+                grant.fencing_token,
+                threading.Event(),
+                threading.Event(),
+                attempt_id=grant.attempt_id,
+            )
             self._active = run
         try:
             if observation.fingerprint not in known:
                 # Environment changed since approval: never execute an outdated plan.
-                self._log(run, "warning", "attempt_waiting", outcome="inventory_changed")
-                self._commit(
+                state, persisted = self._commit(
                     lambda: self.store.setup_wait(operation_id, run.fence, "inventory_changed")
+                )
+                self._log(
+                    run,
+                    "warning",
+                    "attempt_waiting",
+                    outcome="inventory_changed",
+                    reconciliation=state,
+                    persisted_status=None if persisted is None else persisted.status,
                 )
                 return True
             self._attempt(run, content)
@@ -587,6 +663,13 @@ class SetupExecutor:
         done = threading.Event()
         beat = threading.Thread(target=self._heartbeat, args=(run, done), daemon=True)
         beat.start()
+        try:
+            self._run_steps(run, content)
+        finally:
+            done.set()
+            beat.join(timeout=5)
+
+    def _run_steps(self, run: _Run, content: PlanContent) -> None:
         outcome: tuple[str, Any] = ("succeeded", None)
         clock = Stopwatch()
         self._log_attempt_started(run, content)
@@ -603,8 +686,8 @@ class SetupExecutor:
             outcome = ("failed", fail)
         except _Stop:
             outcome = ("cancelled", None)
-        except ChildUnconfirmed:
-            outcome = ("unconfirmed", None)
+        except ChildUnconfirmed as exc:
+            outcome = ("unconfirmed", exc.descendants_unverified)
         except ControlError as exc:
             if exc.code is ErrorCode.FENCING_TOKEN_STALE:
                 outcome = ("lost", None)
@@ -616,44 +699,73 @@ class SetupExecutor:
             LOGGER.warning("v1 setup executor failed: %s", type(exc).__name__)
             executor_error = exc
             outcome = ("failed", _Fail("executor_failed", None))
-        finally:
-            done.set()
-            beat.join(timeout=5)
-        self._log_attempt_finished(run, outcome, clock, executor_error)
+        state, persisted, observation_error = self._reconcile(run, outcome)
+        self._log_attempt_finished(
+            run,
+            outcome,
+            clock,
+            executor_error,
+            reconciliation=state,
+            persisted=persisted,
+            observation_error=observation_error,
+        )
+
+    def _reconcile(
+        self, run: _Run, outcome: tuple[str, Any]
+    ) -> tuple[str, SetupOperation | None, Exception | None]:
         if run.lost.is_set() or outcome[0] == "lost":
-            return  # another owner holds the fence: write nothing
+            return "fence_lost", None, None  # another owner holds the fence: write nothing
         operation_id, fence = run.operation_id, run.fence
         if outcome[0] == "unconfirmed":
-            self._commit(lambda: self.store.flag_setup_unconfirmed(operation_id, fence))
-            return
-        last = self.observer.observe().fingerprint
-        if outcome[0] == "wait":
-            reason = outcome[1]
-            self._commit(
-                lambda: self.store.setup_wait(operation_id, fence, reason, last_fingerprint=last)
+            state, persisted = self._commit(
+                lambda: self.store.flag_setup_unconfirmed(
+                    operation_id, fence, descendants_unverified=outcome[1]
+                )
             )
-        elif outcome[0] == "failed":
-            failure = outcome[1]
-            self._commit(
+            return state, persisted, None
+        last = None
+        observation_error: Exception | None = None
+        try:
+            last = self.observer.observe().fingerprint
+        except Exception as exc:
+            observation_error = exc
+            with contextlib.suppress(Exception):
+                LOGGER.warning(
+                    "v1 setup final observation failed: operation=%s attempt=%s",
+                    operation_id,
+                    run.attempt_id,
+                )
+        kind, value = outcome
+        if kind == "succeeded" and observation_error is not None:
+            kind, value = "failed", _Fail("executor_failed", None)
+        if kind == "wait":
+            state, persisted = self._commit(
+                lambda: self.store.setup_wait(operation_id, fence, value, last_fingerprint=last)
+            )
+        elif kind == "failed":
+            state, persisted = self._commit(
                 lambda: self.store.finish_setup(
                     operation_id,
                     fence,
                     "failed",
-                    error=failure.code,
-                    error_step=failure.step,
+                    error=value.code,
+                    error_step=value.step,
                     last_fingerprint=last,
                 )
             )
         else:
-            kind = "cancelled" if outcome[0] == "cancelled" else "succeeded"
-            self._commit(
+            terminal: Literal["cancelled", "succeeded"] = (
+                "cancelled" if kind == "cancelled" else "succeeded"
+            )
+            state, persisted = self._commit(
                 lambda: self.store.finish_setup(
                     operation_id,
                     fence,
-                    kind,  # type: ignore[arg-type]
+                    terminal,
                     last_fingerprint=last,
                 )
             )
+        return state, persisted, observation_error
 
     def _boundary(self, run: _Run) -> None:
         if run.lost.is_set():
@@ -718,10 +830,14 @@ class SetupExecutor:
                 cause="child_unconfirmed",
             )
             raise
-        except ControlError:
-            raise
         except Exception as exc:
-            if spawned and spawned[0].poll() is None:
+            exit_confirmed = not spawned
+            observed_exit = exc.exit_code if isinstance(exc, ChildOutputError) else None
+            if spawned and observed_exit is None:
+                with contextlib.suppress(Exception):
+                    observed_exit = spawned[0].poll()
+            exit_confirmed |= observed_exit is not None
+            if not exit_confirmed:
                 run.cause = "child_unconfirmed"
                 self._log(
                     run,
@@ -734,6 +850,8 @@ class SetupExecutor:
                     exception_type=type(exc).__name__,
                 )
                 raise ChildUnconfirmed from None
+            if isinstance(exc, ControlError):
+                raise
             cause = (
                 "pipe_read_failed"
                 if isinstance(exc, ChildOutputError)
@@ -748,11 +866,23 @@ class SetupExecutor:
                 step_kind=step.kind,
                 elapsed_ms=clock.ms(),
                 cause=cause,
+                exit_code=observed_exit,
                 **self._exception_fields(exc),
             )
             if not spawned:
                 self.store.step_launched(run.operation_id, run.fence, step.id, None)
                 raise _Fail("launch_failed", step.id) from None
+            if observed_exit is not None and isinstance(exc, ChildOutputError):
+                if (
+                    step.kind == "capability_smoke"
+                    and observed_exit == WORKER_CHILD_EXIT_UNCONFIRMED
+                ):
+                    with contextlib.suppress(ControlError):
+                        self.store.step_exited(run.operation_id, run.fence, step.id, observed_exit)
+                    raise ChildUnconfirmed(
+                        descendants_unverified=True, result=ChildResult(observed_exit, None)
+                    ) from None
+                self.store.step_exited(run.operation_id, run.fence, step.id, observed_exit)
             raise _Fail("process_failed", step.id) from None
         finally:
             watching.set()
@@ -768,6 +898,14 @@ class SetupExecutor:
             )
             self.store.step_launched(run.operation_id, run.fence, step.id, None)
             raise _Fail("launch_failed", step.id)
+        if step.kind == "capability_smoke" and (
+            result.exit_code == WORKER_CHILD_EXIT_UNCONFIRMED
+            or smoke_outcome(result.status_line) == "child_exit_unconfirmed"
+        ):
+            with contextlib.suppress(ControlError):
+                self.store.step_exited(run.operation_id, run.fence, step.id, result.exit_code)
+            self._log_child_exit(run, step, result, clock)
+            raise ChildUnconfirmed(descendants_unverified=True, result=result)
         self.store.step_exited(run.operation_id, run.fence, step.id, result.exit_code)
         self._log_child_exit(run, step, result, clock)
         return result
@@ -1072,8 +1210,11 @@ class SetupExecutor:
             run.cause = "smoke_outcome" if outcome is not None else "smoke_protocol_invalid"
             self._finish(run, step, "failed", SMOKE_REASONS.get(outcome or "", "smoke_failed"))
             raise _Fail("smoke_failed", step.id)
-        except ChildUnconfirmed:
+        except ChildUnconfirmed as exc:
             reaped = False  # the child may still run: never touch its files (recovery decides)
+            if exc.result is not None:
+                outcome, evidence = _smoke_status(exc.result.status_line)
+                self._log_smoke(run, step, workdir, exc.result, outcome, evidence, passed=False)
             raise
         finally:
             if reaped and not traced:
@@ -1202,7 +1343,16 @@ class SetupExecutor:
             "exit_code": None if result is None else result.exit_code,
             "trace_present": bool(trace),
         }
-        for key in ("stage", "stages", "exception_types", "detail", "issues", "execution"):
+        for key in (
+            "stage",
+            "stages",
+            "exception_types",
+            "detail",
+            "issues",
+            "execution",
+            "diagnostics",
+            "diagnostics_invalid",
+        ):
             if trace.get(key):
                 fields[key] = trace[key]
         if trace.get("child_outcome") and trace["child_outcome"] != fields["child_outcome"]:
@@ -1234,9 +1384,25 @@ class SetupExecutor:
         outcome: tuple[str, Any],
         clock: Stopwatch,
         error: BaseException | None,
+        *,
+        reconciliation: str,
+        persisted: SetupOperation | None,
+        observation_error: Exception | None,
     ) -> None:
         kind, value = outcome
-        fields: dict[str, Any] = {"outcome": kind, "elapsed_ms": clock.ms()}
+        fields: dict[str, Any] = {
+            "outcome": kind,
+            "elapsed_ms": clock.ms(),
+            "reconciliation": reconciliation,
+            "persisted_status": None if persisted is None else persisted.status,
+            "reobserve_failed": observation_error is not None,
+        }
+        if observation_error is not None:
+            fields["exception_type"] = type(observation_error).__name__
+            if isinstance(observation_error, OSError):
+                fields["errno"] = observation_error.errno
+            if kind == "succeeded" and (persisted is None or persisted.status == "failed"):
+                fields.update(error_code="executor_failed", cause="executor_failed")
         if kind == "failed" and isinstance(value, _Fail):
             fields.update(error_code=value.code, error_step=value.step)
             fields["cause"] = (
@@ -1253,7 +1419,9 @@ class SetupExecutor:
         elif kind == "unconfirmed":
             fields["cause"] = "child_unconfirmed"
         level = (
-            "info"
+            "error"
+            if observation_error is not None or reconciliation in {"deferred", "refused"}
+            else "info"
             if kind in {"succeeded", "wait"}
             else "warning"
             if kind in {"cancelled", "lost"}
@@ -1269,16 +1437,22 @@ class SetupExecutor:
             _remove_writer_temporaries(resolve_data_paths(self.adapter.repo_root))
 
     @staticmethod
-    def _commit(action: Callable[[], object]) -> None:
+    def _commit(
+        action: Callable[[], SetupOperation | None],
+    ) -> tuple[str, SetupOperation | None]:
         for attempt in range(5):
             try:
-                action()
-                return
+                return "committed", action()
             except ControlError as exc:
                 if exc.code is ErrorCode.FENCING_TOKEN_STALE:
-                    return
+                    return "fence_lost", None
                 if exc.code not in {ErrorCode.STORE_BUSY, ErrorCode.STORE_UNAVAILABLE}:
                     LOGGER.warning("v1 setup reconciliation refused: %s", exc.code.value)
-                    return
-            time.sleep(0.05 * 2**attempt)
+                    return "refused", None
+            except Exception:
+                LOGGER.warning("v1 setup reconciliation deferred after an unexpected store fault")
+                return "deferred", None
+            if attempt < 4:
+                time.sleep(0.05 * 2**attempt)
         LOGGER.warning("v1 setup reconciliation deferred to recovery")
+        return "deferred", None

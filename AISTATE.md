@@ -1,5 +1,9 @@
 # AI 作業状態
 
+## 束H H2-A（2026-12-04 JST、開発版0.1.74）
+
+- #106の固定HEADから診断・ログ・実行制御を改善する作業単位。[対応表・検証・Windows Intel引継ぎ](docs/architecture/program/h2-diagnostics-reliability.md)。進捗の正本は [#105](https://github.com/zawa356/Utteran/issues/105) と [#104](https://github.com/zawa356/Utteran/issues/104)。Windows実機は NOT_RUN。
+
 ## 束H H1 監査結果（2026-12-03 JST、候補0.1.73）
 
 - [#106](https://github.com/zawa356/Utteran/pull/106) に [監査報告](docs/architecture/program/h1-audit-report.md)、[指摘台帳](docs/architecture/program/h1-findings.md)、[H2〜H5計画](docs/architecture/program/h1-remediation-plan.md) を集約。製品監査基点は #103 `0ba180a95d2763ef37f9eb9a6ed74a3e03132cb6`。

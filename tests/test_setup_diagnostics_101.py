@@ -725,6 +725,69 @@ def test_resume_creates_a_second_attempt_with_its_own_records(tmp_path: Path) ->
     raw = (tmp_path / "logs" / "setup" / f"{op}.jsonl").read_text(encoding="utf-8")
     assert SECRET not in raw
 
+    # Simulate a rotation boundary and then loss of the older generation. The
+    # other attempt's complete log must never make the selected one available.
+    current = log.root / f"{op}.jsonl"
+    rotated = log.root / f"{op}.1.jsonl"
+    lines = raw.splitlines(keepends=True)
+    rotated.write_text(
+        "".join(line for line in lines if json.loads(line)["attempt_id"] == a1), encoding="utf-8"
+    )
+    current.write_text(
+        "".join(line for line in lines if json.loads(line)["attempt_id"] == a2), encoding="utf-8"
+    )
+    restarted_log = SetupLog(log.root)
+    assert report(store, restarted_log, op, a1)["log"]["file"] == f"logs/setup/{op}.1.jsonl"
+    assert report(store, restarted_log, op, a2)["log"]["file"] == f"logs/setup/{op}.jsonl"
+    rotated.unlink()
+    missing = report(store, restarted_log, op, a1)
+    assert missing["log"]["state"] == "missing" and missing["log"]["file"] is None
+    assert report(store, restarted_log, op, a2)["log"]["state"] == "available"
+
+
+def test_selected_attempt_detects_a_missing_record_after_restart(
+    tmp_path: Path, monkeypatch
+) -> None:
+    world = World(tmp_path)
+    store = make_store(tmp_path / "ops.sqlite3")
+    log = SetupLog(tmp_path / "logs" / "setup")
+    op = queued_setup(store, world, request("cpu", FW)).body["id"]
+    original = log._write
+
+    def interrupted_write(operation_id, level, event, **fields):
+        if event == "step_finished":
+            raise OSError("synthetic write failure")
+        return original(operation_id, level, event, **fields)
+
+    monkeypatch.setattr(log, "_write", interrupted_write)
+    dispatch(_executor(store, world, log), store)
+    before = report(store, log, op)["log"]
+    after = report(store, SetupLog(log.root), op)["log"]
+    assert before["write_failures"] > 0 and before["state"] == "partial"
+    assert after["write_failures"] == 0 and after["state"] == "partial"
+    assert before["file"] == after["file"]
+
+
+def test_typed_smoke_observations_are_private_and_validated(tmp_path: Path) -> None:
+    observations = [{"kind": "native", "status": "route_unverified", "decoder_markers": 0}]
+    trace = _trace(diagnostics=observations)
+    trace["execution"].update({"beam_size": 5, "word_timestamps": True})
+    world = TracingSmokeWorld(tmp_path, _status("backend_unavailable"), trace)
+    store, log, op = _smoke(tmp_path, world)
+    smoke = next(r for r in records(log, op) if r["event"] == "smoke_result")
+    assert smoke["diagnostics"][0]["decoder_markers"] == 0
+    assert smoke["execution"]["beam_size"] == 5
+    assert smoke["execution"]["word_timestamps"] is True
+    public_report = report(store, log, op)
+    assert public_report["log"]["state"] == "available"
+    assert public_report["failure"]["child_outcome"] == "backend_unavailable"
+    assert "diagnostics" not in json.dumps(public_report)
+
+    observations[0]["sensitive_unexpected"] = TOKEN
+    invalid = parse_child_trace(json.dumps(trace).encode())
+    assert invalid["diagnostics_invalid"] is True and "diagnostics" not in invalid
+    assert TOKEN not in json.dumps(invalid)
+
 
 # ------------------------------------------------------------- 5. the B4 child itself
 
@@ -877,7 +940,7 @@ def report_client(tmp_path: Path):
         yield client, runtime, world, log
 
 
-def test_report_route_is_read_only_authenticated_and_scoped(report_client) -> None:
+def test_report_route_is_read_only_authenticated_and_scoped(report_client, monkeypatch) -> None:
     from test_b8_setup import counts
 
     c, runtime, world, log = report_client
@@ -925,6 +988,23 @@ def test_report_route_is_read_only_authenticated_and_scoped(report_client) -> No
     diag = c.get(f"/api/v1/setup-operations/{op}/diagnostics").json()
     assert set(diag["items"][0]) == {"timestamp", "code", "message_key", "stage", "attempt_id"}
     assert "exit_code" not in json.dumps(diag) and "output" not in json.dumps(diag)
+
+    from utteran_gui import log_locations
+
+    opened: list[Path] = []
+    monkeypatch.setattr(log_locations, "open_log_folder", lambda root: not opened.append(root))
+    url = f"/api/v1/setup-operations/{op}/log-folder"
+    active = c.post(url, params={"attempt_id": attempt}, json={"path": "ignored"})
+    assert active.status_code == 200 and active.json()["file"] == f"logs/setup/{op}.jsonl"
+    assert opened == [log.root]
+    assert c.post(url, params={"attempt_id": other_attempt}).status_code == 404
+    assert c.post(url, params={"attempt_id": "../outside"}).status_code == 404
+    assert c.post(
+        url, params={"attempt_id": attempt}, headers={SESSION_HEADER: "wrong"}
+    ).status_code in {401, 403}
+    (log.root / f"{op}.jsonl").unlink()
+    assert c.post(url, params={"attempt_id": attempt}).status_code == 404
+    assert opened == [log.root]
 
 
 def test_gui_modules_stay_core_free() -> None:
@@ -1394,7 +1474,7 @@ def test_origin_check_reports_this_tree_and_revision(role: str) -> None:
         pytest.skip("this interpreter does not import the checkout under test")
     assert code == 0 and body["ok"] is True and body["isolated"] is True
     marker = "utteran_gui.setup_trace" if role == "gui" else "utteran.capabilities.smoke"
-    assert body["modules"][marker]["diagnostics_revision"] == 3
+    assert body["modules"][marker]["diagnostics_revision"] == 4
     if role == "profile":
         assert body["modules"]["utteran.asr.whisper_cpp"]["under_expected_root"] is True
 

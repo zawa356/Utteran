@@ -28,7 +28,7 @@ from utteran_gui.capability_transport import (
 )
 from utteran_gui.cli import CliAdapter, CliError
 
-# One short-lived metadata reader, with no children, inference imports or probes.
+# One short-lived profile reader. Worker resolution also checks FFmpeg startup.
 Runner = Callable[..., subprocess.CompletedProcess[bytes]]
 
 
@@ -172,4 +172,6 @@ class CapabilityInventoryAdapter:
 
 
 def _known(code: str) -> str:
-    return code if code in {"bridge_invalid", "probe_error"} else "bridge_invalid"
+    if code in {"bridge_invalid", "probe_error", "ffmpeg_missing", "ffmpeg_unavailable"}:
+        return code
+    return "bridge_invalid"

@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 from pydantic import ValidationError
 
+from utteran.audio import ffmpeg_startup_issue
 from utteran.capabilities.collector import refresh_inventory
 from utteran.capabilities.recipes import recipe_catalog
 from utteran.capabilities.resolver import resolve
@@ -66,6 +67,17 @@ def resolve_payload(raw: bytes) -> dict[str, object]:
         policy = Policy.model_validate(data["policy"])
         now = datetime.now(UTC)
         selection: ResolvedSelection = resolve(refresh_inventory(request, now=now), policy, now=now)
+        if (
+            request.execution_path == "worker"
+            and selection.selected is not None
+            and (issue := ffmpeg_startup_issue()) is not None
+        ):
+            return {
+                "schema_version": 1,
+                "reason_code": issue,
+                "selection": None,
+                "worker_models": {},
+            }
         # Every eligible candidate, so a later re-check can confirm an unselected one too.
         chosen = tuple(a.candidate for a in selection.alternatives if a.eligible)
         return {

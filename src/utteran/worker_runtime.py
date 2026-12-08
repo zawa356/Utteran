@@ -9,7 +9,7 @@ import math
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, cast, get_args
 
 from pydantic import BaseModel, ValidationError
 
@@ -17,9 +17,15 @@ from utteran import application
 from utteran.asr.registry import create_asr_backend
 from utteran.config import Config, EnvironmentTokenProvider
 from utteran.config_adapter import ConfigAdaptationError, ExecutionContext, adapt_settings
+from utteran.diagnostics import record_diagnostic
 from utteran.errors import (
+    AudioDecodeError,
     CancelledError,
+    ChildExitUnconfirmedError,
+    ConfigurationError,
     DependencyError,
+    InputError,
+    JobError,
     MemoryBudgetError,
     ModelNotFoundError,
     VramExhaustedError,
@@ -27,6 +33,12 @@ from utteran.errors import (
 from utteran.models.catalog import list_models
 from utteran.pipeline import BackendPool
 from utteran.types import CancelToken, ProgressEvent
+from utteran_contracts.diagnostics import (
+    WorkerConfigurationDiagnostic,
+    WorkerFailureClass,
+    WorkerPhase,
+    WorkerPhaseDiagnostic,
+)
 from utteran_contracts.engines import get_engine
 from utteran_contracts.worker import WorkerArtifact, WorkerErrorCode, WorkerRequest
 from utteran_contracts.worker_framing import ProtocolError
@@ -216,19 +228,41 @@ def execute(
     request: WorkerRequest, cancel: CancelToken, emit: Callable[..., None]
 ) -> dict[str, Any]:
     cancel.raise_if_cancelled()
+    record_diagnostic(WorkerPhaseDiagnostic(phase="configuration"))
     config = explicit_config(request)
+    record_diagnostic(
+        WorkerConfigurationDiagnostic(
+            model_id_sha256=hashlib.sha256(request.context.asr_model.encode("utf-8")).hexdigest(),
+            vad_enabled=(
+                config.asr.whisper_cpp.vad
+                if request.context.native_variant is not None
+                else config.asr.vad_filter
+            ),
+            word_timestamps=config.asr.word_timestamps,
+            beam_size=config.asr.beam_size,
+            diarization_enabled=config.diarization.enabled,
+        )
+    )
+    record_diagnostic(WorkerPhaseDiagnostic(phase="input"))
     prepared = application.prepare_request(Path(request.input_path), config)
+    record_diagnostic(WorkerPhaseDiagnostic(phase="preflight"))
     offline_preflight(config)
     cancel.raise_if_cancelled()
     emit("progress", stage="job", state="validated", fraction=None)
 
+    recorded_stage: str | None = None
+
     def progress(event: ProgressEvent) -> None:
+        nonlocal recorded_stage
         cancel.raise_if_cancelled()
         stage = (
             event.stage
             if event.stage in {"audio", "asr", "diarization", "merge", "export"}
             else "job"
         )
+        if stage != "job" and stage != recorded_stage:
+            record_diagnostic(WorkerPhaseDiagnostic(phase=cast(WorkerPhase, stage)))
+            recorded_stage = stage
         fraction = None
         if event.total is not None and event.total > 0:
             value = event.completed / event.total
@@ -241,6 +275,7 @@ def execute(
             fraction=fraction,
         )
 
+    record_diagnostic(WorkerPhaseDiagnostic(phase="backend_init"))
     token_provider = EnvironmentTokenProvider()
     asr = create_asr_backend(
         config.asr.backend,
@@ -268,6 +303,7 @@ def execute(
             backend_pool=pool,
         )
     # Execution finished and core's finally blocks released locks before completion.
+    record_diagnostic(WorkerPhaseDiagnostic(phase="artifact"))
     if not outcome.job_id or not outcome.output_paths:
         raise ProtocolError(WorkerErrorCode.ARTIFACT_INVALID)
     manifest_path = config.effective_job_dir / outcome.job_id / "manifest.json"
@@ -300,3 +336,34 @@ def error_code(error: Exception) -> WorkerErrorCode:
     if isinstance(error, DependencyError):
         return WorkerErrorCode.DEPENDENCY_MISSING
     return WorkerErrorCode.CORE_FAILURE
+
+
+def failure_class(error: Exception) -> WorkerFailureClass:
+    """Interpret fixed error classes without copying class names/messages from dependencies."""
+    if isinstance(error, ChildExitUnconfirmedError):
+        return "child_exit_unconfirmed"
+    if isinstance(error, (VramExhaustedError, MemoryBudgetError, MemoryError)):
+        return "memory"
+    if isinstance(error, ModelNotFoundError):
+        return "model"
+    if isinstance(error, DependencyError):
+        return "dependency"
+    if isinstance(error, ProtocolError):
+        return "protocol"
+    if isinstance(error, CancelledError):
+        return "cancelled"
+    if isinstance(error, ConfigurationError):
+        return "configuration"
+    if isinstance(error, AudioDecodeError):
+        return "decode"
+    if isinstance(error, InputError):
+        return "input"
+    if isinstance(error, OSError):
+        return "filesystem"
+    if isinstance(error, JobError):
+        return "job"
+    if isinstance(error, ValidationError):
+        return "validation"
+    if isinstance(error, RuntimeError):
+        return "runtime"
+    return "unknown"

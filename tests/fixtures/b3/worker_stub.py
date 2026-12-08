@@ -74,6 +74,17 @@ if mode == "empty":
 if mode == "crash":
     os._exit(7)
 send("accepted", 1, **identity)
+if mode == "abort3":
+    # A native crash such as MSVC abort() exits with 3 and reports nothing (H2-A review).
+    os._exit(3)
+if mode == "diagnostic_flood":
+    sequence = 2
+    for _ in range(80):
+        observation = {"kind": "worker_phase", "phase": "asr"}
+        send("diagnostic", sequence, observation=observation, **identity)
+        sequence += 1
+    send("error", sequence, code="core_failure", **identity)
+    sys.exit(1)
 if mode in {"cancel", "cancel_crash"}:
     send("progress", 2, stage="job", state="validated", fraction=None, **identity)
     cancel = json.loads(sys.stdin.buffer.readline())

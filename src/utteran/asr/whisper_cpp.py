@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -12,15 +13,20 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
+import wave
+from enum import Enum, auto
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, cast, get_args
 
 from utteran.asr.base import ASRBackend
 from utteran.asr.whisper_cpp_words import has_dtw_timestamps, tokens_to_words
 from utteran.config import WhisperCppConfig
+from utteran.diagnostics import diagnostics_enabled, record_diagnostic
 from utteran.errors import (
     BackendUnavailableError,
     CancelledError,
+    ChildExitUnconfirmedError,
     ModelNotFoundError,
     VramExhaustedError,
 )
@@ -38,9 +44,37 @@ from utteran.types import (
     TranscriptionResult,
     Word,
 )
+from utteran_contracts.diagnostics import NativeDiagnostic, NativeInputsDiagnostic, Route
+from utteran_contracts.engines import NativeVariant
 from utteran_paths import resolve_data_paths
 
 _PROGRESS = re.compile(r"progress\s*=\s*(\d{1,3})%")
+_PIPE_DRAIN_TIMEOUT = 5.0
+_WAV_OBSERVATION_FRAMES = 16_000 * 30
+_EXPECTED_ROUTES: dict[str, tuple[Route, Route]] = {
+    "vulkan": ("vulkan", "vulkan"),
+    "openvino_vulkan": ("openvino-gpu", "vulkan"),
+    "openvino": ("openvino-gpu", "cpu"),
+}
+_OBSERVED_ROUTES: dict[str, Route] = {
+    "Vulkan0": "vulkan",
+    "OpenVINO-GPU": "openvino-gpu",
+    "CPU": "cpu",
+}
+_VAD_SEGMENTS = re.compile(
+    r"whisper_vad_segments_from_probs: Final speech segments after filtering: ([0-9]{1,9})"
+)
+_INPUT_TOO_SHORT = re.compile(
+    r"whisper_full_with_state: input is too short - [0-9]{1,9} ms < 100 ms\."
+    r" consider padding the input audio with silence"
+)
+
+
+class _StderrEnd(Enum):
+    EOF = auto()
+    FAILED = auto()
+
+
 _OPENVINO_FAILURE_MARKERS = (
     "in openvino encoder compile routine",
     "openvino encoder init failed",
@@ -79,6 +113,8 @@ class WhisperCppBackend(ASRBackend):
         self._device = ""
         self._backends: dict[str, Any] = {}
         self._fallback_attempted = False
+        self._runtime_sha256: str | None = None
+        self._hardware_sha256: str | None = None
 
     @classmethod
     def is_available(cls) -> bool:
@@ -150,7 +186,10 @@ class WhisperCppBackend(ASRBackend):
 
             if builder.worker_executable(manifest, requested) != self._executable:
                 raise BackendUnavailableError("whisper.cpp private executable unavailable")
-            if None in native_fingerprints(requested, os.environ.get("UTTERAN_PROFILE", "")):
+            self._runtime_sha256, self._hardware_sha256 = native_fingerprints(
+                requested, os.environ.get("UTTERAN_PROFILE", "")
+            )
+            if self._runtime_sha256 is None or self._hardware_sha256 is None:
                 raise BackendUnavailableError("native GPU identity unavailable")
             if (
                 requested not in {"vulkan", "openvino", "openvino_vulkan"}
@@ -181,7 +220,13 @@ class WhisperCppBackend(ASRBackend):
     ) -> TranscriptionResult:
         if self._entry is None or self._model_path is None or self._executable is None:
             raise BackendUnavailableError("whisper.cppバックエンドがloadされていません。")
-        with tempfile.TemporaryDirectory(prefix="utteran-whisper-cpp-") as temporary:
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        # An unreaped Windows child can keep staged files open. A cleanup error
+        # must never replace the exception that tells the worker to retain ownership.
+        with tempfile.TemporaryDirectory(
+            prefix="utteran-whisper-cpp-", ignore_cleanup_errors=True
+        ) as temporary:
             temporary_path = Path(temporary)
             output_prefix = temporary_path / "result"
             staged_model = _stage_model(self._model_path, temporary_path / "model")
@@ -199,6 +244,7 @@ class WhisperCppBackend(ASRBackend):
                         resolved_vad = None
                 if resolved_vad is None:
                     if self._private_model is not None:
+                        self._record_inputs(audio_path, run_settings, options, None)
                         raise ModelNotFoundError("Silero VAD model missing")
                     logging.getLogger(__name__).warning(
                         "Silero VADモデルが未取得のため、この実行だけVADを無効にします。"
@@ -234,6 +280,8 @@ class WhisperCppBackend(ASRBackend):
                     raise BackendUnavailableError("private staging path outside root")
                 index = command.index("--vad-model") + 1
                 command[index] = str(_private_relative(staged_vad, temporary_path))
+            if private:
+                self._record_inputs(staged_audio, run_settings, options, command)
             try:
                 if private:
                     stderr = _run_process(
@@ -243,6 +291,8 @@ class WhisperCppBackend(ASRBackend):
                 else:
                     stderr = _run_process(command, self._variant, progress, cancel)
             except BackendUnavailableError as error:
+                if isinstance(error, ChildExitUnconfirmedError):
+                    raise
                 fallback = self._fallback_variant(str(error))
                 if fallback is None:
                     raise
@@ -275,23 +325,52 @@ class WhisperCppBackend(ASRBackend):
                 stderr = _run_process(command, fallback, progress, cancel)
             output_path = output_prefix.with_suffix(".json")
             if not output_path.is_file():
+                if private:
+                    record_diagnostic(
+                        NativeDiagnostic(
+                            status="output_invalid", variant=_diagnostic_variant(self._variant)
+                        )
+                    )
                 raise BackendUnavailableError(
                     "whisper-cliがJSONを生成しませんでした"
                     if private
                     else "whisper-cliがJSONを生成しませんでした: "
                     + summarize_subprocess_error(stderr)
                 )
-            raw_output = output_path.read_bytes()
+            try:
+                raw_output = output_path.read_bytes()
+            except OSError:
+                if private:
+                    record_diagnostic(
+                        NativeDiagnostic(
+                            status="output_invalid", variant=_diagnostic_variant(self._variant)
+                        )
+                    )
+                raise
             try:
                 output_text = raw_output.decode("utf-8")
             except UnicodeDecodeError as error:
                 if private:
+                    record_diagnostic(
+                        NativeDiagnostic(
+                            status="output_invalid", variant=_diagnostic_variant(self._variant)
+                        )
+                    )
                     raise BackendUnavailableError("invalid native JSON") from None
                 logging.getLogger(__name__).warning(
                     "whisper.cpp JSONの不正UTF-8を置換しました: byte_offset=%d", error.start
                 )
                 output_text = raw_output.decode("utf-8", errors="replace")
-            data = json.loads(output_text)
+            try:
+                data = json.loads(output_text)
+            except ValueError:
+                if private:
+                    record_diagnostic(
+                        NativeDiagnostic(
+                            status="output_invalid", variant=_diagnostic_variant(self._variant)
+                        )
+                    )
+                raise
         return _convert_result(
             data,
             self._entry,
@@ -301,12 +380,57 @@ class WhisperCppBackend(ASRBackend):
             max_word_duration_seconds=self.settings.max_word_duration_seconds,
         )
 
+    def _record_inputs(
+        self,
+        audio: Path,
+        settings: WhisperCppConfig,
+        options: ASROptions,
+        command: list[str] | None,
+    ) -> None:
+        if not diagnostics_enabled():
+            return
+        frames, rate, silent = _observe_wav(audio)
+        model_files = [self._model_path] if self._model_path is not None else []
+        if model_files and self._variant in {"openvino", "openvino_vulkan"}:
+            model = model_files[0]
+            model_files.extend(
+                model.with_name(f"{model.stem}-encoder-openvino.{extension}")
+                for extension in ("xml", "bin")
+            )
+        record_diagnostic(
+            NativeInputsDiagnostic(
+                variant=_diagnostic_variant(self._variant),
+                vad_enabled="--vad" in command if command is not None else settings.vad,
+                vad_asset_present=settings.vad_model is not None if settings.vad else None,
+                duration_ms=frames * 1000 // rate if frames is not None and rate else None,
+                frames=frames,
+                silent=silent,
+                sample_rate=rate,
+                native_sha256=_observe_file_hash(self._executable),
+                runtime_sha256=self._runtime_sha256,
+                hardware_sha256=self._hardware_sha256,
+                model_identity_sha256=_observe_file_identity(model_files),
+                native_libraries_identity_sha256=_observe_libraries(
+                    self._executable, self._variant
+                ),
+                vad_model_sha256=_observe_file_hash(settings.vad_model),
+                vad_threshold=settings.vad_threshold if settings.vad else None,
+                word_timestamps=options.word_timestamps,
+                flash_attention_disabled=("--no-flash-attn" in command) if command else None,
+                beam_size=options.beam_size,
+                threads=settings.threads or None,
+                no_context=settings.no_context,
+            )
+        )
+
     def unload(self) -> None:
         self._entry = None
         self._model_path = None
         self._executable = None
         self._backends = {}
         self._fallback_attempted = False
+        self._runtime_sha256 = None
+        self._hardware_sha256 = None
 
     def _fallback_variant(self, detail: str) -> str | None:
         if (
@@ -469,44 +593,140 @@ def summarize_subprocess_error(stderr: str) -> str:
     return mask_secrets(" | ".join(diagnostics[-5:]) or "詳細はrawログの明示有効化後に確認")
 
 
-def _private_route(stderr: str, variant: str) -> tuple[str, str]:
+def _diagnostic_variant(variant: str) -> NativeVariant | None:
+    return cast(NativeVariant, variant) if variant in get_args(NativeVariant) else None
+
+
+def _observe_wav(path: Path) -> tuple[int | None, int | None, bool | None]:
+    """Inspect a bounded PCM16 mono prefix. A zero prefix alone proves no silence."""
+    try:
+        with wave.open(str(path), "rb") as source:
+            frames = source.getnframes()
+            rate = source.getframerate()
+            if source.getnchannels() != 1 or source.getsampwidth() != 2:
+                return frames, rate, None
+            samples = source.readframes(min(frames, _WAV_OBSERVATION_FRAMES))
+            if any(samples):
+                return frames, rate, False
+            return frames, rate, True if len(samples) == frames * 2 else None
+    except (OSError, EOFError, ValueError, wave.Error):
+        return None, None, None
+
+
+def _observe_file_hash(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    try:
+        with path.open("rb") as asset:
+            return hashlib.file_digest(asset, "sha256").hexdigest()
+    except OSError:
+        return None
+
+
+def _observe_file_identity(paths: list[Path]) -> str | None:
+    if not paths:
+        return None
+    try:
+        identities = []
+        for path in paths:
+            info = path.stat()
+            identities.append((path.name, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    except OSError:
+        return None
+    return hashlib.sha256(json.dumps(identities).encode("ascii")).hexdigest()
+
+
+def _observe_libraries(executable: Path | None, variant: str) -> str | None:
+    if executable is None:
+        return None
+    try:
+        paths = [
+            path
+            for directory in (executable.parent, *resolve_runtime_library_dirs(variant))
+            for path in sorted(directory.iterdir())
+            if path.suffix.casefold() in {".dll", ".so", ".dylib"} and path.is_file()
+        ]
+    except OSError:
+        return None
+    return _observe_file_identity(paths)
+
+
+def _private_observations(stderr: str, variant: str, returncode: int | None) -> NativeDiagnostic:
     encoders = set(re.findall(r"^utteran encoder (.+)$", stderr, re.MULTILINE))
     decoders = set(re.findall(r"^utteran decoder (.+)$", stderr, re.MULTILINE))
-    observed = {"Vulkan0": "vulkan", "OpenVINO-GPU": "openvino-gpu", "CPU": "cpu"}
-    encoder = observed.get(next(iter(encoders)), "unknown") if len(encoders) == 1 else "unknown"
-    decoder = observed.get(next(iter(decoders)), "unknown") if len(decoders) == 1 else "unknown"
+    encoder = (
+        _OBSERVED_ROUTES.get(next(iter(encoders)), "unknown") if len(encoders) == 1 else "unknown"
+    )
+    decoder = (
+        _OBSERVED_ROUTES.get(next(iter(decoders)), "unknown") if len(decoders) == 1 else "unknown"
+    )
+    expected = _EXPECTED_ROUTES.get(variant, (None, None))
+    lines = stderr.splitlines()
+    counts = re.findall(r"^utteran gpu count (\d{1,3})$", stderr, re.MULTILINE)
+    segments = {
+        int(match[1]) for line in lines if (match := _VAD_SEGMENTS.fullmatch(line)) is not None
+    }
+    return NativeDiagnostic(
+        status="completed",
+        variant=_diagnostic_variant(variant),
+        returncode=returncode,
+        expected_encoder=expected[0],
+        expected_decoder=expected[1],
+        observed_encoder=encoder,
+        observed_decoder=decoder,
+        encoder_markers=len(encoders),
+        decoder_markers=len(decoders),
+        gpu_count=int(counts[0]) if len(counts) == 1 else None,
+        device_markers=len(re.findall(r"^utteran device Vulkan0\|(.+)$", stderr, re.MULTILINE)),
+        vad_speech_segments=next(iter(segments)) if len(segments) == 1 else None,
+        input_too_short=True if any(_INPUT_TOO_SHORT.fullmatch(line) for line in lines) else None,
+    )
+
+
+def _private_route(stderr: str, variant: str) -> tuple[str, str]:
+    observation = _private_observations(stderr, variant, 0)
+    encoder = observation.observed_encoder or "unknown"
+    decoder = observation.observed_decoder or "unknown"
     route = (encoder, decoder)
-    expected = {
-        "vulkan": ("vulkan", "vulkan"),
-        "openvino_vulkan": ("openvino-gpu", "vulkan"),
-        "openvino": ("openvino-gpu", "cpu"),
-    }[variant]
+    expected = _EXPECTED_ROUTES[variant]
     if route != expected:
+        status = "route_unverified"
+        if observation.encoder_markers == observation.decoder_markers == 0:
+            if observation.vad_speech_segments == 0:
+                status = "vad_no_speech"
+            elif observation.input_too_short:
+                status = "not_executed"
+        record_diagnostic(observation.model_copy(update={"status": status}))
         # Fixed vocabulary only (#101): observed vs expected route and marker counts.
         raise BackendUnavailableError(
             f"native route unverified (observed={encoder}/{decoder}, "
-            f"expected={expected[0]}/{expected[1]}, encoder_markers={len(encoders)}, "
-            f"decoder_markers={len(decoders)})"
+            f"expected={expected[0]}/{expected[1]}, encoder_markers={observation.encoder_markers}, "
+            f"decoder_markers={observation.decoder_markers})"
         )
     if "vulkan" in expected:
         from utteran.capabilities.fingerprints import windows_display_adapter
 
         devices = re.findall(r"^utteran device Vulkan0\|(.+)$", stderr, re.MULTILINE)
         adapter = windows_display_adapter()
-        counts = re.findall(r"^utteran gpu count (\d{1,3})$", stderr, re.MULTILINE)
         name_match = (
             len(devices) == 1
             and adapter is not None
             and devices[0].casefold().strip() == adapter[0].casefold().strip()
         )
+        observation = observation.model_copy(
+            update={"adapter_available": adapter is not None, "device_identity_match": name_match}
+        )
         if "utteran gpu count 1" not in stderr.splitlines() or not name_match:
+            record_diagnostic(observation.model_copy(update={"status": "device_unverified"}))
+            gpu_count = "unknown" if observation.gpu_count is None else str(observation.gpu_count)
             # Counts and booleans only; adapter names are not repeated here (#101).
             raise BackendUnavailableError(
                 "Vulkan device identity unverified ("
-                f"gpu_count={counts[0] if len(counts) == 1 else 'unknown'}, "
+                f"gpu_count={gpu_count}, "
                 f"vulkan_devices={len(devices)}, windows_adapter={adapter is not None}, "
                 f"name_match={name_match})"
             )
+    record_diagnostic(observation)
     return route
 
 
@@ -533,6 +753,9 @@ def _run_process(
 
         adapter = windows_display_adapter()
         if adapter is None:
+            record_diagnostic(
+                NativeDiagnostic(status="device_unverified", variant=_diagnostic_variant(variant))
+            )
             raise BackendUnavailableError("native GPU identity unavailable")
         expected = adapter[0]
         environment.pop("UTTERAN_PRIVATE_NATIVE_LUID", None)
@@ -541,6 +764,11 @@ def _run_process(
 
             identity = openvino_gpu_identity(adapter)
             if identity is None:
+                record_diagnostic(
+                    NativeDiagnostic(
+                        status="device_unverified", variant=_diagnostic_variant(variant)
+                    )
+                )
                 raise BackendUnavailableError("OpenVINO GPU identity unavailable")
             expected, environment["UTTERAN_PRIVATE_NATIVE_LUID"] = identity
         environment["UTTERAN_PRIVATE_NATIVE"] = expected
@@ -551,58 +779,115 @@ def _run_process(
         if len(private_body) > 1024 * 1024 or len(args) > 127:
             raise BackendUnavailableError("private native arguments exceed limit")
         command = [command[0], "--utteran-stdin"]
-    process = subprocess.Popen(
-        command,
-        cwd=private_cwd,
-        stdin=subprocess.PIPE if private_body is not None else subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=environment,
-        creationflags=creationflags,
-    )
-    lines: queue.Queue[str | None] = queue.Queue()
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=private_cwd,
+            stdin=subprocess.PIPE if private_body is not None else subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=environment,
+            creationflags=creationflags,
+        )
+    except OSError:
+        record_diagnostic(
+            NativeDiagnostic(status="launch_failed", variant=_diagnostic_variant(variant))
+        )
+        raise BackendUnavailableError("native launch failed") from None
+    lines: queue.Queue[str | _StderrEnd] = queue.Queue(maxsize=128)
+    stopped = threading.Event()
+    writer_done = threading.Event()
+    writer_failed = threading.Event()
+
+    def publish(event: str | _StderrEnd) -> None:
+        while not stopped.is_set():
+            try:
+                lines.put(event, timeout=0.1)
+                return
+            except queue.Full:
+                continue
 
     def read_stderr() -> None:
-        assert process.stderr is not None
-        for line in process.stderr:
-            lines.put(line)
-        lines.put(None)
+        try:
+            assert process.stderr is not None
+            with process.stderr as stream:
+                for line in stream:
+                    publish(line)
+                    if stopped.is_set():
+                        return
+        except Exception:
+            publish(_StderrEnd.FAILED)
+        else:
+            publish(_StderrEnd.EOF)
 
-    threading.Thread(target=read_stderr, daemon=True).start()
-    if private_body is not None:
-        assert process.stdin is not None
-        stream = process.stdin
-        body = private_body
+    def feed() -> None:
+        try:
+            stream = process.stdin
+            assert isinstance(stream, io.TextIOWrapper) and private_body is not None
+            with stream:
+                stream.buffer.write(private_body)
+                stream.buffer.flush()
+        except Exception:
+            writer_failed.set()
+        finally:
+            writer_done.set()
 
-        def feed() -> None:
-            assert isinstance(stream, io.TextIOWrapper)
-            try:
-                with stream:
-                    stream.buffer.write(body)
-                    stream.buffer.flush()
-            except OSError:
-                pass
-
-        threading.Thread(target=feed, daemon=True).start()
     captured: list[str] = []
     finished_reader = False
+    drain_deadline: float | None = None
+    failure: str | None = None
+    observe = diagnostics_enabled()
     try:
-        while process.poll() is None or not finished_reader:
+        threading.Thread(target=read_stderr, daemon=True).start()
+        if private_body is not None:
+            threading.Thread(target=feed, daemon=True).start()
+        else:
+            writer_done.set()
+        while True:
             if cancel is not None and cancel.is_cancelled:
+                failure = "cancelled"
                 raise CancelledError
+            if writer_done.is_set() and writer_failed.is_set() and process.poll() is None:
+                # The live child is stopped in ``finally``. After the child exited, the
+                # same pipe-drain proof as a normal exit applies below (H1-03).
+                failure = "stdin_write_failed"
+                raise BackendUnavailableError("native stdin write failed")
+            if process.poll() is not None:
+                if finished_reader and writer_done.is_set():
+                    # The writer may have reported failure since the first check.
+                    if writer_failed.is_set():
+                        failure = "stdin_write_failed"
+                        raise BackendUnavailableError("native stdin write failed")
+                    break
+                if drain_deadline is None:
+                    drain_deadline = time.monotonic() + _PIPE_DRAIN_TIMEOUT
+                elif time.monotonic() >= drain_deadline:
+                    failure = "stderr_drain_timeout"
+                    # A descendant may still hold an inherited pipe even when the
+                    # direct child exited. Let the supervising worker require recovery.
+                    raise ChildExitUnconfirmedError("native pipes did not close after process exit")
             try:
                 line = lines.get(timeout=0.1)
             except queue.Empty:
                 continue
-            if line is None:
+            if line is _StderrEnd.FAILED:
+                failure = "stderr_read_failed"
+                raise BackendUnavailableError("native stderr read failed")
+            if line is _StderrEnd.EOF:
                 finished_reader = True
                 continue
             if private_cwd is None:
                 captured.append(line)
-            elif line.startswith("utteran "):
+            elif line.startswith("utteran ") or (
+                observe
+                and (
+                    _VAD_SEGMENTS.fullmatch(line.rstrip("\n"))
+                    or _INPUT_TOO_SHORT.fullmatch(line.rstrip("\n"))
+                )
+            ):
                 if line not in captured and len(captured) < 64:
                     captured.append(line)
             elif "out of memory" not in captured and any(
@@ -614,12 +899,44 @@ def _run_process(
             percent = parse_progress(line)
             if percent is not None and progress is not None:
                 progress(ProgressEvent("asr", percent, 100, "whisper.cpp文字起こし中"))
-        stderr = "".join(captured)
+    except CancelledError:
+        # A cancel raised by the progress callback is still a cancel.
+        failure = failure or "cancelled"
+        raise
+    except BaseException:
+        failure = failure or "failed"
+        raise
     finally:
-        if process.poll() is None:
-            _terminate_tree(process)
+        stopped.set()
+        try:
+            if process.poll() is None:
+                _terminate_tree(process)
+        except ChildExitUnconfirmedError:
+            record_diagnostic(
+                _private_observations(
+                    "".join(captured) if private_cwd is not None else "", variant, None
+                ).model_copy(update={"status": "child_exit_unconfirmed"})
+            )
+            # Consumers keep the last record per kind: do not overwrite this one.
+            failure = None
+            raise
+        finally:
+            if failure is not None:
+                record_diagnostic(
+                    _private_observations(
+                        "".join(captured) if private_cwd is not None else "",
+                        variant,
+                        process.returncode,
+                    ).model_copy(update={"status": failure})
+                )
+    stderr = "".join(captured)
     if private_cwd is not None:
         if process.returncode:
+            record_diagnostic(
+                _private_observations(stderr, variant, process.returncode).model_copy(
+                    update={"status": "child_exit_nonzero"}
+                )
+            )
             detail = stderr.casefold()
             if any(
                 word in detail for word in ("out of memory", "out_of_device_memory", "bad_alloc")
@@ -652,19 +969,29 @@ def _run_process(
 
 
 def _terminate_tree(process: subprocess.Popen[str]) -> None:
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-            capture_output=True,
-            check=False,
-        )
-    else:
-        process.terminate()
     try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5,
+            )
+        else:
+            process.terminate()
         process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
+        return
+    except (OSError, subprocess.TimeoutExpired):
+        if process.poll() is not None:
+            return
+    try:
         process.kill()
-        process.wait()
+        process.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        if process.poll() is None:
+            raise ChildExitUnconfirmedError("native child exit unconfirmed") from None
 
 
 def _stage_model(source: Path, directory: Path) -> Path:

@@ -247,6 +247,62 @@ def test_http_end_to_end_submit_dispatch_and_controls(client: TestClient, env: E
     )
 
 
+def test_job_log_folder_is_scoped_and_returns_only_a_fixed_filename(
+    client: TestClient, env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from utteran_gui import log_locations, logging_runtime
+
+    runtime: JobRuntime = client.runtime  # type: ignore[attr-defined]
+    assert runtime.dispatcher is not None and runtime.store is not None
+    first, second = env.submit(env.file("a.wav"), env.file("b.wav")).batch.jobs
+    runtime.store.set_dispatch(runtime.store.queue().revision, "running")
+    assert runtime.dispatcher.run_once() and runtime.dispatcher.run_once()
+    attempt = runtime.store.get_job(first.id).attempts[-1].id
+    other_attempt = runtime.store.get_job(second.id).attempts[-1].id
+
+    log_dir = tmp_path / "normal-logs"
+    log_dir.mkdir()
+    (log_dir / "app.log.2").write_text(
+        json.dumps(
+            {
+                "logger": "utteran_gui.stage",
+                "message": "worker_attempt_diagnostic",
+                "fields": {
+                    "job_id": first.id,
+                    "attempt_id": attempt,
+                    "worker_terminal": "error",
+                    "private": SENTINEL,
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    opened: list[Path] = []
+    monkeypatch.setattr(logging_runtime, "active_gui_log_dir", lambda: log_dir)
+
+    def record_open(root: Path) -> bool:
+        opened.append(root)
+        return True
+
+    monkeypatch.setattr(log_locations, "open_log_folder", record_open)
+    url = f"/api/v1/jobs/{first.id}/log-folder"
+    answer = client.post(url, params={"attempt_id": attempt})
+    assert answer.status_code == 200 and answer.json() == {
+        "schema_version": 1,
+        "job_id": first.id,
+        "attempt_id": attempt,
+        "file": "app.log.2",
+        "opened": True,
+        "worker_recorded": True,
+    }
+    assert str(log_dir) not in answer.text and SENTINEL not in answer.text
+    assert client.post(url, params={"attempt_id": other_attempt}).status_code == 404
+    assert client.post(url, params={"attempt_id": "../other"}).status_code == 404
+    assert client.post(url, headers={SESSION_HEADER: "wrong"}).status_code == 401
+    assert opened == [log_dir]
+
+
 def test_http_input_failures_are_fixed_codes(client: TestClient, env: Env) -> None:
     raw = client.post(
         "/api/v1/jobs",

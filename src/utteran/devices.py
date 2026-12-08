@@ -24,7 +24,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, cast
 
-from utteran.audio import find_ffmpeg
+from utteran.audio import ffmpeg_version, find_ffmpeg
 from utteran.errors import BackendUnavailableError, FfmpegNotFoundError
 from utteran.logging import structured_event
 from utteran_paths import resolve_data_paths
@@ -1208,13 +1208,7 @@ def detect_ffmpeg(configured_path: Path | None = None) -> FfmpegReport:
     except FfmpegNotFoundError as exc:
         return FfmpegReport(False, None, None, str(exc))
     try:
-        completed = subprocess.run(
-            [str(path), "-version"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+        completed = ffmpeg_version(path, capture=True)
         first_line = completed.stdout.splitlines()[0] if completed.stdout else None
         return FfmpegReport(completed.returncode == 0, str(path), first_line)
     except (OSError, subprocess.SubprocessError) as exc:

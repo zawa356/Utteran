@@ -287,3 +287,26 @@ def test_anonymous_rejection_is_terminal(worker_request: WorkerRequest, kind: st
     )
     with pytest.raises(ProtocolError, match="invalid_sequence"):
         state.accept(event)
+
+
+@pytest.mark.parametrize(
+    "injected",
+    [
+        {"status": "PRIVATE_PROMPT"},
+        {"returncode": "7"},
+        {"encoder_markers": -1},
+        {"observed_encoder": "PRIVATE_PROMPT"},
+        {"unrecognized_field": "PRIVATE_PROMPT"},
+    ],
+)
+def test_worker_native_observation_rejects_untrusted_values(
+    worker_request: WorkerRequest, injected: dict[str, Any]
+) -> None:
+    frame = dict(
+        type="diagnostic",
+        sequence=2,
+        observation={"kind": "native", "status": "route_unverified", **injected},
+        **ids(worker_request),
+    )
+    with pytest.raises(ValidationError):
+        EVENT_ADAPTER.validate_python(frame)

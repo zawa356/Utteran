@@ -3,17 +3,27 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Literal, cast
 
 from utteran_gui.cli import CliAdapter, TranscriptionOptions
+from utteran_gui.logging_runtime import log_stage
 from utteran_gui.operation_queue import OperationQueue, QueueStatus
-from utteran_gui.processes import PopenFactory, TreeKiller, build_popen_kwargs, kill_process_tree
+from utteran_gui.processes import (
+    ChildLaunchUnconfirmed,
+    PopenFactory,
+    TreeKiller,
+    build_popen_kwargs,
+    kill_orphaned_process_group,
+    kill_process_tree,
+)
 from utteran_gui.security import mask_secrets, sanitize_json
 
 JobStatus = Literal["starting", "running", "completed", "failed", "cancelled"]
@@ -63,6 +73,7 @@ class JobManager:
         self.cli = cli
         self._popen_factory = popen_factory or cast(PopenFactory, subprocess.Popen)
         self._tree_killer = tree_killer or kill_process_tree
+        self._orphan_killer = kill_orphaned_process_group
         self._stall_seconds = stall_seconds
         self.queue = operation_queue or OperationQueue()
         self._lock = threading.RLock()
@@ -104,8 +115,7 @@ class JobManager:
             if process is None:
                 self._finish_cancelled(job)
                 return
-        if process is not None and process.poll() is None:
-            self._tree_killer(process)
+        self._request_child_stop(job_id, process)
 
     def _run_queued(self, job_id: str) -> QueueStatus:
         self._run(job_id)
@@ -124,6 +134,7 @@ class JobManager:
         return events, terminal
 
     def _run(self, job_id: str) -> None:
+        launch_unconfirmed = False
         with self._lock:
             job = self._job(job_id)
             if job.cancel_requested:
@@ -132,19 +143,12 @@ class JobManager:
             kwargs = build_popen_kwargs(cwd=self.cli.repo_root, env=job.environment)
             try:
                 process = self._popen_factory(job.command, **kwargs)
+            except ChildLaunchUnconfirmed as exc:
+                process = exc.process
+                launch_unconfirmed = True
+                self._record_supervision_fault(job_id, "child_launch_unconfirmed")
             except Exception as exc:
-                self._append_raw(job, f"Failed to launch CLI: {exc}")
-                self._append_event(
-                    job,
-                    {
-                        "schema_version": 1,
-                        "timestamp": _now(),
-                        "event": "error",
-                        "error_type": type(exc).__name__,
-                        "message": mask_secrets(str(exc)),
-                        "exit_code": 1,
-                    },
-                )
+                self._record_supervision_fault(job_id, "launch_failed", exc=exc)
                 self._finish(job, 1)
                 return
             job.process = process
@@ -152,29 +156,137 @@ class JobManager:
             job.started_at = _now()
             job.started_monotonic = time.monotonic()
 
+        stdout_failed = threading.Event()
         stdout_thread = threading.Thread(
             target=self._read_plain_stream,
-            args=(job_id, process.stdout),
+            args=(job_id, process, stdout_failed),
             name=f"utteran-gui-stdout-{job_id[:8]}",
             daemon=True,
         )
-        stdout_thread.start()
-        if process.stderr is not None:
-            for line in process.stderr:
-                self._handle_stderr_line(job_id, line)
-        return_code = process.wait()
-        stdout_thread.join(timeout=2.0)
+        stdout_started = False
+        supervision_failed = launch_unconfirmed
+        if launch_unconfirmed:
+            self._request_child_stop(job_id, process)
+        else:
+            try:
+                stdout_thread.start()
+                stdout_started = True
+            except Exception as exc:
+                supervision_failed = True
+                self._record_supervision_fault(job_id, "stdout_start_failed", exc=exc)
+                self._request_child_stop(job_id, process)
+        if stdout_started and process.stderr is not None:
+            try:
+                for line in process.stderr:
+                    self._handle_stderr_line(job_id, line)
+            except Exception as exc:
+                supervision_failed = True
+                self._record_supervision_fault(job_id, "stderr_failed", exc=exc)
+                self._request_child_stop(job_id, process)
+        if supervision_failed:
+            return_code = self._await_child_exit(job_id, process)
+        else:
+            try:
+                return_code = process.wait()
+            except Exception as exc:
+                supervision_failed = True
+                self._record_supervision_fault(job_id, "wait_failed", exc=exc)
+                self._request_child_stop(job_id, process)
+                return_code = self._await_child_exit(job_id, process)
+        if stdout_started:
+            stdout_thread.join(timeout=2.0)
+            if stdout_thread.is_alive():
+                supervision_failed = True
+                self._record_supervision_fault(job_id, "stdout_eof_unconfirmed")
+                # The CLI exited but a descendant still holds stdout. Keep the queue
+                # slot until EOF, and stop the CLI's own process group where the OS
+                # allows it, so a lingering descendant cannot hold the slot for good.
+                try:
+                    stopped = self._orphan_killer(process)
+                except Exception as exc:
+                    stopped = False
+                    self._record_supervision_fault(job_id, "descendant_stop_failed", exc=exc)
+                if not stopped:
+                    self._record_supervision_fault(job_id, "descendant_stop_unavailable")
+                stdout_thread.join()
+        for stream in (process.stderr, process.stdout):
+            if stream is not None:
+                with suppress(Exception):
+                    stream.close()
         with self._lock:
             job = self._job(job_id)
-            effective_code = 130 if job.cancel_requested else return_code
+            effective_code = return_code
+            if job.cancel_requested:
+                effective_code = 130
+            elif supervision_failed or stdout_failed.is_set():
+                effective_code = 1
             self._finish(job, effective_code)
 
-    def _read_plain_stream(self, job_id: str, stream: Any) -> None:
+    def _read_plain_stream(
+        self, job_id: str, process: subprocess.Popen[str], failed: threading.Event
+    ) -> None:
+        stream = process.stdout
         if stream is None:
             return
-        for line in stream:
-            with self._lock:
-                self._append_raw(self._job(job_id), line)
+        try:
+            for line in stream:
+                with self._lock:
+                    self._append_raw(self._job(job_id), line)
+        except Exception as exc:
+            failed.set()
+            self._record_supervision_fault(job_id, "stdout_failed", exc=exc)
+            self._request_child_stop(job_id, process)
+
+    def _request_child_stop(self, job_id: str, process: subprocess.Popen[str]) -> None:
+        try:
+            if process.poll() is None:
+                self._tree_killer(process)
+        except Exception as exc:
+            self._record_supervision_fault(job_id, "termination_request_failed", exc=exc)
+
+    def _await_child_exit(self, job_id: str, process: subprocess.Popen[str]) -> int:
+        # Returning to OperationQueue would release its slot. A failed wait/kill
+        # is not an exit, so keep supervising until one of the observations succeeds.
+        with suppress(Exception):
+            code = process.poll()
+            if code is not None:
+                return code
+        self._record_supervision_fault(job_id, "child_exit_unconfirmed")
+        while True:
+            try:
+                return process.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                continue
+            except Exception:
+                with suppress(Exception):
+                    code = process.poll()
+                    if code is not None:
+                        return code
+                time.sleep(0.5)
+
+    def _record_supervision_fault(
+        self, job_id: str, stage: str, *, exc: Exception | None = None
+    ) -> None:
+        with self._lock:
+            self._append_event(
+                self._job(job_id),
+                {
+                    "schema_version": 1,
+                    "timestamp": _now(),
+                    "event": "error",
+                    "error_type": stage,
+                    "message": stage,
+                    "exit_code": 1,
+                },
+            )
+        with suppress(Exception):
+            log_stage(
+                "legacy_job_supervision",
+                level=logging.WARNING,
+                job_id=job_id,
+                phase=stage,
+                errno=exc.errno if isinstance(exc, OSError) and type(exc.errno) is int else None,
+            )
 
     def _handle_stderr_line(self, job_id: str, line: str) -> None:
         parsed = parse_progress_line(line)

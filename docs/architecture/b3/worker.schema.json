@@ -220,6 +220,51 @@
       "title": "ExtraArguments",
       "type": "object"
     },
+    "FFmpegDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "ffmpeg",
+          "default": "ffmpeg",
+          "title": "Kind",
+          "type": "string"
+        },
+        "returncode": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Returncode"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "missing",
+            "launch_failed",
+            "decode_failed",
+            "timeout",
+            "cancelled",
+            "child_exit_unconfirmed",
+            "failed",
+            "unobserved"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "FFmpegDiagnostic",
+      "type": "object"
+    },
     "FasterWhisperSettings": {
       "additionalProperties": false,
       "properties": {
@@ -252,6 +297,547 @@
       "type": "object"
     },
     "JsonValue": {},
+    "NativeDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter_available": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adapter Available"
+        },
+        "decoder_markers": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decoder Markers"
+        },
+        "device_identity_match": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device Identity Match"
+        },
+        "device_markers": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device Markers"
+        },
+        "encoder_markers": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Encoder Markers"
+        },
+        "expected_decoder": {
+          "anyOf": [
+            {
+              "enum": [
+                "cpu",
+                "vulkan",
+                "openvino-gpu",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Decoder"
+        },
+        "expected_encoder": {
+          "anyOf": [
+            {
+              "enum": [
+                "cpu",
+                "vulkan",
+                "openvino-gpu",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Encoder"
+        },
+        "gpu_count": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpu Count"
+        },
+        "input_too_short": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Too Short"
+        },
+        "kind": {
+          "const": "native",
+          "default": "native",
+          "title": "Kind",
+          "type": "string"
+        },
+        "observed_decoder": {
+          "anyOf": [
+            {
+              "enum": [
+                "cpu",
+                "vulkan",
+                "openvino-gpu",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Decoder"
+        },
+        "observed_encoder": {
+          "anyOf": [
+            {
+              "enum": [
+                "cpu",
+                "vulkan",
+                "openvino-gpu",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Encoder"
+        },
+        "returncode": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Returncode"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "cancelled",
+            "asset_missing",
+            "output_invalid",
+            "unobserved",
+            "child_exit_unconfirmed",
+            "launch_failed",
+            "stderr_read_failed",
+            "stdin_write_failed",
+            "stderr_drain_timeout",
+            "child_exit_nonzero",
+            "route_unverified",
+            "device_unverified",
+            "failed",
+            "not_executed",
+            "vad_no_speech"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "vad_speech_segments": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vad Speech Segments"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "enum": [
+                "cpu",
+                "vulkan",
+                "openvino",
+                "openvino_vulkan"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Variant"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "NativeDiagnostic",
+      "type": "object"
+    },
+    "NativeInputsDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "beam_size": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Beam Size"
+        },
+        "duration_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration Ms"
+        },
+        "flash_attention_disabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Flash Attention Disabled"
+        },
+        "frames": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frames"
+        },
+        "hardware_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hardware Sha256"
+        },
+        "kind": {
+          "const": "native_inputs",
+          "default": "native_inputs",
+          "title": "Kind",
+          "type": "string"
+        },
+        "model_identity_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Identity Sha256"
+        },
+        "native_libraries_identity_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Native Libraries Identity Sha256"
+        },
+        "native_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Native Sha256"
+        },
+        "no_context": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "No Context"
+        },
+        "runtime_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runtime Sha256"
+        },
+        "sample_rate": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sample Rate"
+        },
+        "silent": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Silent"
+        },
+        "threads": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threads"
+        },
+        "vad_asset_present": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vad Asset Present"
+        },
+        "vad_enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vad Enabled"
+        },
+        "vad_min_silence_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vad Min Silence Ms"
+        },
+        "vad_min_speech_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vad Min Speech Ms"
+        },
+        "vad_model_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vad Model Sha256"
+        },
+        "vad_threshold": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vad Threshold"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "enum": [
+                "cpu",
+                "vulkan",
+                "openvino",
+                "openvino_vulkan"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Variant"
+        },
+        "word_timestamps": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Word Timestamps"
+        }
+      },
+      "title": "NativeInputsDiagnostic",
+      "type": "object"
+    },
     "OutputSettings": {
       "additionalProperties": false,
       "properties": {
@@ -887,6 +1473,159 @@
       "title": "WorkerCompleted",
       "type": "object"
     },
+    "WorkerConfigurationDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "beam_size": {
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Beam Size",
+          "type": "integer"
+        },
+        "diarization_enabled": {
+          "title": "Diarization Enabled",
+          "type": "boolean"
+        },
+        "kind": {
+          "const": "worker_configuration",
+          "default": "worker_configuration",
+          "title": "Kind",
+          "type": "string"
+        },
+        "model_id_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Model Id Sha256",
+          "type": "string"
+        },
+        "vad_enabled": {
+          "title": "Vad Enabled",
+          "type": "boolean"
+        },
+        "word_timestamps": {
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "title": "Word Timestamps",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_id_sha256",
+        "vad_enabled",
+        "word_timestamps",
+        "beam_size",
+        "diarization_enabled"
+      ],
+      "title": "WorkerConfigurationDiagnostic",
+      "type": "object"
+    },
+    "WorkerDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attempt Id"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "observation": {
+          "discriminator": {
+            "mapping": {
+              "ffmpeg": "#/$defs/FFmpegDiagnostic",
+              "native": "#/$defs/NativeDiagnostic",
+              "native_inputs": "#/$defs/NativeInputsDiagnostic",
+              "worker_configuration": "#/$defs/WorkerConfigurationDiagnostic",
+              "worker_phase": "#/$defs/WorkerPhaseDiagnostic"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/NativeDiagnostic"
+            },
+            {
+              "$ref": "#/$defs/NativeInputsDiagnostic"
+            },
+            {
+              "$ref": "#/$defs/FFmpegDiagnostic"
+            },
+            {
+              "$ref": "#/$defs/WorkerConfigurationDiagnostic"
+            },
+            {
+              "$ref": "#/$defs/WorkerPhaseDiagnostic"
+            }
+          ],
+          "title": "Observation"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Id"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "sequence": {
+          "minimum": 0,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "type": {
+          "const": "diagnostic",
+          "default": "diagnostic",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "observation",
+        "protocol_version",
+        "schema_version",
+        "sequence"
+      ],
+      "title": "WorkerDiagnostic",
+      "type": "object"
+    },
     "WorkerError": {
       "additionalProperties": false,
       "properties": {
@@ -1037,8 +1776,8 @@
             {
               "enum": [
                 "cpu",
-                "openvino",
                 "vulkan",
+                "openvino",
                 "openvino_vulkan"
               ],
               "type": "string"
@@ -1183,6 +1922,68 @@
         "sequence"
       ],
       "title": "WorkerHello",
+      "type": "object"
+    },
+    "WorkerPhaseDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "failure": {
+          "anyOf": [
+            {
+              "enum": [
+                "protocol",
+                "cancelled",
+                "memory",
+                "model",
+                "dependency",
+                "configuration",
+                "input",
+                "decode",
+                "filesystem",
+                "job",
+                "validation",
+                "runtime",
+                "unknown",
+                "child_exit_unconfirmed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Failure"
+        },
+        "kind": {
+          "const": "worker_phase",
+          "default": "worker_phase",
+          "title": "Kind",
+          "type": "string"
+        },
+        "phase": {
+          "enum": [
+            "accepted",
+            "configuration",
+            "input",
+            "preflight",
+            "backend_init",
+            "audio",
+            "asr",
+            "diarization",
+            "merge",
+            "export",
+            "artifact",
+            "control"
+          ],
+          "title": "Phase",
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase"
+      ],
+      "title": "WorkerPhaseDiagnostic",
       "type": "object"
     },
     "WorkerProgress": {
@@ -1405,6 +2206,9 @@
     },
     {
       "$ref": "#/$defs/WorkerCompleted"
+    },
+    {
+      "$ref": "#/$defs/WorkerDiagnostic"
     },
     {
       "$ref": "#/$defs/WorkerError"

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from test_b7_jobs import Clock
+from test_b7_jobs import Clock, Env, FakeRunner, dispatcher
 from utteran_contracts.control import ProcessIdentity
 from utteran_contracts.setup import (
     SETUP_MODELS,
@@ -26,6 +26,7 @@ from utteran_control.job_repository import JobControlStore
 from utteran_control.recovery import Liveness
 from utteran_control.setup_repository import SetupControlStore, plan_hash
 from utteran_control.store import ControlStore, IdempotencyScope
+from utteran_gui.job_dispatcher import JobDispatcher
 from utteran_gui.process_verifier import current_owner
 from utteran_gui.setup_executor import (
     ChildResult,
@@ -812,6 +813,158 @@ def test_cancel_queued_and_running_at_boundary(store, world) -> None:
     assert final.status == "cancelled" and final.reason_code == "exit_reconciled"
     assert [c[0] for c in world.calls] == ["powershell.exe"]  # no later step started
     assert store.active_job() is None
+
+
+def test_shutdown_during_setup_observation_does_not_claim_or_launch(
+    store, world, monkeypatch
+) -> None:
+    op = queued_setup(store, world).body["id"]
+    observed, release = threading.Event(), threading.Event()
+    observe = world.observer.observe
+
+    def blocked_observe():
+        observed.set()
+        assert release.wait(10)
+        return observe()
+
+    monkeypatch.setattr(world.observer, "observe", blocked_observe)
+    dispatcher = JobDispatcher(
+        store,
+        prestart=lambda _: None,
+        runner=None,
+        owner=current_owner(),
+        job_dir=world.tmp / "jobs",
+        setup=executor(store, world),
+    )
+    dispatcher.start()
+    try:
+        assert observed.wait(10)
+        assert not dispatcher.stop(0)
+    finally:
+        release.set()
+        assert dispatcher.stop(10)
+    queued = store.get_setup(op)
+    assert queued.status == "queued" and queued.attempts == ()
+    assert store.active_job() is None and world.calls == []
+
+
+def test_setup_shutdown_after_claim_cancels_before_child(store, world, monkeypatch) -> None:
+    op = queued_setup(store, world).body["id"]
+    claimed, release = threading.Event(), threading.Event()
+    reset_steps = store.reset_steps
+
+    def blocked_reset(*args):
+        claimed.set()
+        assert release.wait(10)
+        reset_steps(*args)
+
+    monkeypatch.setattr(store, "reset_steps", blocked_reset)
+    dispatcher = JobDispatcher(
+        store,
+        prestart=lambda _: None,
+        runner=None,
+        owner=current_owner(),
+        job_dir=world.tmp / "jobs",
+        setup=executor(store, world),
+    )
+    dispatcher.start()
+    try:
+        assert claimed.wait(10)
+        assert not dispatcher.stop(0)
+        assert store.get_setup(op).status == "cancelling"
+        assert store.active_job() is not None
+    finally:
+        release.set()
+        assert dispatcher.stop(10)
+    view = store.get_setup(op)
+    assert view.status == "cancelled" and len(view.attempts) == 1
+    assert store.active_job() is None and world.calls == []
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_setup_final_observation_failure_reconciles_and_releases_slot(
+    store, world, monkeypatch, cancel
+) -> None:
+    from utteran_gui.setup_trace import SetupLog
+
+    op = queued_setup(store, world).body["id"]
+    job_root = world.tmp / "job"
+    job_root.mkdir()
+    env = Env(job_root, None)
+    env.store = env.admission.store = store
+    following = env.submit(env.file("following.wav")).batch.jobs[0].id
+    log = SetupLog(world.tmp / "logs")
+    observe = world.observer.observe
+
+    def fail_after_last_step():
+        view = store.get_setup(op)
+        if all(step.status in ("succeeded", "skipped") for step in view.steps):
+            if cancel:
+                store.cancel_setup(
+                    op,
+                    view.revision,
+                    IdempotencyScope(f"/api/v1/setup-operations/{op}/cancel", key("cancel")),
+                )
+            raise OSError("synthetic observation fault")
+        return observe()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.observer, "observe", fail_after_last_step)
+        ex = executor(store, world, diagnostics=log)
+        ex.dispatch(*store.next_dispatchable(), current_owner())
+    view = store.get_setup(op)
+    assert view.status == ("cancelled" if cancel else "failed")
+    if cancel:
+        assert view.error is None
+    else:
+        assert view.error is not None and view.error.code == "executor_failed"
+    assert store.active_job() is None
+    records = log.read(op).records
+    finished = [record for record in records if record["event"] == "attempt_finished"]
+    assert len(finished) == 1
+    assert finished[0]["outcome"] == "succeeded"
+    assert finished[0]["reconciliation"] == "committed"
+    assert finished[0]["reobserve_failed"] is True
+    assert finished[0]["persisted_status"] == view.status
+    runner = FakeRunner(env)
+    assert dispatcher(env, runner).run_once()
+    assert env.store.get_job(following).status == "succeeded"
+
+
+@pytest.mark.parametrize("terminal_state", ["deferred", "fence_lost"])
+def test_setup_terminal_commit_fault_keeps_slot(store, world, monkeypatch, terminal_state) -> None:
+    from utteran_gui.setup_trace import SetupLog
+
+    op = queued_setup(store, world).body["id"]
+    queued_setup(store, world)
+    log = SetupLog(world.tmp / "logs")
+    original = store.finish_setup
+    finish_calls = []
+
+    def fail_finish(operation_id, fence, outcome, **kwargs):
+        finish_calls.append(outcome)
+        if terminal_state == "deferred":
+            raise ControlError(E.STORE_BUSY)
+        with sqlite3.connect(store.path) as db:
+            db.execute(
+                "UPDATE leases SET fencing_token = ? WHERE operation_id = ?", (fence + 1, op)
+            )
+        return original(operation_id, fence, outcome, **kwargs)
+
+    monkeypatch.setattr(store, "finish_setup", fail_finish)
+    ex = executor(store, world, diagnostics=log)
+    queued = store.next_dispatchable()
+    assert queued is not None
+    ex.dispatch(*queued, current_owner())
+    view = store.get_setup(op)
+    assert view.status == "running" and view.attempts[0].ended_at is None
+    assert store.active_job() is not None and store.next_dispatchable() is None
+    records = log.read(op).records
+    finished = [record for record in records if record["event"] == "attempt_finished"]
+    assert len(finished) == 1
+    assert finished[0]["reconciliation"] == terminal_state
+    assert "persisted_status" not in finished[0]
+    assert finish_calls == ["succeeded"] * (5 if terminal_state == "deferred" else 1)
 
 
 def test_unconfirmed_child_keeps_slot_and_recovery_is_conservative(tmp_path, world, clock) -> None:

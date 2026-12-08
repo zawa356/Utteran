@@ -39,6 +39,8 @@ export type JobStatusV1 = (typeof JOB_STATUSES_V1)[number];
 export const FINAL_STATUSES_V1: ReadonlySet<JobStatusV1> = new Set(["succeeded", "failed", "cancelled"]);
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
+const ATTEMPT_ID = /^att_[0-9a-f]{32}$/;
+const JOB_LOG_FILE = /^app\.log(?:\.[1-5])?$/;
 const JOB_ID = /^job_[0-9a-f]{32}$/;
 const RESOURCE_ID = /^(pre|pol)_[0-9a-f]{32}$/;
 const TOKEN = /^v1\.[0-9a-f]{32}\.[0-9]{13}\.[0-9a-f]{64}$/;
@@ -298,6 +300,7 @@ export interface JobV1 {
   policyRef: Ref;
   spec: SpecViewV1;
   attempts: number;
+  attemptIds?: string[];
   lastAttemptState: "active" | "released" | "interrupted" | null;
   artifactCount: number | null;
   errorCode: string | null;
@@ -317,7 +320,7 @@ export function parseJob(raw: unknown): JobV1 {
   const r = record(raw, "job");
   version(r, "job");
   const snapshot = record(r.snapshot, "job.snapshot");
-  const attempts = list(r.attempts, "job.attempts").map((a, i) => oneOf(record(a, `attempts[${i}]`).state, ["active", "released", "interrupted"] as const, "attempt.state"));
+  const attempts = list(r.attempts, "job.attempts").map((a, i) => record(a, `attempts[${i}]`));
   const result = r.result === null ? null : record(r.result, "job.result");
   const error = r.error === null ? null : record(r.error, "job.error");
   return {
@@ -334,7 +337,8 @@ export function parseJob(raw: unknown): JobV1 {
     policyRef: ref(snapshot.policy_ref, "snapshot.policy_ref"),
     spec: parseSpec(snapshot.spec, "snapshot.spec"),
     attempts: attempts.length,
-    lastAttemptState: attempts.at(-1) ?? null,
+    attemptIds: attempts.flatMap(a => a.id === undefined ? [] : [id(a.id, "attempt.id", ATTEMPT_ID)]),
+    lastAttemptState: attempts.map(a => oneOf(a.state, ["active", "released", "interrupted"] as const, "attempt.state")).at(-1) ?? null,
     artifactCount: result === null ? null : positive(result.artifact_count, "result.artifact_count"),
     errorCode: error === null ? null : code(error.code, "error.code"),
     retryOf: optJobId(r.retry_of, "job.retry_of"),
@@ -574,6 +578,7 @@ export interface V1ResourcesApi {
   submit(intent: MutationIntent<JsonObject>): Promise<{ status: number; batch: JobBatchV1 }>;
   rerun(id: string, expectedRevision: number, intent: MutationIntent<JsonObject>): Promise<{ status: number; batch: JobBatchV1 }>;
   getJob(jobId: string, signal?: AbortSignal): Promise<JobV1>;
+  openJobLogFolder(jobId: string, attemptId: string | null): Promise<{ file: string | null; attemptId: string | null; opened: boolean; workerRecorded: boolean }>;
   /** One page of `GET /api/v1/jobs` (B7: oldest first, 100 per page, opaque `next_cursor`). */
   listJobs(cursor?: string | null, signal?: AbortSignal, visibility?: JobVisibilityFilter): Promise<JobListV1>;
   getVisibility(jobId: string, signal?: AbortSignal): Promise<JobVisibilityV1>;
@@ -725,6 +730,24 @@ export function createV1ResourcesApi(http: HttpClient): V1ResourcesApi {
       const response = await http.request({ method: "GET", path: `/api/v1/jobs/${jobId(id)}`, signal }, parseJob);
       if (response.data.id !== id) throw malformed(response.status);
       etagRevision(response.headers, response.data.revision, response.status);
+      return response.data;
+    },
+    async openJobLogFolder(identifier, attemptId) {
+      if (attemptId !== null) id(attemptId, "attempt.id", ATTEMPT_ID);
+      const response = await http.request({ method: "POST", path: `/api/v1/jobs/${jobId(identifier)}/log-folder`, query: { attempt_id: attemptId } }, (raw) => {
+        const r = record(raw, "job log");
+        version(r, "job log");
+        return {
+          jobId: id(r.job_id, "log.job_id", JOB_ID),
+          attemptId: r.attempt_id === null ? null : id(r.attempt_id, "log.attempt_id", ATTEMPT_ID),
+          file: r.file === null ? null : id(r.file, "log.file", JOB_LOG_FILE),
+          opened: bool(r.opened, "log.opened"),
+          workerRecorded: bool(r.worker_recorded, "log.worker_recorded"),
+        };
+      });
+      if (response.data.jobId !== identifier || (attemptId !== null && response.data.attemptId !== attemptId)) {
+        throw malformed(response.status);
+      }
       return response.data;
     },
     async listJobs(cursor, signal, visibility) {

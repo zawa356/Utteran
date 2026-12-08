@@ -703,14 +703,15 @@ export class SetupController {
   }
 
   /**
-   * GET the failure report of the shown operation's newest attempt (#101). Read only: it never
+   * GET the failure report of the selected attempt of the shown operation (#101). Read only: it never
    * retries, resumes or probes. A late answer for an operation/attempt no longer shown is dropped.
    */
-  async loadReport(): Promise<void> {
+  async loadReport(attemptId?: string): Promise<void> {
     const op = this.store.get().operation;
     const key = reportKey(op);
     if (!op || key === null) return;
-    const attempt = op.attempts.at(-1)?.id ?? null;
+    if (attemptId !== undefined && !op.attempts.some(a => a.id === attemptId)) return;
+    const attempt = attemptId ?? op.attempts.at(-1)?.id ?? null;
     const generation = ++this.reportGeneration;
     this.store.patch({ report: { phase: "pending", data: null, error: null, key } });
     try {
@@ -722,6 +723,14 @@ export class SetupController {
       if (generation !== this.reportGeneration) return;
       this.store.patch({ report: { phase: "error", data: null, error: toApiError(error), key } });
     }
+  }
+
+  openLogFolder(operationId: string, attemptId: string): Promise<string> {
+    return this.api.openLogFolder(operationId, attemptId);
+  }
+
+  logOperations(): Promise<SetupOperation[]> {
+    return this.api.listOperations();
   }
 
   dismissResult(): void {

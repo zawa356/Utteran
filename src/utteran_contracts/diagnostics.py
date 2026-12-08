@@ -1,0 +1,164 @@
+"""Allowlisted observables for private, attempt-correlated diagnostics."""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+
+from utteran_contracts.engines import NativeVariant
+
+DIAGNOSTICS_ENV = "UTTERAN_WORKER_DIAGNOSTICS"
+# Reserved exit evidence that a child could not confirm its own descendants exited.
+# It must not collide with codes a crash produces on its own, or an ordinary native
+# crash would hold the shared heavy slot for good: 0-2 (Python), 3 (MSVC abort(),
+# std::terminate, os.abort on Windows), 64-78 (sysexits), 120 (Python flush at exit),
+# 126+ (shell conventions, 128+N signals).
+WORKER_CHILD_EXIT_UNCONFIRMED = 86
+
+Count = Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
+ExitCode = Annotated[int, Field(strict=True, ge=-(2**31), le=2**32 - 1)]
+Sha256 = Annotated[str, Field(strict=True, pattern=r"^[a-f0-9]{64}$")]
+Route = Literal["cpu", "vulkan", "openvino-gpu", "unknown"]
+WorkerPhase = Literal[
+    "accepted",
+    "configuration",
+    "input",
+    "preflight",
+    "backend_init",
+    "audio",
+    "asr",
+    "diarization",
+    "merge",
+    "export",
+    "artifact",
+    "control",
+]
+WorkerFailureClass = Literal[
+    "protocol",
+    "cancelled",
+    "memory",
+    "model",
+    "dependency",
+    "configuration",
+    "input",
+    "decode",
+    "filesystem",
+    "job",
+    "validation",
+    "runtime",
+    "unknown",
+    "child_exit_unconfirmed",
+]
+
+
+class _Diagnostic(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+        allow_inf_nan=False,
+    )
+
+
+class NativeDiagnostic(_Diagnostic):
+    kind: Literal["native"] = "native"
+    status: Literal[
+        "completed",
+        "cancelled",
+        "asset_missing",
+        "output_invalid",
+        "unobserved",
+        "child_exit_unconfirmed",
+        "launch_failed",
+        "stderr_read_failed",
+        "stdin_write_failed",
+        "stderr_drain_timeout",
+        "child_exit_nonzero",
+        "route_unverified",
+        "device_unverified",
+        "failed",
+        "not_executed",
+        "vad_no_speech",
+    ]
+    variant: NativeVariant | None = None
+    returncode: ExitCode | None = None
+    expected_encoder: Route | None = None
+    expected_decoder: Route | None = None
+    observed_encoder: Route | None = None
+    observed_decoder: Route | None = None
+    encoder_markers: Count | None = None
+    decoder_markers: Count | None = None
+    gpu_count: Count | None = None
+    device_markers: Count | None = None
+    adapter_available: StrictBool | None = None
+    device_identity_match: StrictBool | None = None
+    vad_speech_segments: Count | None = None
+    input_too_short: StrictBool | None = None
+
+
+class NativeInputsDiagnostic(_Diagnostic):
+    kind: Literal["native_inputs"] = "native_inputs"
+    variant: NativeVariant | None = None
+    vad_enabled: StrictBool | None = None
+    vad_asset_present: StrictBool | None = None
+    duration_ms: Count | None = None
+    frames: Count | None = None
+    silent: StrictBool | None = None
+    sample_rate: Count | None = None
+    native_sha256: Sha256 | None = None
+    runtime_sha256: Sha256 | None = None
+    hardware_sha256: Sha256 | None = None
+    model_identity_sha256: Sha256 | None = None
+    native_libraries_identity_sha256: Sha256 | None = None
+    vad_model_sha256: Sha256 | None = None
+    vad_threshold: Annotated[float, Field(ge=0, le=1)] | None = None
+    vad_min_speech_ms: Count | None = None
+    vad_min_silence_ms: Count | None = None
+    word_timestamps: StrictBool | None = None
+    flash_attention_disabled: StrictBool | None = None
+    beam_size: Count | None = None
+    threads: Count | None = None
+    no_context: StrictBool | None = None
+
+
+class FFmpegDiagnostic(_Diagnostic):
+    kind: Literal["ffmpeg"] = "ffmpeg"
+    status: Literal[
+        "completed",
+        "missing",
+        "launch_failed",
+        "decode_failed",
+        "timeout",
+        "cancelled",
+        "child_exit_unconfirmed",
+        "failed",
+        "unobserved",
+    ]
+    returncode: ExitCode | None = None
+
+
+class WorkerConfigurationDiagnostic(_Diagnostic):
+    kind: Literal["worker_configuration"] = "worker_configuration"
+    model_id_sha256: Sha256
+    vad_enabled: StrictBool
+    word_timestamps: Literal["auto", "always", "never"]
+    beam_size: Annotated[int, Field(strict=True, ge=1, le=100)]
+    diarization_enabled: StrictBool
+
+
+class WorkerPhaseDiagnostic(_Diagnostic):
+    kind: Literal["worker_phase"] = "worker_phase"
+    phase: WorkerPhase
+    failure: WorkerFailureClass | None = None
+
+
+Diagnostic = Annotated[
+    NativeDiagnostic
+    | NativeInputsDiagnostic
+    | FFmpegDiagnostic
+    | WorkerConfigurationDiagnostic
+    | WorkerPhaseDiagnostic,
+    Field(discriminator="kind"),
+]

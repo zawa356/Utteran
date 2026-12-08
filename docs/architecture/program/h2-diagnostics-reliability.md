@@ -1,0 +1,139 @@
+# Utteran 束H・H2-A 診断、ログ、実行制御
+
+開発版 0.1.74。作業基点は Draft [#106](https://github.com/zawa356/Utteran/pull/106) の `a4437449df0b56e64b1f8cd5631e538a50116cc4`（`docs/h-stabilization-roadmap`）。作業ブランチは `codex/h2-diagnostics-reliability`。[正式実装指示](https://github.com/zawa356/Utteran/issues/104#issuecomment-7398295933) · [H1台帳](h1-findings.md) · [修正計画](h1-remediation-plan.md)
+
+## 固定基点の検証
+
+| ワークフロー | 結果 |
+|---|---|
+| Full | F-06の同一アサーションで2回連続失敗、各61 pass / 1 fail。 [初回](https://github.com/zawa356/Utteran/actions/runs/47005575308/job/143909689485) · [再実行](https://github.com/zawa356/Utteran/actions/runs/47005575308/job/144002369258) |
+| Native | [PASS](https://github.com/zawa356/Utteran/actions/runs/47005575419) |
+| Historical | [PASS](https://github.com/zawa356/Utteran/actions/runs/47005575339) |
+| Lightweight | [PASS](https://github.com/zawa356/Utteran/actions/runs/47005568891) |
+
+## 指摘への対応
+
+| ID | 変更と根拠 |
+|---|---|
+| H1-01 | B3の親が明示した場合に限りWorkerが型付き診断を送る。通常ログにジョブ／試行ID、構成、段階、固定エラー分類、終了・取消・回収状態、型付き観測を記録。旧Workerでは取得不能を示す。公開状態投影とstdout framingを維持。 |
+| H1-02 | Setup smokeと実ジョブで同じnative観測を収集する。入力サンプル数・時間・PCM16無音、VAD設定とnative発言区間数、native・VADバイナリのdigest、モデル／動的ライブラリのメタデータidentity、Vulkan/OpenVINO runtime identity、終了コードとroute／markerを比較できる。モデルのメタデータidentityは内容digestの代わりではない。 |
+| H1-03 | stderrの正常EOF、読取障害・停滞、stdin障害、非ゼロ終了を区別する。パイプや子の終了を証明できない場合は成功判定をせず、所有権を回復用に保留する。 |
+| H1-04 | Setup reportの保存状態と相対ファイル名を、選択した試行のレコードに結び付ける。書込失敗、開始／終端レコードなし、連続番号の欠損、ローテーションを扱う。B8 journalは終端状態の根拠として保持。 |
+| H1-05 | Normal・Expert・履歴のジョブ詳細とSetupの失敗詳細／履歴に、サーバーで選んだフォルダをOSで開く導線を追加。所有するジョブ・試行IDから検索し、相対ファイル名と検索IDを表示する。 |
+| H1-06 | 任意のrawログが書き込めない場合も元のnative成功／失敗を保持する。保存結果は固定の警告で追跡。 |
+| H1-07 | JobとSetupの準備をロック外で行い、停止判定・試行確定・active公開を調整。準備中の停止では子を起動せず、確定済みは協調取消へ進む。 |
+| H1-17 | 実ジョブと同じprofile側で、FFmpegの起動を入力なし・5秒上限で確認する。欠落／起動不能を入場・readinessで分類し、デコード失敗を実ジョブの診断で区別。B4の音声fixtureによる推論証拠をそのまま保持する。開始前検査の公開理由は既存の `candidate_unavailable`。 |
+| H1-18 | 作業セットの初期化中／中断を固定分類に変換する。初期化側の `auto_vacuum` が先にSQLiteヘッダーを書いても、バージョンとスキーマの有無を同一の読取スナップショットで判定する。読取によるDB作成なし。未知schemaと既存データは保持。 |
+| H1-21 | legacyの起動／読取／wait障害を固定分類で記録し、終了確認までqueue slotを保持する。子を確認後、内外の終端を同期する。 |
+| H1-23 | 再観測例外を処理し、子終了が確認された場合にfence付き終端へ進む。DB終端確定と工程完了をログで区別する。fence失効・commit不能・未確認子では既存の回復境界を適用する。 |
+| H1-28 | 下記の追補。 |
+
+## 保存先とログ導線
+
+- **通常ログ。** GUIが実際に選択したログフォルダの `app.log`（1ファイル10 MiB、最大5世代）。GUIの設定した保存先、既定またはstartup fallbackを使用する。日数・合計容量は既存の起動時管理に従う。Normalのジョブ状態・Expertの詳細／結果・履歴から「ログフォルダを開く」を選び、表示されたファイルと試行IDを探す。同じジョブの複数試行では対象試行を選択する。
+- **Setup。** データroot側の `logs/setup/setup_<operation ID>.jsonl`（256 KiBと前1世代、整理基準30日・400ファイル・16 MiB）。失敗詳細またはSetupのログ履歴から操作と試行を指定し、相対ファイル名と試行IDを参照する。POSIX新規ファイルは0600、ディレクトリは0700。Windowsはrootの継承ACLを使用する。 [保管・保持仕様](../ui3/setup-diagnostics.md#25-保存先保持方針)
+- 保存できなかった、期限切れ、回転で消失した等の理由を特定できない場合はログを取得できない状態として扱う。通常ログは実際に保持されたアプリログを有界読取りし、dispatcherの記録しか見つからなければWorker観測の欠落を表示する。Setupの書込失敗件数は稼働中のみ観測できる。再起動後はレコード欠損・保持状態から判定し、記録のない書込失敗原因は推定しない。
+- 新規の型付きnative観測は私有ログに記録する。公開応答に使用するのは固定分類、ID、相対ファイル名、利用可否。生stdout／stderr、コマンド、例外の任意文、入力パスと本文は新規B3観測に含めない。
+
+## H1-28 追補 — F-06 初回Setupの既定値復元
+
+#106のFull CIは、両試行で `fsetup-defaults-created` の可視性確認中に共通fixtureの `wizard-close` locator handlerが介入した。通常テスト用の自動「後で」が、復元後の初回ウィザードまで閉じる競合だった。固定基点の通常実行ではPASSした。固定基点の別コピーで復元時の `GET /api/v1/setup-operations/*/defaults` だけを1秒保持すると、自動「後で」のクリックから同じアサーション失敗に至った。復元時、操作一覧の取得からdefaults照合までの間は「後で」を表示できるため、タイミングで再現が変わる。この遅延は再現用であり、製品や本試験の待機時間には反映していない。永続Setup終端を画面復元前に観測しており、H1-23とは異なる経路。
+
+F-06だけが既存 `keepFirstRun` fixtureを利用し、初回の「後で」と復元時の「完了」を明示操作する。成功時までブラウザーを離脱し、復元前はサーバー上で既定値が未作成であること、復元画面で作成・readinessが見えること、再読込後もPreset/Policyの同じID・revisionが1組だけ残ることを確認する。復元後のSetup書込が承認済みdefaultsの1回であることも検証する。既存設定の保護、同時作成、応答喪失はサーバー試験7件と画面制御の単体試験39件で確認した。Node 22と固定Chromiumで修正版の単独試験、同じGET遅延を使った対照試験は各1件PASS。統合前のCI相当shard 2は62件PASS、skip／flakeなし。統合後のF-04・F-06・F-07は3件PASS。
+
+## 全診断経路の照合
+
+| H1 エラー経路 | 記録と参照先 | 対応・後段検証 |
+|---|---|---|
+| 起動・WebView | 起動拒否はstderr／packaged通知。GUI起動後の既存診断は通常ログ | 既存経路。拒否時は他の所有者のrootに書き込まない。実WebView2および通常ログ書込不能の運用確認は後段 |
+| 既定legacy GUI | CLI進捗とプロセス内の状態。通常ログをジョブIDで照合 | H1-21。読取・wait例外の回収、未回収時に次のheavy処理を開始しないことを確認 |
+| CLI | 端末、通常ログ、個別manifest。生ログは従来の明示オプトイン | H1-06。診断I/O失敗時にも元の子結果を保持 |
+| 環境・検出 | Setup診断レポート、固定probe分類／キャッシュ | 既存経路。実機固有のprobe値、失敗時のWindows診断はH2-B/H6 |
+| B4 bridge、B5/B7入場、readiness | GUIのreadinessと固定issue、B4の私有証拠 | H1-17。FFmpegの実行可否とB4推論の証拠は別に扱う |
+| B8 Setup・smoke | 操作別ローカルログ、B8 journal、選択試行の診断レポート | H1-04/05/23。ログと永続状態を照合 |
+| API、DB、イベント | 固定エラー、B9時刻・試行、通常ログ | 既存境界。DB書込失敗やfence拒否はH1-23回帰。全DB障害の追加計測は後段 |
+| dispatcher・回復 | 通常ログと永続状態 | H1-01/07/23。準備中停止、子終了未確認、終端未確定を区別。Setupの試行確定前は通常ログの操作IDを参照。H1-08はH4候補 |
+| B3 Worker・IPC | 親の試行別診断、通常ログ | H1-01。プロセス境界に型と上限を設定。公開イベントは固定分類 |
+| FFmpeg | CLI／Workerの変換段階、子終了分類 | H1-01/17。個別入力のデコード可否は実ジョブの結果から判定 |
+| ASR・VAD | 通常ジョブとSetup smokeのローカル観測、従来のCLI manifest | H1-01/02/03/06。ネイティブ実経路の根因はH2-B、修正はH2-C |
+| 話者分離・統合 | 設定、実行段階・固定分類、Setupのsmokeレポート | H1-01。Windows実ジョブのXPU到達、device証明はH2-B |
+| モデル・変換・build | Setup工程記録、既存buildログ、CLI端末 | H1-06。raw保存失敗が変換失敗を覆う経路を修正。Windows buildの証拠は後段 |
+| 成果物・入出力 | manifest、固定artifact分類・SafeFs結果 | H1-01。実成果物はH2-B。Windows再出力・成果物削除・外部成果物起動の既存制約を適用 |
+| 作業セット | HTTP固定分類、既存復旧案内 | H1-18。読取で初期化せず、既存データと未知schemaを保全 |
+
+## 検証と残件
+
+- サブエージェント6体が担当を分けて作業した。Worker／IPC、Core／native／FFmpeg、Setup／dispatcher／legacy制御、F-06、GUIログ導線／作業セット、診断の機密保護と終了・回復の独立レビュー。共有契約、固定基点、統合、試験、GitHubへの反映はメイン担当。
+- 停止barrier（Job、Setup）、Setupの再観測例外、legacyのwait障害は固定基点でFAILを確認した。新しい試験は終了未確認、取消競合、終端commit失敗、fence失効、後続Jobと再起動も確認する。制御関連は356件PASS、Windows専用3件skip。主な対象は `tests/test_b7_jobs.py`、`tests/test_b8_setup.py`、`tests/test_f_setup.py`、`tests/test_gui.py`。
+- 回転ファイル・別試行・別root、Setupのログ破損／書込不能、strict IPC・終了コード・応答欠損、合成VAD無音／短尺、FFmpegの欠落・起動不能・入力失敗、raw書込不能、作業セットの中断と読取専用経路を対象試験で確認。初回統合候補では同時bootstrapがヘッダーだけを見て `store_schema_unsupported` になる競合が再現した。既存の並行試験を使い、ヘッダーだけの場合の決定的な回帰を追加した。診断が失敗した試行の状態を書き換えず、本文や入力パス等を新規の型付き記録に含めないことを確認した。
+- Linux／win32のmypy、Ruff、offline schema 8件、lock、PowerShell BOM、フロントエンドlint・型検査・718単体試験・build、npm production auditを確認。製品Playwrightの最終全数とWindows pytest・NativeはDraftのActionsを参照する。
+- 子孫終了を証明できない場合、直接のWorker／Setup子PIDが消失しても、再起動時に `recovery_launch_unconfirmed` を維持する。安全な証明のない強制解除手段は提供されていない。実機で該当する場合は **BLOCKED** と記録し、DBやキューを変更せずオーナーへ引き継ぐ。
+- Windows IntelのVulkan/XPU実処理、WebView2からのファイルマネージャー操作、継承ACL・複数プロセスでログを共有したときの回転、および実機のFFmpeg・モデル・DLLは **NOT_RUN**。候補と資産の差分がある場合、メタデータidentityだけでファイルの同一内容を認定しない。
+
+## 独立レビュー追補（2026-12-07）
+
+#107の候補 `5c3f699` に対し、サブエージェント5体が領域別に読取専用で独立レビューした。対象はWorker／IPC、Core／native／FFmpeg、Setup／dispatcher／復旧、GUIログ導線／作業セット／F-06、機密保護／網羅性。統合と修正はメイン担当。機密保護、GUIログ導線、作業セット、F-06に確認済みの欠陥はなかった。F-06は、弱体化（timeout延長・retry・skip・assertion削除）がないこと、復元中の自動「後で」が原因であることをコードで再確認した。確認済みの欠陥は次のとおりで、いずれも修正前FAIL・修正後PASSの回帰試験を追加した。
+
+| 指摘 | 欠陥 | 修正 | 回帰試験 |
+|---|---|---|---|
+| H1-01/23 | 子孫回収未確認の予約終了値が3だった。WindowsのMSVC `abort()`（GGML_ABORT、`std::terminate`）も3を返すため、通常のnative異常終了で共有heavy枠が再起動後も保留されたままになる（Setup smoke、Worker） | 予約値をPython・`abort()`・sysexits・シェル慣習・シグナルと重ならない86へ変更（既存CLIもモデル系エラーで3を使う。[b2互換表](../b2/compatibility.md)）。回収未確認の判定条件は変えない | `test_capability_smoke_native_abort_exit_is_an_ordinary_failure`（2件）、`test_native_abort_exit_code_is_an_ordinary_crash` |
+| H1-21 | legacyで直接の子が終了した後、stdoutを保持した子孫が残ると、取消も効かずジョブと枠が保持され続ける | 枠はEOFまで保持したまま、CLI自身のPOSIXプロセスグループを停止する。Windowsは親終了後に木を限定して停止する手段がないため、待機を継続し、GUI終了時のJob Objectで終了する | `test_legacy_descendant_holding_stdout_does_not_hold_queue_forever` |
+| H1-01 | 診断が件数上限64を超えると、Workerの終端エラーが `oversized_message` に置き換わる | 種別ごとの最新を保持し、超過数を `diagnostics_over_limit` に記録 | `test_excess_diagnostics_keep_the_worker_terminal_error` |
+| H1-01 | 親の処理・検証期限による取消が試行ログに残らない | `parent_timeout` に固定コードを記録 | `test_parent_validation_timeout_is_recorded` |
+| H1-03 | native終了未確認の記録が後続の取消／失敗記録で上書きされる。進捗コールバック経由の取消を失敗と分類する。子の終了後のstdin書込失敗でパイプ閉鎖の確認を省く | 未確認記録を最後に残す。取消を取消と分類。終了後は通常終了と同じパイプ確認を適用し、閉じなければ回収未確認 | `test_native_unconfirmed_exit_is_the_last_native_record` ほか2件 |
+| H1-05 | Setupログ履歴が最も古い操作を既定選択する | 作成日時の新しい順に表示 | フロントエンド `logFolder.test.ts`（ジョブ・Setupのログ応答の固定名、他試行・他操作・パス・回転範囲外の拒否、13件） |
+
+レビューで挙がった未修正の懸念（いずれも再現なし、または後段で扱う）:
+
+- WindowsでGUIが `app.log` を読む間に回転が重なると、その1行の書込が失われる可能性がある。過去の実行が別のログフォルダ（startup fallback等）に書いた場合、現在のフォルダにないため「記録なし」と表示される。H2-Bで確認する。
+- Setupのログフォルダを開けなかった場合、履歴画面に相対ファイル名が出ない（失敗詳細では表示される）。H3の文言・導線整理で扱う。
+- FFmpegの実ジョブ時の非ゼロ終了は、起動不能とデコード失敗を区別せず `decode_failed` とする。起動不能は入場時の `-version` 検査で別に分類される。
+- `vad_min_speech_ms` / `vad_min_silence_ms` は未記録（unknown）。native stderr読取の障害、または直接の子の終了後で排出確認前の取消は、Worker側の木の回収で扱う（コア単体では子孫の終了を確認しない）。
+- 実ジョブのXPU到達を証明する型付き診断はない（H2-B手順4）。
+
+## オーナーレビュー P2-1 — 子孫終了の証明（2026-12-08）
+
+[オーナーレビュー](https://github.com/zawa356/Utteran/pull/107#pullrequestreview-6233755637)はH2-AをCONDITIONAL PASSとし、H2-B前の限定修正としてP2-1を指定した。直接の子の終了は、その子孫が終了したことの証明にならない。共有heavy枠の解放には、子孫終了の明示的な証拠を要する。
+
+| 経路 | 修正前 | 修正後 |
+|---|---|---|
+| Windows Job Object | `CloseHandle` のBOOLを検査しない。`KILL_ON_JOB_CLOSE` の閉鎖は非同期で、成功しても終了の証拠にならない。直接のWorkerが消え、子孫が標準pipeを保持していないと通常終端に進む | `TerminateJobObject` の後、`QueryInformationJobObject` の `ActiveProcesses` が0になるまで待つ（上限はshutdownの残り時間、最低0.5秒）。0を観測した場合だけ `descendants_confirmed`。終了・照会の失敗やtimeoutは `DescendantExitUnconfirmed`。`CloseHandle` の失敗は別のエラーとして報告し、終了の証拠にはしない |
+| Worker（`worker_client`） | 監督終了の例外を `descendants=False` で記録するため、再起動後に直接PIDの消失だけで枠を解放し得る | POSIXのプロセスグループが空（`ESRCH`、またはLinuxで全員zombie）か、Windowsのjobが空の場合だけ子孫終了とする。それ以外は `descendant_exit_unproven` / `supervisor_job_exit` として `descendants_unverified` を永続側へ渡し、既存の `recovery_launch_unconfirmed` を維持する。POSIXのgroup停止の失敗も同じ分類 |
+| Setup（`ProcessChildRunner`） | 読取例外の後、直接の子の終了だけで `ChildOutputError` → `step_exited` へ進む | 読取例外は正常EOFの観測ではない。POSIXのグループが空の場合だけ従来の失敗、それ以外は既存の `ChildUnconfirmed(descendants_unverified=True)`。WindowsのSetupはGUI全体のjobを共有し、子ごとの証明手段がないため回収未確認とする |
+| B4 bridge | 監督終了の例外は分類外で送出される | パイプ保持と同じ `bridge_io_error` |
+
+正常終了と、通常のabort（終了値3）は、空のグループまたは空のjobを観測できれば従来どおり枠を解放する。プロセスグループの判定はグループの存在照会に限定し、空のグループを生存とする誤判定は保守的な側に倒れる。PID再利用で無関係なプロセスを停止することはない。
+
+回帰試験（修正前FAIL・修正後PASS）:
+- **Worker:** `test_unproven_descendant_exit_after_worker_exit_requires_recovery`（直接子の消失＋job終了失敗、通常エラー／abort 3の2件）、`test_posix_group_check_failure_is_not_descendant_exit`。対照の `test_empty_job_after_worker_exit_is_an_ordinary_terminal` 2件は通常終端。
+- **Setup:** `test_reader_failure_with_a_descendant_left_is_unconfirmed`（実プロセス）。executor経由で、再起動後に回復済みPIDがGONEでも保持することは `test_capability_smoke_unconfirmed_descendant_keeps_slot_across_recovery[reader_unproven]` で確認。
+- **Supervisor:** `test_windows_job_end_failure_is_not_descendant_exit`、`test_windows_close_failure_after_empty_job_is_reported`、`test_windows_empty_job_confirms_descendants`、`test_process_group_gone_requires_an_empty_group`。
+
+P2-1修正の独立レビュー（読取専用のサブエージェント1体）を受けて、次の4点を追加修正した。
+- Job Objectへの割当に失敗した子がある場合、空のjobを子孫終了の証拠にしない（`test_windows_unassigned_child_is_not_proven_by_an_empty_job`）。
+- Setupの監視ループで子の終了後に例外が起きた場合も、グループが空でなければ `ChildUnconfirmed(descendants_unverified=True)` とする。
+- B4 bridgeの回収失敗時も、reader threadのjoinとpipeのcloseを行う。
+- Windows CIで実行される実Job Objectの試験に `descendants_confirmed` の確認を追加した。
+
+レビューで挙がった残件:
+- 割当に失敗した子が5秒以内に終了した場合（起動失敗、handshake前でWorkerは子を起動しない）。
+- 起動から割当までの短い競合窓。
+- POSIXでは `start_new_session` のdevice probeがWorkerのグループ外に出る（修正前から）。
+- `CloseHandle` の失敗だけでも、Worker試行は回復確認へ回る（子孫は確認済みのため、再起動後の回復で解放され得る）。
+
+修正前の挙動として、Windows相当の構成（グループの証明なし）でjob閉鎖に失敗した場合に `descendants_unverified=False` となることを、スクラッチ試験で確認した。Windows APIは合成置換による試験のみで、実機での `TerminateJobObject` / `ActiveProcesses` の挙動は **NOT_RUN**。H2-Bで確認する。
+
+## H2-B Windows Intel 限定検証
+
+判定は **NOT_RUN**。2026-12-01の既存rootではSetupとreadinessがPASS、GUIジョブがFAIL。独立Worker診断では期待経路 Vulkan/Vulkan、観測 unknown/unknown、双方のmarker数0で、音声変換は通過した。GUI失敗との同一性とGPU実経路は未確定。 [#104](https://github.com/zawa356/Utteran/issues/104) · [#22](https://github.com/zawa356/Utteran/issues/22)
+
+1. H2-A DraftのオーナーレビューとH2-Bの着手指示を待つ。候補（#107の最終HEAD、PR本文に記録）のSHA、0.1.74、リポジトリorigin、GUIとIntel profileが同じ候補由来であることを確認する。Windowsで起動する前に旧GUIおよび同じrootを使う処理が停止していることを確認する。既存のroot、DB、共有キュー、profile、モデル、成果物は削除・初期化・移動・手動編集しない。異常があっても状態を変更せず記録し、オーナーへ引き継ぐ。
+2. 既存の検証用rootと通常の `TEMP`/`TMP` を使う。既存profileのlock・実行元、モデルとnativeバイナリの復元可能な識別情報を記録し、候補のlockと差分があるかを `uv lock --check` 相当の手順と既存の識別情報で照合する。差分は同期前に記録する。候補への同期が必要な場合は、既存の[同期と起動元確認手順](../ui3/setup-diagnostics.md#64-profile-と-gui-環境を新コードへ同期正規手順)に沿って対象Intel profileとGUI環境だけをlocked同期する。両環境のPythonで `-I -B tools/check_runtime_origin.py --role gui|profile --expect-root <checkout>`（実行環境に応じて片方のrole）を実行し、`ok=true`、候補の `expected_head` と `trees` のSHA、診断revision 4を確認する。結果が一致しなければ再現を開始しない。この起動元確認は検証担当者が候補の構成を固定するための事前確認であり、利用者向けの手順やDB抽出・Pythonの直接実行による診断の代替ではない。再現と診断はGUIの通常経路と画面のログ導線で行う。
+3. GUIから前回と同じIntel構成（Vulkan ASR、同じモデル・VAD・XPU話者分離・出力設定）を選ぶ。Setupの簡易試験とreadinessを確認し、操作ID・試行ID、選択ルート、検証結果を控える。共有キューの状態を確認し、必要なら利用者が明示操作で再開する。
+4. GUIの通常ジョブ経路で、同一の非機密fixtureを実行する。ジョブと試行を特定し、成功／失敗と成果物を記録する。話者分離のXPU到達は、H2-Aの型付き診断では設定値（`diarization_device`）と実行段階しか記録しないため証明できない。証拠がなければ「unknown」と記録し、到達したと判定しない。公開面へ入力・本文・個人パス・生ログを貼らない。
+5. 画面から該当試行のログフォルダを開く。Setupと実ジョブの実効設定、資産・runtime identity、音声前処理／VAD、nativeの終了値、期待／観測ルートとmarker数を照合する。記録なし・期限切れ・利用不能はその状態を記録する。試行ログの `cleanup_faults` に `descendant_exit_unproven` / `supervisor_job_exit` が出た場合は、ジョブ・Setupが回復待ちとして共有枠を保持しているかを記録する（P2-1。強制解除しない）。失敗を再試行した場合は旧試行と新試行を区別し、履歴再読込後も照合する。
+6. 確認した事実と未知値を分けて #104/#22 に記録する。VAD無音、native未起動、プロセス異常、route証拠不足を区別し、根因を支持する証拠が揃った段階でH2-Cへ引き継ぐ。H6の総合受入は別途実施する。
+
+## 後続への引継ぎ
+
+#100 UX-021（P1）の真の初回SetupはH3で扱う。1回の明示操作を設計する際は、初回の判定、先行ジョブが存在しないことの確認、queue revisionと承認／冪等性、単一heavy枠の保護を同じ制御境界で検討する。共有キューに既存ジョブがある場合は明示再開が必要。
