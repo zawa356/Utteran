@@ -229,8 +229,9 @@ def register_job_routes(app: FastAPI, runtime: JobRuntime) -> None:
                 retention_days=load_logging_settings().retention_days,
             )
             file = result.location.file
-            opened = bool(file is not None and result.root is not None)
-            opened = opened and open_log_folder(result.root)  # type: ignore[arg-type]
+            opened = bool(
+                file is not None and result.root is not None and open_log_folder(result.root)
+            )
             return {
                 "schema_version": 1,
                 "job_id": identifier,

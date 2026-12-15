@@ -54,11 +54,12 @@ def candidate_log_roots(
     """Server-computed roots in search order; resolve-equal duplicates are dropped."""
     result: list[tuple[RootTag, Path]] = []
     seen: set[Path] = set()
-    for tag, root in (
+    ordered: tuple[tuple[RootTag, Path | None], ...] = (
         ("active", active),
         ("data_default", data_logs),
         ("install_default", install_logs),
-    ):
+    )
+    for tag, root in ordered:
         if root is None:
             continue
         try:
@@ -68,7 +69,7 @@ def candidate_log_roots(
         if key in seen:
             continue
         seen.add(key)
-        result.append((tag, root))  # type: ignore[arg-type]
+        result.append((tag, root))
     return result
 
 
