@@ -456,3 +456,37 @@ def test_impossible_raises_in_auto_but_only_warns_in_warn(tmp_path: Path) -> Non
     _report_memory_decision(decision, "warn", events.append)
     assert len(events) == 1
     assert "memory_guard=warn" in events[0].message
+
+
+def test_calibration_write_failure_does_not_fail_a_finished_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # H2-C: the schema-1 backup or the write can fail; calibration is advisory only.
+    input_path = tmp_path / "meeting.wav"
+    input_path.write_bytes(b"input")
+    config = Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"device": "cuda:0", "memory_guard": "auto"},
+            "output": {"formats": ["json"]},
+        }
+    )
+    _install_fake_cuda_torch(monkeypatch)
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    store = CalibrationStore(tmp_path / "memory.json")
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("read-only data root")
+
+    monkeypatch.setattr(store, "record", refuse)
+
+    outcome = run_pipeline(
+        input_path,
+        config,
+        token_provider=FakeTokenProvider(),
+        asr_backend=FakeASR(),
+        diarization_backend=CudaDiarization(),
+        calibration_store=store,
+    )
+
+    assert outcome.result.diarization is not None

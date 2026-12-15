@@ -8,7 +8,7 @@ import wave
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from utteran.align import align_transcription_with_statistics, speaker_turn_statistics
 from utteran.asr.base import ASRBackend
@@ -653,7 +653,8 @@ def _transcribe_asr_measured(
         realtime_factor=(elapsed / audio_seconds if audio_seconds > 0 else None),
     )
     if monitor.peak_bytes is not None and minutes > 0:
-        calibration_store.record(
+        _record_calibration(
+            calibration_store,
             "asr",
             result.backend,
             result.device,
@@ -787,7 +788,8 @@ def _run_diarization_attempt(
         device_peak = None
     if record_calibration and minutes > 0:
         if peak is not None:
-            calibration_store.record(
+            _record_calibration(
+                calibration_store,
                 "diarization",
                 result.backend,
                 result.device,
@@ -796,7 +798,8 @@ def _run_diarization_attempt(
                 metric="process_working_set",
             )
         if device_peak is not None and device_kind(result.device) in {"cuda", "xpu"}:
-            calibration_store.record(
+            _record_calibration(
+                calibration_store,
                 "diarization",
                 result.backend,
                 result.device,
@@ -805,6 +808,16 @@ def _run_diarization_attempt(
                 metric="device_allocator_peak",
             )
     return result, peak, device_peak
+
+
+def _record_calibration(store: CalibrationStore, *args: Any, **kwargs: Any) -> None:
+    """Calibration is advisory: a failed write must never fail a finished stage."""
+    try:
+        store.record(*args, **kwargs)
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "メモリ校正の記録を保存できませんでした (%s)", type(exc).__name__
+        )
 
 
 def _resolve_diarization_device(config: Config, pool: BackendPool) -> str:
