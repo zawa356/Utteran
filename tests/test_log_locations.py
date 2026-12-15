@@ -190,3 +190,24 @@ def test_worker_record_in_another_root_outranks_dispatcher_only_match(tmp_path: 
         active,
         False,
     )
+
+
+def test_reason_uses_only_the_active_roots_own_history(tmp_path: Path) -> None:
+    # H2-C review: an old install-default folder must not make a rotated-away attempt
+    # look "covered" (not_recorded) when the active folder only reaches back one day.
+    active, install = tmp_path / "active", tmp_path / "install"
+    active.mkdir()
+    install.mkdir()
+    (active / "app.log").write_text(_stamped(NOW - timedelta(days=1)))
+    (install / "app.log").write_text(_stamped(NOW - timedelta(days=20)))
+    cands = candidate_log_roots(active, data_logs=None, install_logs=install)
+    assert _locate(cands, NOW - timedelta(days=3)).reason == "expired"
+
+
+def test_unreadable_active_log_file_makes_the_reason_unknown(tmp_path: Path) -> None:
+    root = tmp_path / "logs"
+    root.mkdir()
+    (root / "app.log").mkdir()  # exists but is not a readable regular file
+    (root / "app.log.1").write_text(_stamped(NOW - timedelta(days=3)))
+    cands = candidate_log_roots(root, data_logs=None, install_logs=None)
+    assert _locate(cands, NOW - timedelta(days=1)).reason == "unknown"

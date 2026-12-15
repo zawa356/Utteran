@@ -46,6 +46,7 @@ class _Scan:
     location: JobLogLocation
     readable: bool
     oldest: datetime | None
+    unreadable: bool = False  # a log file exists but could not be read
 
 
 def candidate_log_roots(
@@ -98,12 +99,13 @@ def _scan_root(
     root: Path, job_id: str, attempt_id: str | None, sleep: Callable[[float], None]
 ) -> _Scan:
     candidate = None
-    readable = False
+    readable = unreadable = False
     oldest: datetime | None = None
     encoded_job = job_id.encode("ascii")
     for name in _LOG_FILES:
         data = _read_with_retry(root / name, sleep)
         if data is None:
+            unreadable = unreadable or os.path.lexists(root / name)
             continue
         readable = True
         lines = data.splitlines()
@@ -138,7 +140,7 @@ def _scan_root(
                     return _Scan(JobLogLocation(name, True), True, oldest)
                 if candidate is None:
                     candidate = name
-    return _Scan(JobLogLocation(candidate, False), readable, oldest)
+    return _Scan(JobLogLocation(candidate, False), readable, oldest, unreadable)
 
 
 def find_job_log(
@@ -164,11 +166,12 @@ def locate_job_log(
 ) -> JobLogResult:
     """Search the active root first, then the other server-computed defaults."""
     none = JobLogLocation(None, False)
-    readable = False
-    oldest: datetime | None = None
     fallback: JobLogResult | None = None
+    active: _Scan | None = None
     for tag, root in candidates:
         scan = _scan_root(root, job_id, attempt_id, sleep)
+        if tag == "active":
+            active = scan
         if scan.location.file is not None:
             hit = JobLogResult(
                 root, scan.location, "found" if tag == "active" else "log_in_other_location"
@@ -177,19 +180,20 @@ def locate_job_log(
             if scan.location.worker_recorded or attempt_id is None:
                 return hit
             fallback = fallback or hit
-        readable = readable or scan.readable
-        if scan.oldest is not None and (oldest is None or scan.oldest < oldest):
-            oldest = scan.oldest
     if fallback is not None:
         return fallback
-    if started_at is None or started_at.tzinfo is None or not readable:
+    # The reason is judged from the active folder's own evidence only: another folder's
+    # history says nothing about what this folder kept or rotated away.
+    if started_at is None or started_at.tzinfo is None or active is None or active.unreadable:
         return JobLogResult(None, none, "unknown")
+    if active.oldest is not None:
+        if started_at < active.oldest:
+            return JobLogResult(None, none, "expired")
+        return JobLogResult(None, none, "not_recorded")
     cutoff = (now or datetime.now(UTC)) - timedelta(days=retention_days)
-    if started_at < cutoff or (oldest is not None and started_at < oldest):
-        return JobLogResult(None, none, "expired")
-    if oldest is None:
-        return JobLogResult(None, none, "unknown")
-    return JobLogResult(None, none, "not_recorded")
+    if not active.readable and started_at < cutoff:
+        return JobLogResult(None, none, "expired")  # nothing kept and past retention
+    return JobLogResult(None, none, "unknown")
 
 
 def open_log_folder(root: Path) -> bool:

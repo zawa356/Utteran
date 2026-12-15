@@ -269,6 +269,7 @@ def _run_stages(
         if not job.is_done("audio", hashes["audio"]):
             _staged(
                 outcomes,
+                cancel,
                 "audio",
                 "executed",
                 lambda: _execute_stage(
@@ -307,6 +308,7 @@ def _run_stages(
                 TranscriptionResult,
                 _staged(
                     outcomes,
+                    cancel,
                     "asr",
                     "rerun_after_load_failure" if asr_reload_failed else "executed",
                     lambda: _execute_stage(
@@ -340,6 +342,7 @@ def _run_stages(
             if not job.is_done("diarization", hashes["diarization"]):
                 _staged(
                     outcomes,
+                    cancel,
                     "diarization",
                     "disabled",
                     lambda: _execute_stage(
@@ -370,6 +373,7 @@ def _run_stages(
                     DiarizationResult,
                     _staged(
                         outcomes,
+                        cancel,
                         "diarization",
                         "rerun_after_load_failure" if diarization_reload_failed else "executed",
                         lambda: _run_diarization_stage(
@@ -448,11 +452,16 @@ def _run_stages(
 
 def _staged(
     outcomes: dict[str, StageOutcome],
+    cancel: CancelToken | None,
     stage: str,
     success: StageOutcome,
     call: Callable[[], object],
 ) -> object:
-    """Record how one stage ended: success label, failed, or unobservable on cancel."""
+    """Record how one stage ended: success label, failed, or unobservable on cancel.
+
+    A cancel already pending before the stage starts leaves it ``not_reached``.
+    """
+    _check_cancel(cancel)
     try:
         value = call()
     except (CancelledError, KeyboardInterrupt):

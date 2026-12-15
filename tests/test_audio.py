@@ -152,3 +152,33 @@ def test_ffmpeg_nonzero_exit_does_not_claim_output_state(monkeypatch, tmp_path):
     with capture_diagnostics(observations.append), pytest.raises(AudioDecodeError):
         normalize_audio(source, tmp_path / "out.wav")
     assert (observations[-1].returncode, observations[-1].output_empty) == (9, None)
+
+
+def test_oserror_after_ffmpeg_exited_is_not_a_launch_error(monkeypatch, tmp_path):
+    # H2-C review: a failed move of the finished output is not an FFmpeg launch error.
+    source = tmp_path / "fixture.wav"
+    source.touch()
+    monkeypatch.setattr(audio, "find_ffmpeg", lambda _: tmp_path / "ffmpeg")
+
+    class Finished:
+        returncode = 0
+
+        def __init__(self, command, **_kwargs):
+            Path(command[-1]).write_bytes(b"RIFF synthetic")
+
+        def communicate(self, *, timeout):
+            return b"", b""
+
+        def poll(self):
+            return 0
+
+    def refuse_move(self, target):
+        raise PermissionError(errno.EACCES, "synthetic private lock")
+
+    monkeypatch.setattr(subprocess, "Popen", Finished)
+    monkeypatch.setattr(Path, "replace", refuse_move)
+    observations = []
+    with capture_diagnostics(observations.append), pytest.raises(AudioDecodeError):
+        normalize_audio(source, tmp_path / "out.wav")
+    assert observations[-1].status == "failed"
+    assert observations[-1].launch_error is None

@@ -31,6 +31,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -230,18 +231,26 @@ def probe_vulkan_runtime_devices(
             None,
             None,
         )
-    names: list[str] = []
-    cpu_type: list[bool] = []
+    # vulkaninfo --summary prints deviceType *before* deviceName inside each "GPUn:"
+    # block, so keys are grouped per device record, never attached to a neighbour.
+    records: list[dict[str, str]] = []
     for line in result.stdout.splitlines():
-        key, separator, value = line.partition("=")
-        if not separator:
+        if re.match(r"^\s*GPU\d+\s*:\s*$", line):
+            records.append({})
             continue
+        key, separator, value = line.partition("=")
         key = key.strip()
-        if key == "deviceName":
-            names.append(value.strip())
-            cpu_type.append(False)
-        elif key == "deviceType" and cpu_type:
-            cpu_type[-1] = value.strip().upper().endswith("TYPE_CPU")
+        if not separator or key not in {"deviceName", "deviceType"}:
+            continue
+        if not records or key in records[-1]:
+            records.append({})  # no headers: a repeated key starts the next device
+        records[-1][key] = value.strip()
+    devices = [record for record in records if "deviceName" in record]
+    if len(devices) != len([record for record in records if record]):
+        # A device without a name: the listing is ambiguous, so claim nothing.
+        return PrerequisiteCheck(True), None, None
+    names = [record["deviceName"] for record in devices]
+    cpu_type = [record.get("deviceType", "").upper().endswith("TYPE_CPU") for record in devices]
     gpus = [name for name, is_cpu in zip(names, cpu_type, strict=True) if not is_cpu]
     if not names:
         return PrerequisiteCheck(True), None, 0

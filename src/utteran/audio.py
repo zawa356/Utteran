@@ -168,7 +168,8 @@ def normalize_audio(
             FFmpegDiagnostic(
                 status="launch_failed" if process is None else "failed",
                 returncode=process.returncode if process is not None else None,
-                launch_error=_launch_error_class(exc),
+                # Only an OSError before the child exists is a launch error.
+                launch_error=_launch_error_class(exc) if process is None else None,
             )
         )
         raise AudioDecodeError(f"ffmpeg を実行できません: {exc}") from None

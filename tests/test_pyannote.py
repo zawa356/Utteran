@@ -487,3 +487,24 @@ def test_offline_verification_failure_is_not_a_fallback(
             offline=True,
             verify=verify,
         )
+
+
+def test_warnings_are_reissued_and_counted_when_inference_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import warnings
+
+    class WarnThenFail:
+        def __call__(self, *_args: object, **_kwargs: object) -> Any:
+            warnings.warn("std(): degrees of freedom is <= 0", UserWarning, stacklevel=1)
+            warnings.warn("explains the failure", RuntimeWarning, stacklevel=1)
+            raise RuntimeError("synthetic")
+
+    backend = _loaded_backend(_pipeline=WarnThenFail())
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        (record,), error = _diarize_recording(backend, tmp_path, monkeypatch)
+    assert error is not None
+    assert record.inference == "failed"
+    assert record.dof_warnings == 1
+    assert "explains the failure" in [str(item.message) for item in seen]

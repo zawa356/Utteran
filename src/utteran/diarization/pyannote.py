@@ -258,22 +258,28 @@ class PyannoteBackend(DiarizationBackend):
         try:
             torch_module = sys.modules.get("torch")
             inference = "started"
-            with warnings.catch_warnings(record=True) as captured:
-                # Only the degrees-of-freedom warnings are forced visible so they can
-                # be counted per call; every other warning follows the existing filters.
-                warnings.filterwarnings("always", message=_DOF_PATTERN)
-                try:
-                    output = self._pipeline(audio, hook=hook, **kwargs)
-                    inference = "completed"
-                except CancelledError:
-                    inference = "cancelled"
-                    raise
-                except Exception:
-                    inference = "failed"
-                    raise
-                finally:
-                    peak = _peak_allocated(torch_module, self._device)
-            dof_warnings = _reissue_warnings(captured)
+            captured: list[warnings.WarningMessage] = []
+            try:
+                with warnings.catch_warnings(record=True) as recorded:
+                    captured = recorded
+                    # Only the degrees-of-freedom warnings are forced visible so they can
+                    # be counted per call; every other warning follows the existing filters.
+                    warnings.filterwarnings("always", message=_DOF_PATTERN)
+                    try:
+                        output = self._pipeline(audio, hook=hook, **kwargs)
+                        inference = "completed"
+                    except CancelledError:
+                        inference = "cancelled"
+                        raise
+                    except Exception:
+                        inference = "failed"
+                        raise
+                    finally:
+                        peak = _peak_allocated(torch_module, self._device)
+            finally:
+                # Re-issue (and count) after the capture closes, also when inference
+                # failed: a warning may explain the failure and must not be swallowed.
+                dof_warnings = _reissue_warnings(captured)
             turns = _annotation_to_turns(output.speaker_diarization)
             exclusive = _annotation_to_turns(output.exclusive_speaker_diarization)
         except CancelledError:

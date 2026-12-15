@@ -634,3 +634,17 @@ def test_no_stage_outcome_without_a_sink(tmp_path: Path, monkeypatch: pytest.Mon
         _outcome_config(tmp_path, diarization=False),
         asr_backend=FakeASR(),
     )
+
+
+def test_cancel_pending_before_a_stage_leaves_it_not_reached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # H2-C review: a stage that provably never started is not_reached, not unobservable.
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    token = CancelToken()
+    token.cancel()
+    outcomes, error = _run_recording(
+        tmp_path, _outcome_config(tmp_path, diarization=True), cancel=token
+    )
+    assert isinstance(error, CancelledError)
+    assert all(_stages(record) == ("not_reached",) * 3 for record in outcomes)

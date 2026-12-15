@@ -373,6 +373,24 @@ def test_single_vulkan_device_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> N
     )
 
 
+def test_vulkan_type_precedes_name_and_software_device_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Real vulkaninfo --summary order: deviceType comes before deviceName in each block.
+    listing = (
+        "Devices:\n========\n"
+        "GPU0:\n\tapiVersion = 1.3\n\tdeviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\n"
+        "\tdeviceName = Synthetic Discrete\n"
+        "GPU1:\n\tapiVersion = 1.3\n\tdeviceType = PHYSICAL_DEVICE_TYPE_CPU\n"
+        "\tdeviceName = llvmpipe (synthetic)\n"
+    )
+    assert _vulkan(monkeypatch, listing) == (True, "Synthetic Discrete", 1)
+    software_only = "GPU0:\n\tdeviceType = PHYSICAL_DEVICE_TYPE_CPU\n\tdeviceName = llvmpipe\n"
+    assert _vulkan(monkeypatch, software_only) == (True, "llvmpipe", 0)
+    nameless = "GPU0:\n\tdeviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\n"
+    assert _vulkan(monkeypatch, nameless)[1:] == (None, None)
+
+
 def test_vulkan_report_carries_count_and_unverified_identity() -> None:
     run = device_module._ProbeRun(
         device_module.ProbeOutcome("vulkan", "x", "completed", 0.1),
