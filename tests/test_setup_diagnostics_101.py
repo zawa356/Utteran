@@ -1474,7 +1474,7 @@ def test_origin_check_reports_this_tree_and_revision(role: str) -> None:
         pytest.skip("this interpreter does not import the checkout under test")
     assert code == 0 and body["ok"] is True and body["isolated"] is True
     marker = "utteran_gui.setup_trace" if role == "gui" else "utteran.capabilities.smoke"
-    assert body["modules"][marker]["diagnostics_revision"] == 4
+    assert body["modules"][marker]["diagnostics_revision"] == 5
     if role == "profile":
         assert body["modules"]["utteran.asr.whisper_cpp"]["under_expected_root"] is True
 

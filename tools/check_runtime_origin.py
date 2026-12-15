@@ -30,7 +30,7 @@ import re
 import sys
 from pathlib import Path
 
-EXPECTED_REVISION = 4
+EXPECTED_REVISION = 5
 ROLES: dict[str, tuple[tuple[str, str | None], ...]] = {
     # (module, file that must carry DIAGNOSTICS_REVISION or None)
     "gui": (

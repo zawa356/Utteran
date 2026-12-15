@@ -57,8 +57,8 @@ from utteran_contracts.setup_report import FailureCause
 LOGGER = logging.getLogger("utteran_gui.setup_diagnostics")
 
 # Checked by tools/check_runtime_origin.py before a Windows re-run (#101/#102; 3 = private
-# whisper.cpp staging fix, PR #102 2026-12-01).
-DIAGNOSTICS_REVISION = 4
+# whisper.cpp staging fix, PR #102 2026-12-01; 5 = H2-C stage_outcome/diarization_device kinds).
+DIAGNOSTICS_REVISION = 5
 LOG_SUBDIR = "setup"
 DEBUG_ENV = "UTTERAN_SETUP_DEBUG"
 MAX_LINE = 16 * 1024
