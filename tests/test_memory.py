@@ -19,6 +19,7 @@ from utteran.memory import (
     PeakMonitor,
     assess_memory,
     calculate_budget,
+    calibration_scope,
     fit_calibration,
     measure_device_peak,
     plan_diarization_memory,
@@ -63,7 +64,8 @@ def test_missing_reading_is_unknown_not_sufficient() -> None:
 
 @pytest.mark.parametrize(
     ("usable_gib", "expected"),
-    [(10.0, "safe"), (6.0, "danger"), (4.9, "impossible")],
+    # H2-C P1-1: a local fit above capacity is still only an estimate -> danger.
+    [(10.0, "safe"), (6.0, "danger"), (4.9, "danger")],
 )
 def test_assessment_boundaries(usable_gib: float, expected: str) -> None:
     raw = round(usable_gib / 0.99 * GIB)
@@ -106,10 +108,11 @@ def test_calibration_rejects_nearly_identical_durations() -> None:
 def test_store_contains_no_media_name_or_path(tmp_path: Path) -> None:
     path = tmp_path / "memory.json"
     store = CalibrationStore(path)
-    store.record("diarization", "pyannote", "cpu", 12.5, 3 * GIB, measured_at="now")
+    store.record("diarization", "pyannote", "cpu", 12.5, 3 * GIB, scope="s1", measured_at="now")
     payload = json.loads(path.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == 2
+    assert payload["schema_version"] == 3
     assert set(payload["points"][0]) == {
+        "scope",
         "metric",
         "stage",
         "backend",
@@ -126,10 +129,14 @@ def test_store_prefers_local_fit_after_enough_points(tmp_path: Path) -> None:
     store = CalibrationStore(tmp_path / "memory.json")
     assert store.model("diarization", "pyannote", "cpu").source == "phase3d-r5"  # type: ignore[union-attr]
     for minutes in (10.0, 20.0, 30.0):
-        store.record("diarization", "pyannote", "cpu", minutes, round((1 + minutes * 0.02) * GIB))
-    model = store.model("diarization", "pyannote", "cpu")
+        store.record(
+            "diarization", "pyannote", "cpu", minutes, round((1 + minutes * 0.02) * GIB), scope="s1"
+        )
+    model = store.model("diarization", "pyannote", "cpu", scope="s1")
     assert model is not None
     assert model.source == "local-calibration"
+    # Unscoped lookups never use local points.
+    assert store.model("diarization", "pyannote", "cpu").source == "phase3d-r5"  # type: ignore[union-attr]
 
 
 def test_peak_monitor_keeps_maximum_sample() -> None:
@@ -147,6 +154,7 @@ def _seed(
     metric: str,
     base: float,
     slope: float = 0.01,
+    scope: str = "s1",
 ) -> None:
     for minutes in (10.0, 20.0, 30.0):
         store.record(
@@ -155,6 +163,7 @@ def _seed(
             device,
             minutes,
             round((base + slope * minutes) * GIB),
+            scope=scope,
             metric=metric,  # type: ignore[arg-type]
         )
 
@@ -165,29 +174,31 @@ def _xpu_cpu_readings(device: str) -> MemoryReadings:
     return MemoryReadings(system_available_bytes=10 * GIB, system_total_bytes=16 * GIB)
 
 
-def test_auto_retreats_from_impossible_xpu_to_safe_cpu(tmp_path: Path) -> None:
+@pytest.mark.parametrize("requested", ["auto", "xpu:0"])
+def test_danger_estimate_never_retreats_before_the_run(tmp_path: Path, requested: str) -> None:
+    # H2-C P1-1: even a local fit far above capacity with a safe-looking CPU only warns.
     store = CalibrationStore(tmp_path / "memory.json")
     _seed(store, "xpu:0", "device_allocator_peak", 7.0)
     _seed(store, "cpu", "process_working_set", 2.0)
     decision = plan_diarization_memory(
         guard="auto",
-        requested_device="auto",
+        requested_device=requested,
         selected_device="xpu:0",
         backend="pyannote",
         audio_minutes=50,
         safety_margin=0.0,
         store=store,
+        scope="s1",
         provider=_xpu_cpu_readings,
     )
     assert decision.assessment is not None
-    assert decision.assessment.status == "impossible"
+    assert decision.assessment.status == "danger"
     assert decision.assessment.comparable
-    assert decision.fallback_assessment is not None
-    assert decision.fallback_assessment.status == "safe"
-    assert decision.effective_device == "cpu"
+    assert decision.selected_device == "xpu:0"
+    assert not hasattr(decision, "effective_device")
 
 
-def test_no_retreat_on_mismatched_metric_default(tmp_path: Path) -> None:
+def test_mismatched_metric_default_is_unknown(tmp_path: Path) -> None:
     decision = plan_diarization_memory(
         guard="auto",
         requested_device="auto",
@@ -201,27 +212,93 @@ def test_no_retreat_on_mismatched_metric_default(tmp_path: Path) -> None:
     assert decision.assessment is not None
     assert decision.assessment.status == "unknown"
     assert decision.assessment.comparable is False
-    assert decision.effective_device == "xpu:0"
 
 
-def test_no_retreat_when_cpu_side_not_comparable(tmp_path: Path) -> None:
+def test_owner_counterexample_three_successful_7_5_gib_runs_on_8_gib_cuda(
+    tmp_path: Path,
+) -> None:
+    # Owner review P1-1: three successful 7.5 GiB peaks on an 8 GiB GPU fit base=7.5,
+    # slope=0 above the 7.2 GiB margin line. Those runs succeeded, so the next one must
+    # never be refused: it is a warning only.
     store = CalibrationStore(tmp_path / "memory.json")
-    _seed(store, "xpu:0", "device_allocator_peak", 7.0)
+    _seed(store, "cuda:0", "device_allocator_peak", 7.5, slope=0.0, scope="gpu-a")
     decision = plan_diarization_memory(
         guard="auto",
-        requested_device="auto",
-        selected_device="xpu:0",
+        requested_device="cuda:0",
+        selected_device="cuda:0",
         backend="pyannote",
-        audio_minutes=50,
+        audio_minutes=20,
         safety_margin=0.0,
         store=store,
-        provider=lambda d: (
-            MemoryReadings(system_available_bytes=1 * GIB, xpu_limit_bytes=6 * GIB)
-            if d.startswith("xpu")
-            else MemoryReadings(system_available_bytes=1 * GIB)
-        ),
+        scope="gpu-a",
+        provider=lambda _d: MemoryReadings(cuda_free_bytes=8 * GIB, cuda_total_bytes=8 * GIB),
     )
-    assert decision.effective_device == "xpu:0"
+    assert decision.assessment is not None
+    assert decision.assessment.model is not None
+    assert decision.assessment.model.source == "local-calibration"
+    assert decision.assessment.model.base_gib == pytest.approx(7.5, abs=0.01)
+    assert decision.assessment.status == "danger"
+    assert decision.selected_device == "cuda:0"
+
+
+def test_calibration_of_one_gpu_is_never_applied_to_another(tmp_path: Path) -> None:
+    # Owner review P1-1: a 1070 Ti's 3.5 GiB points must not be compared with a 1050's
+    # 2 GiB, and vice versa, even in the same data root and device kind.
+    store = CalibrationStore(tmp_path / "memory.json")
+    _seed(store, "cuda:0", "device_allocator_peak", 3.5, slope=0.0, scope="gpu-1070ti")
+    _seed(store, "cuda:1", "device_allocator_peak", 1.0, slope=0.0, scope="gpu-1050")
+    big = store.model("diarization", "pyannote", "cuda", "device_allocator_peak", "gpu-1070ti")
+    small = store.model("diarization", "pyannote", "cuda", "device_allocator_peak", "gpu-1050")
+    assert big is not None and small is not None
+    assert big.base_gib == pytest.approx(3.5, abs=0.01)
+    assert small.base_gib == pytest.approx(1.0, abs=0.01)
+    for scope in (None, "gpu-new"):
+        fallback = store.model("diarization", "pyannote", "cuda", "device_allocator_peak", scope)
+        # Only the bundled working-set reference remains: never comparable with VRAM.
+        assert fallback is not None
+        assert fallback.source != "local-calibration"
+        assert fallback.metric == "process_working_set"
+
+
+def test_unidentified_device_is_not_recorded(tmp_path: Path) -> None:
+    path = tmp_path / "memory.json"
+    store = CalibrationStore(path)
+    assert store.record("diarization", "pyannote", "cuda:0", 10.0, GIB, scope=None) is None
+    assert not path.exists()
+
+
+def _fake_props_torch(monkeypatch: pytest.MonkeyPatch, props: dict[int, object]) -> None:
+    module = types.ModuleType("torch")
+    module.cuda = types.SimpleNamespace(  # type: ignore[attr-defined]
+        get_device_properties=lambda index: props[index]
+    )
+    monkeypatch.setitem(sys.modules, "torch", module)
+
+
+def test_calibration_scope_binds_physical_identity_and_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_uuid = "GPU-" + "1234abcd" * 4
+    same_name = types.SimpleNamespace(uuid=raw_uuid, total_memory=8 * GIB, name="X")
+    twin = types.SimpleNamespace(uuid="GPU-" + "feed" * 8, total_memory=8 * GIB, name="X")
+    _fake_props_torch(monkeypatch, {0: same_name, 1: twin})
+    first = calibration_scope("cuda:0", "m")
+    assert first is not None
+    assert raw_uuid not in first and "1234abcd" not in first
+    # Same model name on a different physical GPU (or reordered ordinals) differs.
+    assert calibration_scope("cuda:1", "m") != first
+    assert calibration_scope("cuda", "m") == first
+    assert calibration_scope("cuda:0", "other-model") != first
+    # After an enumeration-order change the same physical GPU keeps its scope.
+    _fake_props_torch(monkeypatch, {0: twin, 1: same_name})
+    assert calibration_scope("cuda:1", "m") == first
+
+
+def test_calibration_scope_unknown_without_uuid(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_props_torch(monkeypatch, {0: types.SimpleNamespace(total_memory=8 * GIB)})
+    assert calibration_scope("cuda:0", "m") is None
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert calibration_scope("cuda:0", "m") is None
 
 
 @pytest.mark.parametrize("minutes", [0.235, 60.0, 139.0])
@@ -245,8 +322,7 @@ def test_fully_free_8gib_cuda_with_default_model_is_not_impossible(
     assert decision.assessment.status == "unknown"
     assert decision.assessment.comparable is False
     assert "指標" in decision.assessment.reason
-    assert decision.effective_device == "cuda:0"
-    assert decision.fallback_reason is None
+    assert decision.selected_device == "cuda:0"
 
 
 def test_default_5_38_gib_budget_not_rejected() -> None:
@@ -271,12 +347,12 @@ def _cuda_budget(free: float, total: float, margin: float = 0.1) -> MemoryBudget
     )
 
 
-def test_verified_device_model_above_capacity_is_impossible() -> None:
+def test_local_model_above_capacity_is_only_danger() -> None:
     model = PeakModel(8.0, 0.0, "local-calibration", 3, "device_allocator_peak")
     result = assess_memory(model, 10, _cuda_budget(8, 8))
-    assert result.status == "impossible"
+    assert result.status == "danger"
     assert result.comparable
-    assert result.reason == "基礎量がデバイス容量を超えます"
+    assert "実行は止めません" in result.reason
 
 
 def test_base_above_free_but_within_capacity_is_danger() -> None:
@@ -286,7 +362,7 @@ def test_base_above_free_but_within_capacity_is_danger() -> None:
     assert "空き容量" in result.reason
 
 
-def test_unverified_comparable_model_is_never_impossible() -> None:
+def test_unverified_comparable_model_is_danger() -> None:
     model = PeakModel(20.0, 0.0, "one-point", 1, "device_allocator_peak")
     assert assess_memory(model, 10, _cuda_budget(4, 8)).status == "danger"
 
@@ -299,11 +375,13 @@ def test_default_models_are_working_set_and_unchanged() -> None:
 def test_fit_filters_by_metric(tmp_path: Path) -> None:
     store = CalibrationStore(tmp_path / "memory.json")
     _seed(store, "cuda:0", "device_allocator_peak", 3.0)
-    device = store.model("diarization", "pyannote", "cuda", metric="device_allocator_peak")
+    device = store.model(
+        "diarization", "pyannote", "cuda", metric="device_allocator_peak", scope="s1"
+    )
     assert device is not None
     assert device.source == "local-calibration"
     assert device.metric == "device_allocator_peak"
-    working = store.model("diarization", "pyannote", "cuda")
+    working = store.model("diarization", "pyannote", "cuda", scope="s1")
     assert working is not None
     assert working.source != "local-calibration"
     assert working.base_gib == 7.31
@@ -326,20 +404,45 @@ def _schema1_bytes() -> bytes:
     return json.dumps(payload).encode()
 
 
-def test_schema1_loads_as_working_set_and_backup_created_once(tmp_path: Path) -> None:
-    path = tmp_path / "memory.json"
+def test_legacy_file_is_read_only_and_never_written(tmp_path: Path) -> None:
+    # H2-C P2-1: new observations go to their own file; the legacy file stays as is.
+    legacy = tmp_path / "memory-calibration.json"
+    current = tmp_path / "memory-calibration-v3.json"
     original = _schema1_bytes()
-    path.write_bytes(original)
-    store = CalibrationStore(path)
-    assert [p.metric for p in store.load()] == ["process_working_set"]
-    store.record("diarization", "pyannote", "cpu", 1.0, GIB, measured_at="t")
-    backup = tmp_path / "memory.schema1.json"
-    assert backup.read_bytes() == original
-    assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 2
-    assert len(store.load()) == 2
-    store.record("diarization", "pyannote", "cpu", 2.0, GIB, measured_at="t")
-    assert backup.read_bytes() == original
-    assert len(store.load()) == 3
+    legacy.write_bytes(original)
+    store = CalibrationStore(current, legacy)
+    assert store.load() == []
+    assert store.legacy_point_count() == 1
+    store.record("diarization", "pyannote", "cpu", 1.0, GIB, scope="s1", measured_at="t")
+    assert legacy.read_bytes() == original
+    assert json.loads(current.read_text(encoding="utf-8"))["schema_version"] == 3
+    assert store.reset()
+    assert legacy.read_bytes() == original
+    assert sorted(path.name for path in tmp_path.iterdir()) == [legacy.name]
+
+
+def test_old_profile_writing_the_legacy_file_cannot_erase_new_points(tmp_path: Path) -> None:
+    # Old and new profiles alternate on one data root; the old one rewrites only its file.
+    legacy = tmp_path / "memory-calibration.json"
+    current = tmp_path / "memory-calibration-v3.json"
+    store = CalibrationStore(current, legacy)
+    _seed(store, "cuda:0", "device_allocator_peak", 3.0)
+    legacy.write_bytes(_schema1_bytes())  # what a 0.1.73 profile does
+    _seed(store, "cuda:0", "device_allocator_peak", 3.0)
+    legacy.write_bytes(_schema1_bytes())
+    assert len(store.load()) == 6
+    assert (
+        store.model("diarization", "pyannote", "cuda", "device_allocator_peak", "s1").source
+        == "local-calibration"
+    )  # type: ignore[union-attr]
+
+
+def test_default_store_paths_are_separate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    store = CalibrationStore()
+    assert store.path != store.legacy_path
+    assert store.legacy_path is not None
+    assert store.path.name == "memory-calibration-v3.json"
+    assert store.legacy_path.name == "memory-calibration.json"
 
 
 @pytest.mark.parametrize("content", ['{"schema_version": 99, "points": []}', "{not json", "[]"])
@@ -348,9 +451,8 @@ def test_unknown_or_corrupt_store_is_never_overwritten(tmp_path: Path, content: 
     path.write_text(content, encoding="utf-8")
     store = CalibrationStore(path)
     assert store.load() == []
-    store.record("diarization", "pyannote", "cpu", 1.0, GIB)
+    store.record("diarization", "pyannote", "cpu", 1.0, GIB, scope="s1")
     assert path.read_text(encoding="utf-8") == content
-    assert not (tmp_path / "memory.schema1.json").exists()
 
 
 def _fake_torch(monkeypatch: pytest.MonkeyPatch, *, fail: bool = False) -> list[tuple[str, int]]:
@@ -367,7 +469,13 @@ def _fake_torch(monkeypatch: pytest.MonkeyPatch, *, fail: bool = False) -> list[
         calls.append(("peak", index))
         return 3 * GIB
 
-    namespace = types.SimpleNamespace(reset_peak_memory_stats=reset, max_memory_reserved=peak)
+    def reserved(index: int) -> int:
+        calls.append(("baseline", index))
+        return GIB
+
+    namespace = types.SimpleNamespace(
+        reset_peak_memory_stats=reset, max_memory_reserved=peak, memory_reserved=reserved
+    )
     module = types.ModuleType("torch")
     module.cuda = namespace  # type: ignore[attr-defined]
     module.xpu = namespace  # type: ignore[attr-defined]
@@ -379,11 +487,12 @@ def test_measure_device_peak_with_fake_torch(monkeypatch: pytest.MonkeyPatch) ->
     calls = _fake_torch(monkeypatch)
     with measure_device_peak("cuda:1") as holder:
         assert holder.peak_bytes is None
-    assert holder.peak_bytes == 3 * GIB
-    assert calls == [("reset", 1), ("peak", 1)]
+    # The reservation already held at stage start (1 GiB) is not an added requirement.
+    assert holder.peak_bytes == 2 * GIB
+    assert calls == [("reset", 1), ("baseline", 1), ("peak", 1)]
     with measure_device_peak("xpu") as xpu:
         pass
-    assert xpu.peak_bytes == 3 * GIB
+    assert xpu.peak_bytes == 2 * GIB
 
 
 def test_measure_device_peak_never_raises_and_skips_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -416,8 +525,7 @@ def test_warn_or_explicit_device_never_retreats(tmp_path: Path, guard: str, requ
             system_available_bytes=10 * GIB, xpu_limit_bytes=6 * GIB
         ),
     )
-    assert decision.effective_device == "xpu:0"
-    assert decision.fallback_reason is None
+    assert decision.selected_device == "xpu:0"
 
 
 def test_debug_budget_override(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -441,8 +549,7 @@ def test_guard_off_never_assesses_or_retreats(tmp_path: Path) -> None:
         provider=provider,
     )
     assert decision.assessment is None
-    assert decision.effective_device == "cuda:0"
-    assert decision.fallback_reason is None
+    assert decision.selected_device == "cuda:0"
 
 
 def test_cuda_budget_reads_the_selected_ordinal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -464,23 +571,36 @@ def test_cuda_budget_reads_the_selected_ordinal(monkeypatch: pytest.MonkeyPatch)
     assert (readings.cuda_free_bytes, readings.cuda_total_bytes) == (7 * GIB, 8 * GIB)
 
 
+def test_cuda_budget_counts_this_process_allocator_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reserved-but-unallocated memory of this process is reusable by the next stage.
+    module = types.ModuleType("torch")
+    module.cuda = types.SimpleNamespace(  # type: ignore[attr-defined]
+        mem_get_info=lambda _i: (2 * GIB, 8 * GIB),
+        memory_reserved=lambda _i: 3 * GIB,
+        memory_allocated=lambda _i: 1 * GIB,
+    )
+    monkeypatch.setitem(sys.modules, "torch", module)
+    monkeypatch.delenv("UTTERAN_DEBUG_MEMORY_BUDGET_GIB", raising=False)
+    assert read_memory("cuda:0").cuda_free_bytes == 4 * GIB
+
+
 def test_bundled_default_is_never_verified_even_with_three_points() -> None:
     # H2-C: one lab machine's numbers must not prove "impossible" on another machine.
     vulkan = DEFAULT_MODELS[("asr", "whisper-cpp", "vulkan")]
     assert vulkan.sample_count >= CALIBRATION_MIN_POINTS
-    assert vulkan.verified is False
+    assert vulkan.local is False
     budget = calculate_budget(
         "vulkan",
         readings=MemoryReadings(system_available_bytes=GIB, system_total_bytes=GIB),
     )
-    assert assess_memory(vulkan, 10, budget).status != "impossible"
+    assert assess_memory(vulkan, 10, budget).status == "danger"
 
 
-def test_schema2_point_without_known_metric_is_not_relabelled(tmp_path: Path) -> None:
+def test_point_without_known_metric_is_not_relabelled(tmp_path: Path) -> None:
     path = tmp_path / "memory.json"
     original = json.dumps(
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "points": [
                 {
                     "stage": "diarization",
@@ -496,7 +616,9 @@ def test_schema2_point_without_known_metric_is_not_relabelled(tmp_path: Path) ->
     path.write_text(original, encoding="utf-8")
     store = CalibrationStore(path)
     assert store.load() == []
-    store.record("diarization", "pyannote", "cuda:0", 20.0, GIB, metric="device_allocator_peak")
+    store.record(
+        "diarization", "pyannote", "cuda:0", 20.0, GIB, scope="s1", metric="device_allocator_peak"
+    )
     assert path.read_text(encoding="utf-8") == original
 
 

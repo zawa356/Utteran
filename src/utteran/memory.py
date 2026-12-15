@@ -10,9 +10,19 @@ Two incomparable metrics exist and are never compared with each other:
 
 A budget carries the metric it can be compared with (CUDA/XPU: allocator peak;
 CPU/Vulkan/OpenVINO: working set). A model of a different metric is reference
-only: the assessment is ``unknown`` and never blocks or retreats. ``impossible``
-requires a verified (>= CALIBRATION_MIN_POINTS) comparable model whose base
-exceeds the device capacity itself, not merely the currently free memory.
+only: the assessment is ``unknown``.
+
+Every model here is an empirical estimate, never a proven lower bound of the memory a
+run needs (H2-C P1-1): the guard only warns (``safe``/``danger``/``unknown``). It never
+refuses a run and never retreats to CPU before the run; only a real runtime OOM may
+trigger the auto-only CPU retry in the pipeline. Local calibration is scoped to one
+physical device identity and model (``calibration_scope``); points whose scope cannot
+be established are not recorded and older unscoped points are reference only.
+
+The calibration is stored in its own schema-3 file. The legacy file
+(``memory-calibration.json``, written by older profiles as schema 1) is only read for
+display and is never written, so an older profile sharing the data root cannot erase
+new observations (H2-C P2-1).
 
 Bundled models are deliberately conservative observations, not hardware guarantees.
 The XPU/CPU/whisper.cpp values come from one Intel Core Ultra 7 255H / Arc 140T
@@ -24,10 +34,10 @@ bundled coefficient is zero rather than inventing a slope from one point.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import logging
 import os
-import shutil
 import statistics
 import threading
 from collections.abc import Callable, Iterator
@@ -40,13 +50,13 @@ from typing import Any, Literal, Protocol, get_args
 from utteran_paths import resolve_data_paths
 
 GIB = 1024**3
-CALIBRATION_SCHEMA_VERSION = 2
+CALIBRATION_SCHEMA_VERSION = 3
 CALIBRATION_MIN_POINTS = 3
 CALIBRATION_MIN_SPAN_MINUTES = 5.0
 DEFAULT_SAFETY_MARGINS = {"cuda": 0.10, "xpu": 0.30, "cpu": 0.20, "other": 0.20}
 
 MemoryStage = Literal["asr", "diarization"]
-MemoryStatus = Literal["safe", "danger", "impossible", "unknown"]
+MemoryStatus = Literal["safe", "danger", "unknown"]
 MemoryMetric = Literal["process_working_set", "device_allocator_peak"]
 METRIC_MISMATCH_REASON = "推定値の指標が予算の指標と異なるため参考値です"
 
@@ -62,9 +72,8 @@ class PeakModel:
     metric: MemoryMetric = "process_working_set"
 
     @property
-    def verified(self) -> bool:
-        # Only this machine's own calibration counts: a bundled default is one lab
-        # machine's observation and must never prove that a run is impossible here.
+    def local(self) -> bool:
+        # A fit of this device's own scoped observations; still an estimate, not proof.
         return self.source == "local-calibration" and self.sample_count >= CALIBRATION_MIN_POINTS
 
     def estimate_bytes(self, audio_minutes: float) -> int:
@@ -106,7 +115,7 @@ class MemoryBudget:
 
 @dataclass(frozen=True)
 class MemoryAssessment:
-    """Three-state guard result, plus unknown when APIs/models are unavailable."""
+    """Advisory guard result: safe or danger, unknown when APIs/models are unavailable."""
 
     status: MemoryStatus
     estimate_bytes: int | None
@@ -119,14 +128,11 @@ class MemoryAssessment:
 
 @dataclass(frozen=True)
 class MemoryDecision:
-    """Preflight result including an optional auto-only CPU retreat."""
+    """Advisory preflight result; it never changes the device that runs."""
 
     requested_device: str
     selected_device: str
-    effective_device: str
     assessment: MemoryAssessment | None
-    fallback_assessment: MemoryAssessment | None = None
-    fallback_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +146,9 @@ class CalibrationPoint:
     peak_bytes: int
     measured_at: str
     metric: MemoryMetric = "process_working_set"
+    # Private digest of the physical device identity and model; None = unscoped
+    # (legacy) and never used for a local fit.
+    scope: str | None = None
 
 
 class ReadingProvider(Protocol):
@@ -205,7 +214,7 @@ def assess_memory(
     *,
     danger_ratio: float = 0.90,
 ) -> MemoryAssessment:
-    """Classify safe, danger, impossible, or unknown without optimistic defaults."""
+    """Classify safe, danger, or unknown. Estimates warn; they never refuse a run."""
     if model is None:
         return MemoryAssessment("unknown", None, None, budget, None, "推定式がありません")
     estimate = model.estimate_bytes(audio_minutes)
@@ -218,13 +227,17 @@ def assess_memory(
         return MemoryAssessment(
             "unknown", estimate, base, budget, model, METRIC_MISMATCH_REASON, False
         )
-    if (
-        model.verified
-        and budget.capacity_bytes is not None
-        and base > round(budget.capacity_bytes * (1.0 - budget.safety_margin))
+    if budget.capacity_bytes is not None and base > round(
+        budget.capacity_bytes * (1.0 - budget.safety_margin)
     ):
         return MemoryAssessment(
-            "impossible", estimate, base, budget, model, "基礎量がデバイス容量を超えます", True
+            "danger",
+            estimate,
+            base,
+            budget,
+            model,
+            "推定基礎量がデバイス容量の安全マージン内に収まりません。推定値のため実行は止めません",
+            True,
         )
     if base > budget.usable_bytes:
         return MemoryAssessment(
@@ -258,92 +271,101 @@ def plan_diarization_memory(
     audio_minutes: float,
     safety_margin: float,
     store: CalibrationStore,
+    scope: str | None = None,
     provider: ReadingProvider | None = None,
 ) -> MemoryDecision:
-    """Assess the chosen device and retreat to a demonstrably safe CPU only for auto."""
+    """Assess the chosen device. Advisory only: no refusal and no pre-run CPU retreat."""
     if guard == "off":
-        return MemoryDecision(requested_device, selected_device, selected_device, None)
+        return MemoryDecision(requested_device, selected_device, None)
     kind = device_kind(selected_device)
     budget = calculate_budget(selected_device, safety_margin=safety_margin, provider=provider)
-    model = store.model("diarization", backend, kind, metric=budget.metric)
-    assessment = assess_memory(model, audio_minutes, budget)
-    may_retreat = (
-        guard == "auto"
-        and requested_device == "auto"
-        and kind in {"cuda", "xpu"}
-        and assessment.comparable
-        and assessment.status in {"danger", "impossible"}
+    model = store.model("diarization", backend, kind, metric=budget.metric, scope=scope)
+    return MemoryDecision(
+        requested_device, selected_device, assess_memory(model, audio_minutes, budget)
     )
-    if may_retreat:
-        cpu_budget = calculate_budget("cpu", safety_margin=safety_margin, provider=provider)
-        cpu_model = store.model("diarization", backend, "cpu", metric=cpu_budget.metric)
-        cpu_assessment = assess_memory(cpu_model, audio_minutes, cpu_budget)
-        if cpu_assessment.comparable and cpu_assessment.status == "safe":
-            return MemoryDecision(
-                requested_device,
-                selected_device,
-                "cpu",
-                assessment,
-                cpu_assessment,
-                f"{selected_device} は {assessment.status}、CPU は safe と推定",
-            )
-        return MemoryDecision(
-            requested_device,
-            selected_device,
-            selected_device,
-            assessment,
-            cpu_assessment,
-        )
-    return MemoryDecision(requested_device, selected_device, selected_device, assessment)
 
 
 def default_calibration_path() -> Path:
-    """Return profile-independent, platformdirs-managed calibration storage."""
+    """Return the profile-independent schema-3 calibration file."""
     return resolve_data_paths().memory_calibration
 
 
-class CalibrationStore:
-    """Persist content-free observations and produce robust local fits.
+def legacy_calibration_path() -> Path:
+    """Return the file older profiles write (read-only reference for this version)."""
+    return resolve_data_paths().legacy_memory_calibration
 
-    Schema 1 files (working-set only) are read as ``process_working_set`` points and
-    are backed up byte-for-byte before the first schema 2 write. Unknown or corrupt
-    files are never overwritten.
+
+def calibration_scope(device: str, model_id: str) -> str | None:
+    """Private digest of the physical device identity plus model, or None if unknown.
+
+    CUDA/XPU need the torch device UUID of the exact index; without it the device is
+    not identifiable and nothing is recorded or fitted. CPU-side kinds are bound to
+    this machine's total RAM. The raw UUID never leaves this function.
+    """
+    kind = device_kind(device)
+    identity: str | None = None
+    if kind in {"cuda", "xpu"}:
+        try:
+            import torch
+
+            properties = getattr(torch, kind).get_device_properties(_device_index(device))
+            uuid = getattr(properties, "uuid", None)
+            total = getattr(properties, "total_memory", None)
+            if uuid is not None and str(uuid) and total:
+                identity = f"{kind}|{uuid}|{int(total)}"
+        except Exception:
+            identity = None
+    else:
+        total = _system_total_memory()
+        identity = None if total is None else f"{kind}|ram|{total}"
+    if identity is None or not model_id:
+        return None
+    return hashlib.sha256(f"{identity}|{model_id}".encode()).hexdigest()[:24]
+
+
+class CalibrationStore:
+    """Persist content-free scoped observations in a schema-3 file and fit locally.
+
+    The legacy file (schema 1, or the unreleased schema 2 of 0.1.74 development builds)
+    is read only for display: its points have no device scope, so they are never fitted
+    and the file is never written, renamed or deleted here.
     """
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, legacy_path: Path | None = None) -> None:
         self.path = path or default_calibration_path()
+        self.legacy_path = legacy_path if path is not None else legacy_calibration_path()
 
-    def _read(self) -> tuple[list[CalibrationPoint], bool, int | None]:
-        """Return (points, writable, schema_version)."""
+    def _read(self) -> tuple[list[CalibrationPoint], bool]:
+        """Return (points, writable)."""
         if not self.path.is_file():
-            return [], True, None
+            return [], True
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
-            version = payload.get("schema_version")
             raw_points = payload.get("points", [])
-            if version == CALIBRATION_SCHEMA_VERSION:
-                # A schema-2 point must state a known metric; never relabel it silently.
-                if not all(
-                    isinstance(item, dict) and item.get("metric") in get_args(MemoryMetric)
-                    for item in raw_points
-                ):
-                    raise ValueError("calibration point without a known metric")
-                return [CalibrationPoint(**item) for item in raw_points], True, version
-            if version == 1:
-                return (
-                    [CalibrationPoint(**item, metric="process_working_set") for item in raw_points],
-                    True,
-                    1,
-                )
+            if payload.get("schema_version") == CALIBRATION_SCHEMA_VERSION and all(
+                isinstance(item, dict) and item.get("metric") in get_args(MemoryMetric)
+                for item in raw_points
+            ):
+                return [CalibrationPoint(**item) for item in raw_points], True
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-        return [], False, None
+        return [], False
 
     def load(self) -> list[CalibrationPoint]:
         return self._read()[0]
 
+    def legacy_point_count(self) -> int:
+        """Count reference-only points in the legacy file; 0 if absent or unreadable."""
+        if self.legacy_path is None or not self.legacy_path.is_file():
+            return 0
+        try:
+            points = json.loads(self.legacy_path.read_text(encoding="utf-8")).get("points", [])
+        except (OSError, ValueError, AttributeError):
+            return 0
+        return len(points) if isinstance(points, list) else 0
+
     def add(self, point: CalibrationPoint) -> None:
-        points, writable, version = self._read()
+        points, writable = self._read()
         if not writable:
             logging.getLogger(__name__).warning(
                 "キャリブレーションファイルが未知の形式または破損のため、上書きせず記録を省略します"
@@ -351,10 +373,6 @@ class CalibrationStore:
             return
         points.append(point)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        if version == 1:
-            backup = self.path.with_name(f"{self.path.stem}.schema1.json")
-            if not backup.exists():
-                shutil.copyfile(self.path, backup)
         payload = {
             "schema_version": CALIBRATION_SCHEMA_VERSION,
             "points": [asdict(p) for p in points],
@@ -373,9 +391,13 @@ class CalibrationStore:
         audio_minutes: float,
         peak_bytes: int,
         *,
+        scope: str | None,
         measured_at: str | None = None,
         metric: MemoryMetric = "process_working_set",
-    ) -> CalibrationPoint:
+    ) -> CalibrationPoint | None:
+        """Record one observation; an unidentified device (scope None) is not recorded."""
+        if scope is None:
+            return None
         point = CalibrationPoint(
             stage=stage,
             backend=backend,
@@ -384,11 +406,13 @@ class CalibrationStore:
             peak_bytes=peak_bytes,
             measured_at=measured_at or datetime.now().astimezone().isoformat(),
             metric=metric,
+            scope=scope,
         )
         self.add(point)
         return point
 
     def reset(self) -> bool:
+        """Delete this version's calibration file only; the legacy file is kept."""
         try:
             self.path.unlink()
             return True
@@ -401,13 +425,19 @@ class CalibrationStore:
         backend: str,
         kind: str,
         metric: MemoryMetric = "process_working_set",
+        scope: str | None = None,
     ) -> PeakModel | None:
-        matching = [
-            point
-            for point in self.load()
-            if (point.stage, point.backend, point.device_kind, point.metric)
-            == (stage, backend, kind, metric)
-        ]
+        """Local fit of points of exactly this scope, else the bundled reference model."""
+        matching = (
+            []
+            if scope is None
+            else [
+                point
+                for point in self.load()
+                if (point.stage, point.backend, point.device_kind, point.metric, point.scope)
+                == (stage, backend, kind, metric, scope)
+            ]
+        )
         calibrated = fit_calibration(matching, metric)
         return calibrated or DEFAULT_MODELS.get((stage, backend, kind))
 
@@ -476,7 +506,15 @@ def read_memory(device: str) -> MemoryReadings:
             index = _device_index(device)
             if kind == "cuda":
                 free, total = torch.cuda.mem_get_info(index)
-                cuda_free, cuda_total = int(free), int(total)
+                # Memory this process already holds in its allocator cache is reusable
+                # by the next stage, so it counts as available for the estimate.
+                try:
+                    cached = int(torch.cuda.memory_reserved(index)) - int(
+                        torch.cuda.memory_allocated(index)
+                    )
+                except Exception:
+                    cached = 0
+                cuda_free, cuda_total = int(free) + max(0, cached), int(total)
             else:
                 properties = torch.xpu.get_device_properties(index)
                 value = getattr(properties, "total_memory", None)
@@ -589,18 +627,23 @@ def measure_peak(reader: Callable[[int], int | None] | None = None) -> Iterator[
 
 @dataclass
 class DevicePeak:
-    """Accelerator allocator peak; None when it could not be measured."""
+    """Allocator reservation added during the stage; None when it could not be measured."""
 
     peak_bytes: int | None = None
 
 
 @contextmanager
 def measure_device_peak(device: str) -> Iterator[DevicePeak]:
-    """Measure torch allocator peak (reserved) for cuda:N/xpu:N; never raises."""
+    """Measure the reserved peak above the stage-start reservation; never raises.
+
+    ``max_memory_reserved`` includes what the process already held when the stage
+    started; that part is not an additional requirement, so it is subtracted.
+    """
     holder = DevicePeak()
     kind = device_kind(device)
     api: Any = None
     index = 0
+    baseline = 0
     if kind in {"cuda", "xpu"}:
         try:
             import torch
@@ -608,6 +651,7 @@ def measure_device_peak(device: str) -> Iterator[DevicePeak]:
             index = _device_index(device)
             candidate = getattr(torch, kind)
             candidate.reset_peak_memory_stats(index)
+            baseline = int(candidate.memory_reserved(index))
             api = candidate
         except Exception:
             api = None
@@ -616,7 +660,7 @@ def measure_device_peak(device: str) -> Iterator[DevicePeak]:
     finally:
         if api is not None:
             try:
-                value = int(api.max_memory_reserved(index))
+                value = int(api.max_memory_reserved(index)) - baseline
                 holder.peak_bytes = value if value > 0 else None
             except Exception:
                 holder.peak_bytes = None

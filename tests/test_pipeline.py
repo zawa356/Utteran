@@ -393,7 +393,12 @@ def _install_fake_cuda_torch(monkeypatch: pytest.MonkeyPatch) -> None:
     cuda = types.SimpleNamespace(
         mem_get_info=lambda _index: (8 * gib, 8 * gib),
         reset_peak_memory_stats=lambda _index: None,
+        memory_reserved=lambda _index: 0,
+        memory_allocated=lambda _index: 0,
         max_memory_reserved=lambda _index: 3 * gib,
+        get_device_properties=lambda index: types.SimpleNamespace(
+            uuid=f"GPU-synthetic-{index}", total_memory=8 * gib
+        ),
     )
     module = types.ModuleType("torch")
     module.cuda = cuda  # type: ignore[attr-defined]
@@ -439,23 +444,152 @@ def test_cuda_run_with_fully_free_vram_is_not_blocked_and_records_device_peak(
     assert len(device_points) == 1
     assert device_points[0].device_kind == "cuda"
     assert device_points[0].peak_bytes == 3 * 1024**3
+    assert device_points[0].scope is not None
+    assert "synthetic" not in device_points[0].scope
 
 
-def test_impossible_raises_in_auto_but_only_warns_in_warn(tmp_path: Path) -> None:
-    from utteran.errors import MemoryBudgetError
+@pytest.mark.parametrize("guard", ["auto", "warn"])
+def test_danger_estimate_only_warns_in_every_guard(guard: str) -> None:
+    # H2-C P1-1: an empirical estimate never refuses a run, in auto or warn.
     from utteran.memory import MemoryAssessment, MemoryBudget, MemoryDecision, PeakModel
     from utteran.pipeline import _report_memory_decision
 
     budget = MemoryBudget("cuda", 1, 1, 0.1, "cuda-free-vram", "device_allocator_peak", 1)
     model = PeakModel(8.0, 0.0, "local-calibration", 3, "device_allocator_peak")
-    assessment = MemoryAssessment("impossible", 1, 1, budget, model, "r", True)
-    decision = MemoryDecision("cuda:0", "cuda:0", "cuda:0", assessment)
-    with pytest.raises(MemoryBudgetError, match="memory_guard=auto"):
-        _report_memory_decision(decision, "auto", None)
+    assessment = MemoryAssessment("danger", 1, 1, budget, model, "r", True)
+    decision = MemoryDecision("cuda:0", "cuda:0", assessment)
     events: list[ProgressEvent] = []
-    _report_memory_decision(decision, "warn", events.append)
+    _report_memory_decision(decision, guard, events.append)
     assert len(events) == 1
-    assert "memory_guard=warn" in events[0].message
+    assert f"memory_guard={guard}" in events[0].message
+
+
+def _seed_cuda_far_above_capacity(store: CalibrationStore, scope: str) -> None:
+    for minutes in (10.0, 20.0, 30.0):
+        store.record(
+            "diarization",
+            FakeDiarization.name,
+            "cuda:0",
+            minutes,
+            20 * 1024**3,
+            scope=scope,
+            metric="device_allocator_peak",
+        )
+
+
+def test_auto_runs_on_the_selected_gpu_despite_a_danger_estimate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No pre-run CPU retreat from an estimate: the auto-selected GPU runs.
+    from utteran.memory import calibration_scope
+
+    input_path = tmp_path / "meeting.wav"
+    input_path.write_bytes(b"input")
+    config = Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"device": "auto", "memory_guard": "auto"},
+            "output": {"formats": ["json"]},
+        }
+    )
+    _install_fake_cuda_torch(monkeypatch)
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    monkeypatch.setattr(
+        "utteran.pipeline._resolve_diarization_device", lambda _config, _pool: "cuda:0"
+    )
+    store = CalibrationStore(tmp_path / "memory.json")
+    scope = calibration_scope("cuda:0", config.diarization.model)
+    assert scope is not None
+    _seed_cuda_far_above_capacity(store, scope)
+    backend = CudaDiarization()
+
+    outcome = run_pipeline(
+        input_path,
+        config,
+        token_provider=FakeTokenProvider(),
+        asr_backend=FakeASR(),
+        diarization_backend=backend,
+        calibration_store=store,
+    )
+
+    assert outcome.result.diarization is not None
+    memory = outcome.result.diarization.memory
+    assert memory is not None
+    assert memory["assessment"]["status"] == "danger"
+    assert memory["effective_device"] == "cuda:0"
+    assert memory["fallback"] is None
+
+
+class OtherOrdinalDiarization(CudaDiarization):
+    def diarize(
+        self,
+        audio_path: Path,
+        options: DiarizationOptions,
+        progress: ProgressCallback | None = None,
+        cancel: CancelToken | None = None,
+    ) -> DiarizationResult:
+        result = super().diarize(audio_path, options, progress, cancel)
+        result.device = "cuda:1"
+        return result
+
+
+def test_device_peak_of_another_ordinal_is_not_attributed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Measured on cuda:0 but the backend reports cuda:1 -> no device peak, no point.
+    input_path = tmp_path / "meeting.wav"
+    input_path.write_bytes(b"input")
+    config = Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"device": "cuda:0", "memory_guard": "auto"},
+            "output": {"formats": ["json"]},
+        }
+    )
+    _install_fake_cuda_torch(monkeypatch)
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    store = CalibrationStore(tmp_path / "memory.json")
+
+    outcome = run_pipeline(
+        input_path,
+        config,
+        token_provider=FakeTokenProvider(),
+        asr_backend=FakeASR(),
+        diarization_backend=OtherOrdinalDiarization(),
+        calibration_store=store,
+    )
+
+    assert outcome.result.diarization is not None
+    memory = outcome.result.diarization.memory
+    assert memory is not None
+    assert memory["peak_device_bytes"] is None
+    assert not [p for p in store.load() if p.metric == "device_allocator_peak"]
+
+
+def test_explicit_gpu_oom_is_not_retried_on_cpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    input_path = tmp_path / "meeting.wav"
+    input_path.write_bytes(b"input")
+    config = Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"device": "xpu:0", "memory_guard": "auto"},
+            "output": {"formats": ["json"]},
+        }
+    )
+    backend = OomOnceDiarization()
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    with pytest.raises(VramExhaustedError, match="自動退避は行いません"):
+        run_pipeline(
+            input_path,
+            config,
+            token_provider=FakeTokenProvider(),
+            asr_backend=FakeASR(),
+            diarization_backend=backend,
+            calibration_store=CalibrationStore(tmp_path / "memory.json"),
+        )
+    assert backend.loaded_devices == ["xpu:0"]
 
 
 def test_calibration_write_failure_does_not_fail_a_finished_run(

@@ -142,11 +142,16 @@ class DataPaths:
 
     @property
     def memory_calibration(self) -> Path:
-        return (
-            self.root / "config" / "memory-calibration.json"
-            if self.root
-            else Path(user_data_dir("utteran")) / "memory-calibration.json"
-        )
+        """Schema-3 scoped calibration (H2-C P2-1); older profiles never write it."""
+        return self._memory_file("memory-calibration-v3.json")
+
+    @property
+    def legacy_memory_calibration(self) -> Path:
+        """File older profiles write; this version only reads it for display."""
+        return self._memory_file("memory-calibration.json")
+
+    def _memory_file(self, name: str) -> Path:
+        return self.root / "config" / name if self.root else Path(user_data_dir("utteran")) / name
 
 
 def resolve_data_paths(project_root: Path | None = None) -> DataPaths:

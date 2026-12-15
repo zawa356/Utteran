@@ -24,7 +24,6 @@ from utteran.diarization.registry import (
 from utteran.errors import (
     CancelledError,
     InputFileNotFoundError,
-    MemoryBudgetError,
     UnsupportedInputError,
     VramExhaustedError,
 )
@@ -36,6 +35,7 @@ from utteran.memory import (
     CalibrationStore,
     MemoryAssessment,
     MemoryDecision,
+    calibration_scope,
     device_kind,
     measure_device_peak,
     measure_peak,
@@ -771,6 +771,7 @@ def _transcribe_asr_measured(
             result.device,
             minutes,
             monitor.peak_bytes,
+            scope=calibration_scope(result.device, result.model_id),
             metric="process_working_set",
         )
     return result
@@ -784,7 +785,7 @@ def _diarize_with_memory_guard(
     cancel: CancelToken | None,
     calibration_store: CalibrationStore,
 ) -> DiarizationResult:
-    """Apply preflight policy and one auto-only CPU retry for runtime OOM."""
+    """Warn from estimates; only a real runtime OOM may trigger the auto-only CPU retry."""
     pool.release_asr_for_diarization()
     requested = config.diarization.device
     selected = _resolve_diarization_device(config, pool)
@@ -798,20 +799,12 @@ def _diarize_with_memory_guard(
         audio_minutes=minutes,
         safety_margin=config.diarization.memory_safety_margin,
         store=calibration_store,
+        scope=calibration_scope(selected, config.diarization.model),
     )
     _report_memory_decision(decision, config.diarization.memory_guard, progress)
     effective = config.model_copy(deep=True)
-    effective.diarization.device = decision.effective_device
-    fallback = (
-        None
-        if decision.fallback_reason is None
-        else {
-            "from": decision.selected_device,
-            "to": decision.effective_device,
-            "reason": decision.fallback_reason,
-            "trigger": "preflight",
-        }
-    )
+    effective.diarization.device = selected
+    fallback: dict[str, str] | None = None
     try:
         result, peak, device_peak = _run_diarization_attempt(
             pool, effective, audio_path, progress, cancel, calibration_store, minutes
@@ -821,7 +814,7 @@ def _diarize_with_memory_guard(
         may_retry = (
             config.diarization.memory_guard in {"auto", "off"}
             and requested == "auto"
-            and decision.effective_device.startswith(("cuda", "xpu"))
+            and selected.startswith(("cuda", "xpu"))
         )
         if not may_retry:
             raise VramExhaustedError(
@@ -854,7 +847,7 @@ def _diarize_with_memory_guard(
             record_calibration=False,
         )
         fallback = {
-            "from": decision.effective_device,
+            "from": selected,
             "to": "cpu",
             "reason": str(exc),
             "trigger": "oom",
@@ -893,11 +886,12 @@ def _run_diarization_attempt(
         )
     peak = monitor.peak_bytes
     device_peak = device_monitor.peak_bytes
-    # The backend may report a resolved device with an index (e.g. "cuda:1"); the peak
-    # is only attributed to a device kind, so a kind mismatch discards the device peak.
-    if device_kind(result.device) != device_kind(used_device):
+    # The allocator peak was measured on one concrete (kind, index); a backend that
+    # reports any other device or index (e.g. measured cuda:0, ran cuda:1) gets none.
+    if _concrete_device(result.device) != _concrete_device(used_device):
         device_peak = None
     if record_calibration and minutes > 0:
+        scope = calibration_scope(result.device, config.diarization.model)
         if peak is not None:
             _record_calibration(
                 calibration_store,
@@ -906,6 +900,7 @@ def _run_diarization_attempt(
                 result.device,
                 minutes,
                 peak,
+                scope=scope,
                 metric="process_working_set",
             )
         if device_peak is not None and device_kind(result.device) in {"cuda", "xpu"}:
@@ -916,9 +911,19 @@ def _run_diarization_attempt(
                 result.device,
                 minutes,
                 device_peak,
+                scope=scope,
                 metric="device_allocator_peak",
             )
     return result, peak, device_peak
+
+
+def _concrete_device(device: str) -> tuple[str, int | None]:
+    """(kind, index) as torch addresses it: bare "cuda"/"xpu" is index 0."""
+    kind = device_kind(device)
+    if kind not in {"cuda", "xpu"}:
+        return kind, None
+    suffix = device.partition(":")[2] or "0"
+    return kind, int(suffix) if suffix.isdigit() else None
 
 
 def _record_calibration(store: CalibrationStore, *args: Any, **kwargs: Any) -> None:
@@ -952,19 +957,8 @@ def _report_memory_decision(
     if assessment is None:
         return
     detail = _format_assessment(assessment)
-    if decision.fallback_reason is not None:
-        message = f"話者分離deviceを {decision.selected_device} から CPU へ退避: {detail}"
-        logging.getLogger(__name__).warning(message)
-        if progress is not None:
-            progress(ProgressEvent("diarization", 0.0, None, message, event_type="warning"))
-        return
-    if assessment.status == "impossible" and guard == "auto":
-        raise MemoryBudgetError(
-            f"話者分離を開始できません (memory_guard={guard}): {detail}。"
-            "CPUなどメモリ効率のよいdeviceへ切り替える、--no-diarizationで話者分離を省略する、"
-            "または音声を短いファイルへ分けてください。"
-        )
-    if assessment.status in {"danger", "unknown", "impossible"}:
+    # Estimates are advisory (H2-C P1-1): they warn, never refuse or move the run.
+    if assessment.status in {"danger", "unknown"}:
         message = f"話者分離メモリ警告 (memory_guard={guard}): {detail}"
         logging.getLogger(__name__).warning(message)
         if progress is not None:

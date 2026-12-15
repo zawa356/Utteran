@@ -185,28 +185,33 @@ def logs_clean_command(
 
 @memory_app.command("show")
 def memory_show_command() -> None:
-    """Show bundled/local peak models without exposing media identifiers."""
+    """Show bundled/local peak estimates without exposing media or device identifiers."""
     store = CalibrationStore()
     points = store.load()
-    table = Table(
-        "stage", "backend/device", "metric", "base", "slope", "source", "saved/model points"
-    )
-    keys: set[tuple[MemoryStage, str, str, MemoryMetric]] = {
-        (*key, "process_working_set") for key in DEFAULT_MODELS
-    } | {(p.stage, p.backend, p.device_kind, p.metric) for p in points}
-    for stage, backend, kind, metric in sorted(keys):
-        model = store.model(stage, backend, kind, metric=metric)
+    table = Table("stage", "backend/device", "metric", "scope", "base", "slope", "source", "points")
+    scopes: dict[str, int] = {}
+    for point in points:
+        if point.scope is not None:
+            scopes.setdefault(point.scope, len(scopes) + 1)
+    keys: set[tuple[MemoryStage, str, str, MemoryMetric, str | None]] = {
+        (*key, "process_working_set", None) for key in DEFAULT_MODELS
+    } | {(p.stage, p.backend, p.device_kind, p.metric, p.scope) for p in points}
+    for stage, backend, kind, metric, scope in sorted(
+        keys, key=lambda key: (*key[:4], scopes.get(key[4] or "", 0))
+    ):
+        model = store.model(stage, backend, kind, metric=metric, scope=scope)
         if model is None:
             continue
         saved = sum(
-            (point.stage, point.backend, point.device_kind, point.metric)
-            == (stage, backend, kind, metric)
+            (point.stage, point.backend, point.device_kind, point.metric, point.scope)
+            == (stage, backend, kind, metric, scope)
             for point in points
         )
         table.add_row(
             stage,
             f"{backend}/{kind}",
             model.metric,
+            "-" if scope is None else f"#{scopes[scope]}",
             f"{model.base_gib:.3f} GiB",
             f"{model.gib_per_minute:.6f} GiB/min",
             model.source,
@@ -214,15 +219,16 @@ def memory_show_command() -> None:
         )
     console.print(table)
     console.print(
-        f"保存点: {len(points)} / ローカル式への切替: 同一構成{CALIBRATION_MIN_POINTS}点以上・"
-        f"長さspan {CALIBRATION_MIN_SPAN_MINUTES:g}分以上 / "
-        f"保存先: {store.path}"
+        "推定値は警告にのみ使い、実行を拒否しません。"
+        f"ローカル式: 同一GPU個体・モデル(scope)で{CALIBRATION_MIN_POINTS}点以上・"
+        f"長さspan {CALIBRATION_MIN_SPAN_MINUTES:g}分以上 / 保存点: {len(points)} / "
+        f"旧形式ファイルの参考点(未使用): {store.legacy_point_count()} / 保存先: {store.path}"
     )
 
 
 @memory_app.command("reset")
 def memory_reset_command() -> None:
-    """Delete all profile-independent memory calibration points."""
+    """Delete this version's calibration points; the legacy file is left untouched."""
     removed = CalibrationStore().reset()
     console.print("キャリブレーションを削除しました。" if removed else "保存データはありません。")
 
