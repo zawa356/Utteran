@@ -81,6 +81,15 @@ function codes(value: unknown, where: string): string[] {
   return list(value, where).map((item, i) => code(item, `${where}[${i}]`));
 }
 
+export const JOB_LOG_REASONS = ["found", "log_in_other_location", "expired", "not_recorded", "unknown"] as const;
+export type JobLogReason = (typeof JOB_LOG_REASONS)[number];
+/** Closed enum; an absent field (older server) is "unknown", any other value is malformed. */
+function logReason(value: unknown): JobLogReason {
+  if (value === undefined) return "unknown";
+  if (typeof value === "string" && (JOB_LOG_REASONS as readonly string[]).includes(value)) return value as JobLogReason;
+  throw new Error("job log: unexpected reason");
+}
+
 export interface Ref {
   id: string;
   revision: number;
@@ -578,7 +587,7 @@ export interface V1ResourcesApi {
   submit(intent: MutationIntent<JsonObject>): Promise<{ status: number; batch: JobBatchV1 }>;
   rerun(id: string, expectedRevision: number, intent: MutationIntent<JsonObject>): Promise<{ status: number; batch: JobBatchV1 }>;
   getJob(jobId: string, signal?: AbortSignal): Promise<JobV1>;
-  openJobLogFolder(jobId: string, attemptId: string | null): Promise<{ file: string | null; attemptId: string | null; opened: boolean; workerRecorded: boolean }>;
+  openJobLogFolder(jobId: string, attemptId: string | null): Promise<{ file: string | null; attemptId: string | null; opened: boolean; workerRecorded: boolean; reason: JobLogReason }>;
   /** One page of `GET /api/v1/jobs` (B7: oldest first, 100 per page, opaque `next_cursor`). */
   listJobs(cursor?: string | null, signal?: AbortSignal, visibility?: JobVisibilityFilter): Promise<JobListV1>;
   getVisibility(jobId: string, signal?: AbortSignal): Promise<JobVisibilityV1>;
@@ -743,6 +752,7 @@ export function createV1ResourcesApi(http: HttpClient): V1ResourcesApi {
           file: r.file === null ? null : id(r.file, "log.file", JOB_LOG_FILE),
           opened: bool(r.opened, "log.opened"),
           workerRecorded: bool(r.worker_recorded, "log.worker_recorded"),
+          reason: logReason(r.reason),
         };
       });
       if (response.data.jobId !== identifier || (attemptId !== null && response.data.attemptId !== attemptId)) {

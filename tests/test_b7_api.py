@@ -295,6 +295,7 @@ def test_job_log_folder_is_scoped_and_returns_only_a_fixed_filename(
         "file": "app.log.2",
         "opened": True,
         "worker_recorded": True,
+        "reason": "found",
     }
     assert str(log_dir) not in answer.text and SENTINEL not in answer.text
     assert client.post(url, params={"attempt_id": other_attempt}).status_code == 404

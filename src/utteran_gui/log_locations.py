@@ -6,8 +6,12 @@ import json
 import os
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 from utteran_gui.logging_runtime import APP_LOG_BACKUPS, APP_LOG_MAX_BYTES, APP_LOG_NAME
 from utteran_gui.processes import build_creation_kwargs
@@ -25,18 +29,92 @@ class JobLogLocation:
     worker_recorded: bool
 
 
-def find_job_log(root: Path, job_id: str, attempt_id: str | None) -> JobLogLocation:
-    """Prefer a Worker result record; a dispatcher-only match is still locatable."""
+RootTag = Literal["active", "data_default", "install_default"]
+LogReason = Literal["found", "log_in_other_location", "expired", "not_recorded", "unknown"]
+_RETRY_PAUSE_SECONDS = 0.05
+
+
+@dataclass(frozen=True)
+class JobLogResult:
+    root: Path | None
+    location: JobLogLocation
+    reason: LogReason
+
+
+@dataclass(frozen=True)
+class _Scan:
+    location: JobLogLocation
+    readable: bool
+    oldest: datetime | None
+
+
+def candidate_log_roots(
+    active: Path | None, *, data_logs: Path | None, install_logs: Path | None
+) -> list[tuple[RootTag, Path]]:
+    """Server-computed roots in search order; resolve-equal duplicates are dropped."""
+    result: list[tuple[RootTag, Path]] = []
+    seen: set[Path] = set()
+    for tag, root in (
+        ("active", active),
+        ("data_default", data_logs),
+        ("install_default", install_logs),
+    ):
+        if root is None:
+            continue
+        try:
+            key = root.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append((tag, root))  # type: ignore[arg-type]
+    return result
+
+
+def _timestamp(raw: bytes) -> datetime | None:
+    try:
+        record = json.loads(raw)
+        value = record.get("timestamp") if isinstance(record, dict) else None
+        parsed = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except (ValueError, RecursionError):
+        return None
+    return parsed if parsed is not None and parsed.tzinfo is not None else None
+
+
+def _read_with_retry(path: Path, sleep: Callable[[float], None]) -> bytes | None:
+    """A Windows rotation can briefly make a file unreadable; retry once, cheaply."""
+    for attempt in range(2):
+        try:
+            return _read_regular(path, APP_LOG_MAX_BYTES)
+        except OSError:
+            if attempt == 0:
+                sleep(_RETRY_PAUSE_SECONDS)
+    return None
+
+
+def _scan_root(
+    root: Path, job_id: str, attempt_id: str | None, sleep: Callable[[float], None]
+) -> _Scan:
     candidate = None
+    readable = False
+    oldest: datetime | None = None
     encoded_job = job_id.encode("ascii")
     for name in _LOG_FILES:
-        try:
-            data = _read_regular(root / name, APP_LOG_MAX_BYTES)
-        except OSError:
-            continue
+        data = _read_with_retry(root / name, sleep)
         if data is None:
             continue
-        for raw in reversed(data.splitlines()):
+        readable = True
+        lines = data.splitlines()
+        for raw in lines:
+            if len(raw) > 128 * 1024:
+                continue
+            stamp = _timestamp(raw)
+            if stamp is not None:
+                if oldest is None or stamp < oldest:
+                    oldest = stamp
+                break
+        for raw in reversed(lines):
             if len(raw) > 128 * 1024 or encoded_job not in raw:
                 continue
             try:
@@ -54,12 +132,56 @@ def find_job_log(root: Path, job_id: str, attempt_id: str | None) -> JobLogLocat
                 and fields.get("attempt_id") == attempt_id
             ):
                 if attempt_id is None:
-                    return JobLogLocation(name, False)
+                    return _Scan(JobLogLocation(name, False), True, oldest)
                 if "worker_terminal" in fields:
-                    return JobLogLocation(name, True)
+                    return _Scan(JobLogLocation(name, True), True, oldest)
                 if candidate is None:
                     candidate = name
-    return JobLogLocation(candidate, False)
+    return _Scan(JobLogLocation(candidate, False), readable, oldest)
+
+
+def find_job_log(
+    root: Path,
+    job_id: str,
+    attempt_id: str | None,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> JobLogLocation:
+    """Prefer a Worker result record; a dispatcher-only match is still locatable."""
+    return _scan_root(root, job_id, attempt_id, sleep).location
+
+
+def locate_job_log(
+    candidates: list[tuple[RootTag, Path]],
+    job_id: str,
+    attempt_id: str | None,
+    *,
+    started_at: datetime | None,
+    retention_days: int,
+    now: datetime | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> JobLogResult:
+    """Search the active root first, then the other server-computed defaults."""
+    none = JobLogLocation(None, False)
+    readable = False
+    oldest: datetime | None = None
+    for tag, root in candidates:
+        scan = _scan_root(root, job_id, attempt_id, sleep)
+        if scan.location.file is not None:
+            return JobLogResult(
+                root, scan.location, "found" if tag == "active" else "log_in_other_location"
+            )
+        readable = readable or scan.readable
+        if scan.oldest is not None and (oldest is None or scan.oldest < oldest):
+            oldest = scan.oldest
+    if started_at is None or started_at.tzinfo is None or not readable:
+        return JobLogResult(None, none, "unknown")
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=retention_days)
+    if started_at < cutoff or (oldest is not None and started_at < oldest):
+        return JobLogResult(None, none, "expired")
+    if oldest is None:
+        return JobLogResult(None, none, "unknown")
+    return JobLogResult(None, none, "not_recorded")
 
 
 def open_log_folder(root: Path) -> bool:

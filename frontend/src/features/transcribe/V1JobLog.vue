@@ -43,9 +43,10 @@ async function openLog(): Promise<void> {
     <div v-if="result?.file" class="text-body-small p-break" role="status" data-testid="v1-job-log-location">
       <p><code>{{ result.file }}</code> · {{ t("log.findAttempt", { id: result.attemptId ?? job.id }) }}</p>
       <p v-if="result.attemptId && !result.workerRecorded">{{ t("log.workerMissing") }}</p>
+      <p v-if="result.reason === 'log_in_other_location'" data-testid="v1-job-log-reason">{{ t("log.reason.log_in_other_location") }}</p>
       <p v-if="!result.opened">{{ t("log.attemptOpenFailed") }}</p>
     </div>
-    <p v-else-if="phase === 'done'" class="text-body-small p-break" role="status">{{ t("log.attemptMissing") }}</p>
+    <p v-else-if="phase === 'done'" class="text-body-small p-break" role="status" data-testid="v1-job-log-reason">{{ t(`log.reason.${result?.reason ?? "unknown"}`) }}</p>
     <p v-else-if="phase === 'failed'" class="text-body-small p-break" role="alert">{{ t("log.attemptOpenFailed") }}</p>
   </div>
 </template>
