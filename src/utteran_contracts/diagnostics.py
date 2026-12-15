@@ -9,6 +9,13 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from utteran_contracts.engines import NativeVariant
 
 DIAGNOSTICS_ENV = "UTTERAN_WORKER_DIAGNOSTICS"
+# Diagnostics wire revision. The parent advertises the newest revision it can parse
+# through ``DIAGNOSTICS_ENV``: "1" = legacy kinds only (native, native_inputs, ffmpeg,
+# worker_configuration, worker_phase); "2" = legacy kinds plus ``stage_outcome`` and
+# ``diarization_device``. Any other value disables diagnostics. A worker never emits a
+# kind the parent did not advertise; the parent accepts both revisions.
+DIAGNOSTICS_REVISION_LEGACY = "1"
+DIAGNOSTICS_REVISION_STAGES = "2"
 # Reserved exit evidence that a child could not confirm its own descendants exited.
 # It must not collide with codes a crash produces on its own, or an ordinary native
 # crash would hold the shared heavy slot for good: 0-2 (Python), 3 (MSVC abort(),
@@ -137,6 +144,10 @@ class FFmpegDiagnostic(_Diagnostic):
         "unobserved",
     ]
     returncode: ExitCode | None = None
+    # errno class of an OSError at launch; never the message or a path.
+    launch_error: Literal["not_found", "permission", "other"] | None = None
+    # True when FFmpeg exited 0 but produced no samples (status stays decode_failed).
+    output_empty: StrictBool | None = None
 
 
 class WorkerConfigurationDiagnostic(_Diagnostic):
@@ -154,11 +165,54 @@ class WorkerPhaseDiagnostic(_Diagnostic):
     failure: WorkerFailureClass | None = None
 
 
+StageOutcome = Literal[
+    "executed",
+    "reused",
+    "rerun_after_load_failure",
+    "disabled",
+    "not_reached",
+    "failed",
+    "unobservable",
+]
+DeviceKind = Literal["cpu", "cuda", "xpu", "other"]
+
+
+class StageOutcomeDiagnostic(_Diagnostic):
+    """Per-attempt stage outcome (wire revision 2): executed vs. reused vs. disabled."""
+
+    kind: Literal["stage_outcome"] = "stage_outcome"
+    audio: StageOutcome = "not_reached"
+    asr: StageOutcome = "not_reached"
+    diarization: StageOutcome = "not_reached"
+
+
+class DiarizationDeviceDiagnostic(_Diagnostic):
+    """Circumstantial diarization device evidence (wire revision 2).
+
+    Tensor placement and allocated memory are not proof of kernel execution, so
+    ``kernel_execution`` is always ``unknown``.
+    """
+
+    kind: Literal["diarization_device"] = "diarization_device"
+    requested_kind: DeviceKind
+    selected_kind: DeviceKind
+    selected_index: Count | None = None
+    auto_fallback_to_cpu: StrictBool
+    model_to_completed: StrictBool
+    offline_verification: Literal["passed", "failed", "not_run"]
+    inference: Literal["not_started", "started", "completed", "failed", "cancelled"]
+    device_peak_allocated_bytes: Count | None = None
+    kernel_execution: Literal["unknown"] = "unknown"
+    dof_warnings: Count = 0
+
+
 Diagnostic = Annotated[
     NativeDiagnostic
     | NativeInputsDiagnostic
     | FFmpegDiagnostic
     | WorkerConfigurationDiagnostic
-    | WorkerPhaseDiagnostic,
+    | WorkerPhaseDiagnostic
+    | StageOutcomeDiagnostic
+    | DiarizationDeviceDiagnostic,
     Field(discriminator="kind"),
 ]

@@ -415,6 +415,8 @@ class WhisperCppBackend(ASRBackend):
                 ),
                 vad_model_sha256=_observe_file_hash(settings.vad_model),
                 vad_threshold=settings.vad_threshold if settings.vad else None,
+                # No setting exists for min speech/silence duration; the library or
+                # binary defaults are not observed here, so they stay None (unknown).
                 word_timestamps=options.word_timestamps,
                 flash_attention_disabled=("--no-flash-attn" in command) if command else None,
                 beam_size=options.beam_size,

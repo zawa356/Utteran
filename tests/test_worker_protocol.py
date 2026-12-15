@@ -310,3 +310,107 @@ def test_worker_native_observation_rejects_untrusted_values(
     )
     with pytest.raises(ValidationError):
         EVENT_ADAPTER.validate_python(frame)
+
+
+def _serve_with_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, worker_request: WorkerRequest, revision: str | None
+) -> list[dict[str, Any]]:
+    import os
+
+    from utteran import worker
+    from utteran.diagnostics import record_diagnostic
+    from utteran_contracts.diagnostics import (
+        DiarizationDeviceDiagnostic,
+        FFmpegDiagnostic,
+        StageOutcomeDiagnostic,
+    )
+
+    def fake_execute(_request: Any, _cancel: Any, _emit: Any) -> dict[str, Any]:
+        record_diagnostic(FFmpegDiagnostic(status="completed", returncode=0))
+        record_diagnostic(StageOutcomeDiagnostic(audio="executed"))
+        record_diagnostic(
+            DiarizationDeviceDiagnostic(
+                requested_kind="cpu",
+                selected_kind="cpu",
+                auto_fallback_to_cpu=False,
+                model_to_completed=True,
+                offline_verification="not_run",
+                inference="completed",
+            )
+        )
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr("utteran.worker_runtime.execute", fake_execute)
+    if revision is None:
+        monkeypatch.delenv("UTTERAN_WORKER_DIAGNOSTICS", raising=False)
+    else:
+        monkeypatch.setenv("UTTERAN_WORKER_DIAGNOSTICS", revision)
+    read_fd, write_fd = os.pipe()
+    output = io.BytesIO()
+    source = os.fdopen(read_fd, "rb")
+    try:
+        os.write(write_fd, encode_record(worker_request, REQUEST_LIMIT))
+        worker.serve(source, output, worker_request.profile)
+    finally:
+        # Closing the writer first lets the daemon control thread's blocked read end.
+        os.close(write_fd)
+        source.close()
+    return [json.loads(line) for line in output.getvalue().splitlines()]
+
+
+@pytest.mark.parametrize(
+    ("revision", "kinds"),
+    [
+        (None, []),
+        ("0", []),
+        ("3", []),
+        ("1", ["ffmpeg"]),
+        ("2", ["ffmpeg", "stage_outcome", "diarization_device"]),
+    ],
+)
+def test_worker_emits_new_diagnostic_kinds_only_for_advertised_revision(
+    monkeypatch: pytest.MonkeyPatch, worker_request: WorkerRequest, revision: str | None, kinds: Any
+) -> None:
+    events = _serve_with_diagnostics(monkeypatch, worker_request, revision)
+    observed = [
+        e["observation"]["kind"]
+        for e in events
+        if e["type"] == "diagnostic" and e["observation"]["kind"] != "worker_phase"
+    ]
+    assert observed == kinds
+
+
+def test_new_diagnostic_schemas_are_strict_and_bounded() -> None:
+    from utteran_contracts.diagnostics import (
+        DiarizationDeviceDiagnostic,
+        FFmpegDiagnostic,
+        StageOutcomeDiagnostic,
+    )
+
+    with pytest.raises(ValidationError):
+        StageOutcomeDiagnostic(audio="executed", path="/x")  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        StageOutcomeDiagnostic(asr="skipped")  # type: ignore[arg-type]
+    base: dict[str, Any] = dict(
+        requested_kind="cuda",
+        selected_kind="cpu",
+        auto_fallback_to_cpu=True,
+        model_to_completed=True,
+        offline_verification="failed",
+        inference="failed",
+    )
+    assert DiarizationDeviceDiagnostic(**base).kernel_execution == "unknown"
+    for bad in (
+        {"dof_warnings": -1},
+        {"dof_warnings": 2**63},
+        {"device_peak_allocated_bytes": -1},
+        {"selected_index": True},
+        {"kernel_execution": "executed"},
+        {"auto_fallback_to_cpu": "yes"},
+        {"requested_kind": "mps"},
+        {"message": "x"},
+    ):
+        with pytest.raises(ValidationError):
+            DiarizationDeviceDiagnostic(**{**base, **bad})
+    with pytest.raises(ValidationError):
+        FFmpegDiagnostic(status="launch_failed", launch_error="ENOENT: /private")  # type: ignore[arg-type]

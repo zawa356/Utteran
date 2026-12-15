@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import subprocess
 from pathlib import Path
 
@@ -83,3 +84,71 @@ def test_ffmpeg_launch_and_decode_failures_are_distinct(monkeypatch, tmp_path, l
     assert observations[-1].status == status
     assert observations[-1].returncode == (7 if launched else None)
     assert "private" not in observations[-1].model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (FileNotFoundError(2, "synthetic private"), "not_found"),
+        (PermissionError(13, "synthetic private"), "permission"),
+        (OSError(errno.ENOENT, "synthetic private"), "not_found"),
+        (OSError(errno.EACCES, "synthetic private"), "permission"),
+        (OSError(errno.E2BIG, "synthetic private"), "other"),
+        (OSError("synthetic private"), "other"),
+    ],
+)
+def test_ffmpeg_launch_error_is_an_errno_class_only(monkeypatch, tmp_path, error, expected):
+    source = tmp_path / "fixture.wav"
+    source.touch()
+    monkeypatch.setattr(audio, "find_ffmpeg", lambda _: tmp_path / "ffmpeg")
+
+    def launch(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    observations = []
+    with capture_diagnostics(observations.append), pytest.raises(AudioDecodeError):
+        normalize_audio(source, tmp_path / "out.wav")
+    assert observations[-1].status == "launch_failed"
+    assert observations[-1].launch_error == expected
+    assert observations[-1].output_empty is None
+    assert "private" not in observations[-1].model_dump_json()
+
+
+def test_ffmpeg_empty_output_sets_flag_and_keeps_decode_failed(monkeypatch, tmp_path):
+    source = tmp_path / "fixture.wav"
+    source.touch()
+    monkeypatch.setattr(audio, "find_ffmpeg", lambda _: tmp_path / "ffmpeg")
+
+    class EmptyOutput:
+        returncode = 0
+
+        def communicate(self, *, timeout):
+            return b"", b""
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: EmptyOutput())
+    observations = []
+    with capture_diagnostics(observations.append), pytest.raises(AudioDecodeError):
+        normalize_audio(source, tmp_path / "out.wav")
+    assert observations[-1].status == "decode_failed"
+    assert observations[-1].returncode == 0
+    assert observations[-1].output_empty is True
+    assert observations[-1].launch_error is None
+
+
+def test_ffmpeg_nonzero_exit_does_not_claim_output_state(monkeypatch, tmp_path):
+    source = tmp_path / "fixture.wav"
+    source.touch()
+    monkeypatch.setattr(audio, "find_ffmpeg", lambda _: tmp_path / "ffmpeg")
+
+    class Failed:
+        returncode = 9
+
+        def communicate(self, *, timeout):
+            return b"", b"synthetic"
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Failed())
+    observations = []
+    with capture_diagnostics(observations.append), pytest.raises(AudioDecodeError):
+        normalize_audio(source, tmp_path / "out.wav")
+    assert (observations[-1].returncode, observations[-1].output_empty) == (9, None)

@@ -574,3 +574,46 @@ def test_diagnostic_event_privacy_and_parent_opt_in(
     with pytest.raises(WorkerClientError, match="core_failure"):
         core_peer(monkeypatch, "error").execute(worker_request)
     assert _attempt_fields(caplog)["observations"] == "unavailable"
+
+
+def test_parent_advertises_revision_2_and_keeps_every_kind(
+    worker_request: WorkerRequest, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from utteran_contracts.diagnostics import (
+        DiarizationDeviceDiagnostic,
+        FFmpegDiagnostic,
+        StageOutcomeDiagnostic,
+    )
+    from utteran_gui import worker_client
+
+    seen: dict[str, str] = {}
+
+    class Stop(Exception):
+        pass
+
+    def capture(*, cwd: object, env: dict[str, str]) -> dict[str, object]:
+        seen.update(env)
+        raise Stop
+
+    monkeypatch.setattr(worker_client, "build_popen_kwargs", capture)
+    monkeypatch.setenv("UTTERAN_WORKER_DIAGNOSTICS", "1")  # ambient value must not leak
+    with pytest.raises(Exception):  # noqa: B017 - only the launch environment matters
+        peer(monkeypatch, "error").execute(_attempt_request(worker_request))
+    assert seen["UTTERAN_WORKER_DIAGNOSTICS"] == "2"
+
+    attempt = worker_client._AttemptDiagnostic()
+    attempt.observe(FFmpegDiagnostic(status="completed", returncode=0))
+    attempt.observe(StageOutcomeDiagnostic(audio="executed", asr="failed"))
+    attempt.observe(StageOutcomeDiagnostic(audio="reused", asr="reused", diarization="disabled"))
+    attempt.observe(
+        DiarizationDeviceDiagnostic(
+            requested_kind="xpu",
+            selected_kind="cpu",
+            auto_fallback_to_cpu=True,
+            model_to_completed=True,
+            offline_verification="not_run",
+            inference="completed",
+        )
+    )
+    assert set(attempt.observations) == {"ffmpeg", "stage_outcome", "diarization_device"}
+    assert attempt.observations["stage_outcome"].diarization == "disabled"  # type: ignore[union-attr]

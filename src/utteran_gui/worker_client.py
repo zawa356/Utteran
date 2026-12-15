@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from utteran_contracts.diagnostics import (
     DIAGNOSTICS_ENV,
+    DIAGNOSTICS_REVISION_STAGES,
     WORKER_CHILD_EXIT_UNCONFIRMED,
     Diagnostic,
     FFmpegDiagnostic,
@@ -350,7 +351,7 @@ class WorkerClient:
         environment = bridge_environment(request.profile, self.adapter.environment(request.profile))
         # bridge_environment filters inherited UTTERAN_WORKER_DIAGNOSTICS. Only this
         # parent opts in, so old parents continue to receive the original v1 event set.
-        environment[DIAGNOSTICS_ENV] = "1"
+        environment[DIAGNOSTICS_ENV] = DIAGNOSTICS_REVISION_STAGES
         diagnostic.phase = "launch"
         kwargs = build_popen_kwargs(cwd=self.adapter.repo_root, env=environment)
         kwargs.update(

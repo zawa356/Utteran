@@ -94,6 +94,117 @@
       "title": "ASRSettings",
       "type": "object"
     },
+    "DiarizationDeviceDiagnostic": {
+      "additionalProperties": false,
+      "description": "Circumstantial diarization device evidence (wire revision 2).\n\nTensor placement and allocated memory are not proof of kernel execution, so\n``kernel_execution`` is always ``unknown``.",
+      "properties": {
+        "auto_fallback_to_cpu": {
+          "title": "Auto Fallback To Cpu",
+          "type": "boolean"
+        },
+        "device_peak_allocated_bytes": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device Peak Allocated Bytes"
+        },
+        "dof_warnings": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Dof Warnings",
+          "type": "integer"
+        },
+        "inference": {
+          "enum": [
+            "not_started",
+            "started",
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Inference",
+          "type": "string"
+        },
+        "kernel_execution": {
+          "const": "unknown",
+          "default": "unknown",
+          "title": "Kernel Execution",
+          "type": "string"
+        },
+        "kind": {
+          "const": "diarization_device",
+          "default": "diarization_device",
+          "title": "Kind",
+          "type": "string"
+        },
+        "model_to_completed": {
+          "title": "Model To Completed",
+          "type": "boolean"
+        },
+        "offline_verification": {
+          "enum": [
+            "passed",
+            "failed",
+            "not_run"
+          ],
+          "title": "Offline Verification",
+          "type": "string"
+        },
+        "requested_kind": {
+          "enum": [
+            "cpu",
+            "cuda",
+            "xpu",
+            "other"
+          ],
+          "title": "Requested Kind",
+          "type": "string"
+        },
+        "selected_index": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selected Index"
+        },
+        "selected_kind": {
+          "enum": [
+            "cpu",
+            "cuda",
+            "xpu",
+            "other"
+          ],
+          "title": "Selected Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requested_kind",
+        "selected_kind",
+        "auto_fallback_to_cpu",
+        "model_to_completed",
+        "offline_verification",
+        "inference"
+      ],
+      "title": "DiarizationDeviceDiagnostic",
+      "type": "object"
+    },
     "DiarizationSettings": {
       "additionalProperties": false,
       "properties": {
@@ -228,6 +339,35 @@
           "default": "ffmpeg",
           "title": "Kind",
           "type": "string"
+        },
+        "launch_error": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_found",
+                "permission",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Launch Error"
+        },
+        "output_empty": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Empty"
         },
         "returncode": {
           "anyOf": [
@@ -1047,6 +1187,62 @@
       "title": "ProcessingSettings",
       "type": "object"
     },
+    "StageOutcomeDiagnostic": {
+      "additionalProperties": false,
+      "description": "Per-attempt stage outcome (wire revision 2): executed vs. reused vs. disabled.",
+      "properties": {
+        "asr": {
+          "default": "not_reached",
+          "enum": [
+            "executed",
+            "reused",
+            "rerun_after_load_failure",
+            "disabled",
+            "not_reached",
+            "failed",
+            "unobservable"
+          ],
+          "title": "Asr",
+          "type": "string"
+        },
+        "audio": {
+          "default": "not_reached",
+          "enum": [
+            "executed",
+            "reused",
+            "rerun_after_load_failure",
+            "disabled",
+            "not_reached",
+            "failed",
+            "unobservable"
+          ],
+          "title": "Audio",
+          "type": "string"
+        },
+        "diarization": {
+          "default": "not_reached",
+          "enum": [
+            "executed",
+            "reused",
+            "rerun_after_load_failure",
+            "disabled",
+            "not_reached",
+            "failed",
+            "unobservable"
+          ],
+          "title": "Diarization",
+          "type": "string"
+        },
+        "kind": {
+          "const": "stage_outcome",
+          "default": "stage_outcome",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "title": "StageOutcomeDiagnostic",
+      "type": "object"
+    },
     "VadSettings": {
       "additionalProperties": false,
       "properties": {
@@ -1553,9 +1749,11 @@
         "observation": {
           "discriminator": {
             "mapping": {
+              "diarization_device": "#/$defs/DiarizationDeviceDiagnostic",
               "ffmpeg": "#/$defs/FFmpegDiagnostic",
               "native": "#/$defs/NativeDiagnostic",
               "native_inputs": "#/$defs/NativeInputsDiagnostic",
+              "stage_outcome": "#/$defs/StageOutcomeDiagnostic",
               "worker_configuration": "#/$defs/WorkerConfigurationDiagnostic",
               "worker_phase": "#/$defs/WorkerPhaseDiagnostic"
             },
@@ -1576,6 +1774,12 @@
             },
             {
               "$ref": "#/$defs/WorkerPhaseDiagnostic"
+            },
+            {
+              "$ref": "#/$defs/StageOutcomeDiagnostic"
+            },
+            {
+              "$ref": "#/$defs/DiarizationDeviceDiagnostic"
             }
           ],
           "title": "Observation"

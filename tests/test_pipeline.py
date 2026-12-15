@@ -490,3 +490,147 @@ def test_calibration_write_failure_does_not_fail_a_finished_run(
     )
 
     assert outcome.result.diarization is not None
+
+
+# --- H2-C stage outcome diagnostics -------------------------------------------------
+
+
+def _outcome_config(tmp_path: Path, *, diarization: bool) -> Config:
+    return Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"enabled": diarization, "memory_guard": "off", "device": "cpu"},
+            "output": {"formats": ["txt"]},
+        }
+    )
+
+
+def _run_recording(
+    tmp_path: Path,
+    config: Config,
+    *,
+    asr: ASRBackend | None = None,
+    progress: list[ProgressEvent] | None = None,
+    **kwargs: object,
+) -> tuple[list[object], object | None]:
+    from utteran.diagnostics import capture_diagnostics
+
+    input_path = tmp_path / "audio.wav"
+    if not input_path.exists():  # rewriting would change the input fingerprint
+        input_path.write_bytes(b"audio")
+    records: list[object] = []
+    error: BaseException | None = None
+    with capture_diagnostics(records.append):
+        try:
+            run_pipeline(
+                input_path,
+                config,
+                asr_backend=asr or FakeASR(),
+                diarization_backend=FakeDiarization(),
+                token_provider=FakeTokenProvider(),
+                calibration_store=CalibrationStore(tmp_path / "memory.json"),
+                progress=progress.append if progress is not None else None,
+                **kwargs,  # type: ignore[arg-type]
+            )
+        except BaseException as exc:
+            error = exc
+    outcomes = [item for item in records if getattr(item, "kind", "") == "stage_outcome"]
+    assert len(outcomes) == 1
+    return outcomes, error
+
+
+def _stages(record: object) -> tuple[str, str, str]:
+    return (record.audio, record.asr, record.diarization)  # type: ignore[attr-defined]
+
+
+def test_stage_outcome_executed_then_reused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    config = _outcome_config(tmp_path, diarization=True)
+    first, error = _run_recording(tmp_path, config)
+    assert error is None
+    assert _stages(first[0]) == ("executed", "executed", "executed")
+    second, error = _run_recording(tmp_path, config)
+    assert error is None
+    assert _stages(second[0]) == ("reused", "reused", "reused")
+
+
+def test_stage_outcome_disabled_diarization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    config = _outcome_config(tmp_path, diarization=False)
+    first, _ = _run_recording(tmp_path, config)
+    assert _stages(first[0]) == ("executed", "executed", "disabled")
+    second, _ = _run_recording(tmp_path, config)
+    assert _stages(second[0]) == ("reused", "reused", "disabled")
+
+
+def test_asr_load_failure_reruns_without_a_prior_skip_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    config = _outcome_config(tmp_path, diarization=False)
+    _run_recording(tmp_path, config)
+    # A verified manifest entry whose payload cannot be restored (e.g. a stale schema).
+    monkeypatch.setattr("utteran.pipeline._load_transcription", lambda _job: None)
+    events: list[ProgressEvent] = []
+    backend = FakeASR()
+    outcomes, error = _run_recording(tmp_path, config, asr=backend, progress=events)
+    assert error is None
+    assert backend.transcribe_count == 1
+    assert _stages(outcomes[0]) == ("reused", "rerun_after_load_failure", "disabled")
+    asr_events = [e for e in events if e.stage == "asr"]
+    assert not any(e.skipped for e in asr_events)
+    assert any(e.event_type == "stage_start" for e in asr_events)
+
+
+def test_enabled_diarization_with_corrupt_cache_reruns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    config = _outcome_config(tmp_path, diarization=True)
+    _run_recording(tmp_path, config)
+    # The enabled stage's cached payload is null/unrestorable although marked done.
+    monkeypatch.setattr("utteran.pipeline._load_diarization", lambda _job: None)
+    events: list[ProgressEvent] = []
+    outcomes, error = _run_recording(tmp_path, config, progress=events)
+    assert error is None
+    assert _stages(outcomes[0]) == ("reused", "reused", "rerun_after_load_failure")
+    assert not any(e.skipped for e in events if e.stage == "diarization")
+
+
+def test_failure_mid_asr_marks_asr_failed_and_later_stage_not_reached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FailingASR(FakeASR):
+        def transcribe(self, *args: object, **kwargs: object) -> TranscriptionResult:
+            raise RuntimeError("synthetic")
+
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    outcomes, error = _run_recording(
+        tmp_path, _outcome_config(tmp_path, diarization=True), asr=FailingASR()
+    )
+    assert error is not None
+    assert _stages(outcomes[0]) == ("executed", "failed", "not_reached")
+
+
+def test_cancelled_stage_is_unobservable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    outcomes, error = _run_recording(
+        tmp_path, _outcome_config(tmp_path, diarization=True), asr=InterruptOnceASR()
+    )
+    assert isinstance(error, CancelledError)
+    assert _stages(outcomes[0]) == ("executed", "unobservable", "not_reached")
+
+
+def test_no_stage_outcome_without_a_sink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    input_path = tmp_path / "audio.wav"
+    input_path.write_bytes(b"audio")
+    run_pipeline(
+        input_path,
+        _outcome_config(tmp_path, diarization=False),
+        asr_backend=FakeASR(),
+    )

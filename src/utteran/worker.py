@@ -14,8 +14,12 @@ from pydantic import ValidationError
 
 from utteran_contracts.diagnostics import (
     DIAGNOSTICS_ENV,
+    DIAGNOSTICS_REVISION_LEGACY,
+    DIAGNOSTICS_REVISION_STAGES,
     WORKER_CHILD_EXIT_UNCONFIRMED,
     Diagnostic,
+    DiarizationDeviceDiagnostic,
+    StageOutcomeDiagnostic,
     WorkerPhase,
     WorkerPhaseDiagnostic,
 )
@@ -70,13 +74,19 @@ def serve(source: BinaryIO, output: BinaryIO, profile: str) -> int:
         cancel = CancelToken()
         control_error: list[WorkerErrorCode] = []
         emit("accepted")
-        diagnostics = os.environ.get(DIAGNOSTICS_ENV) == "1"
+        revision = os.environ.get(DIAGNOSTICS_ENV)
+        diagnostics = revision in {DIAGNOSTICS_REVISION_LEGACY, DIAGNOSTICS_REVISION_STAGES}
+        stage_kinds = revision == DIAGNOSTICS_REVISION_STAGES
         phase: WorkerPhase = "accepted"
 
         def observe(observation: Diagnostic) -> None:
             nonlocal phase
             if isinstance(observation, WorkerPhaseDiagnostic):
                 phase = observation.phase
+            if not stage_kinds and isinstance(
+                observation, StageOutcomeDiagnostic | DiarizationDeviceDiagnostic
+            ):
+                return  # parent did not advertise wire revision 2
             if diagnostics:
                 # A broken diagnostics write cannot replace the core error or its
                 # child-exit evidence. Normal protocol frames retain original handling.

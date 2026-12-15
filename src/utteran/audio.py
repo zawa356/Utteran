@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import shutil
 import subprocess
 import tempfile
@@ -137,6 +138,8 @@ def normalize_audio(
                 continue
 
         if process.returncode != 0:
+            # The exit code alone does not identify a cause (corrupt input, unsupported
+            # codec, killed child, ...); record it without claiming one.
             record_diagnostic(
                 FFmpegDiagnostic(status="decode_failed", returncode=process.returncode)
             )
@@ -144,8 +147,12 @@ def normalize_audio(
             suffix = f" ffmpeg: {detail}" if detail else ""
             raise AudioDecodeError(f"音声をデコードできません: {input_path.name}.{suffix}")
         if not temporary_path.is_file() or temporary_path.stat().st_size == 0:
+            # status stays decode_failed for compatibility; output_empty separates it
+            # from a non-zero exit.
             record_diagnostic(
-                FFmpegDiagnostic(status="decode_failed", returncode=process.returncode)
+                FFmpegDiagnostic(
+                    status="decode_failed", returncode=process.returncode, output_empty=True
+                )
             )
             raise AudioDecodeError(f"ffmpeg が空の音声を生成しました: {input_path.name}")
         temporary_path.replace(output_path)
@@ -161,6 +168,7 @@ def normalize_audio(
             FFmpegDiagnostic(
                 status="launch_failed" if process is None else "failed",
                 returncode=process.returncode if process is not None else None,
+                launch_error=_launch_error_class(exc),
             )
         )
         raise AudioDecodeError(f"ffmpeg を実行できません: {exc}") from None
@@ -173,6 +181,15 @@ def normalize_audio(
     if progress is not None:
         progress(ProgressEvent("audio", 1.0, 1.0, "音声抽出が完了しました"))
     return output_path
+
+
+def _launch_error_class(exc: OSError) -> Literal["not_found", "permission", "other"]:
+    """Classify an OSError by type/errno only; never its message or path."""
+    if isinstance(exc, FileNotFoundError) or exc.errno == errno.ENOENT:
+        return "not_found"
+    if isinstance(exc, PermissionError) or exc.errno in {errno.EACCES, errno.EPERM}:
+        return "permission"
+    return "other"
 
 
 def _stop_process(process: subprocess.Popen[bytes]) -> None:

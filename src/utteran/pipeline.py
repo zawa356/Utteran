@@ -15,6 +15,7 @@ from utteran.asr.base import ASRBackend
 from utteran.asr.registry import create_asr_backend, validate_asr_configuration
 from utteran.audio import normalize_audio
 from utteran.config import Config, TokenProvider, default_token_provider
+from utteran.diagnostics import diagnostics_enabled, record_diagnostic
 from utteran.diarization.base import DiarizationBackend
 from utteran.diarization.registry import (
     create_diarization_backend,
@@ -54,6 +55,7 @@ from utteran.types import (
     Segment,
     TranscriptionResult,
 )
+from utteran_contracts.diagnostics import StageOutcome, StageOutcomeDiagnostic
 
 
 class BackendPool:
@@ -258,150 +260,250 @@ def _run_stages(
     transcription: TranscriptionResult | None = None
     diarization: DiarizationResult | None = None
     result: PipelineResult | None = None
-
-    if not job.is_done("audio", hashes["audio"]):
-        _execute_stage(
-            job,
-            "audio",
-            hashes["audio"],
-            executed_stages,
-            stage_durations,
-            cancel,
-            progress,
-            lambda: normalize_audio(
-                input_path,
-                job.audio_path,
-                ffmpeg_path=config.ffmpeg.path,
-                progress=progress,
-                cancel=cancel,
-            ),
-            lambda path: [cast(Path, path)],
-        )
-    else:
-        _report_skip(progress, "audio")
-
-    if job.is_done("asr", hashes["asr"]):
-        transcription = _load_transcription(job)
-        _report_skip(progress, "asr")
-    if transcription is None:
-        transcription = cast(
-            TranscriptionResult,
-            _execute_stage(
-                job,
-                "asr",
-                hashes["asr"],
-                executed_stages,
-                stage_durations,
-                cancel,
-                progress,
-                lambda: _transcribe_asr_measured(
-                    pool,
-                    config,
-                    job.audio_path,
-                    progress,
-                    cancel,
-                    calibration_store,
-                ),
-                lambda value: [
-                    job.write_intermediate("asr", cast(TranscriptionResult, value).to_dict())
-                ],
-            ),
-        )
-
-    if job.is_done("diarization", hashes["diarization"]):
-        diarization = _load_diarization(job)
-        _report_skip(progress, "diarization")
-    else:
-        if config.diarization.enabled:
-            preflight_diarization_backend(
-                config.diarization.backend,
-                config.diarization.model,
-                token_provider,
-            )
-            diarization = cast(
-                DiarizationResult,
-                _execute_stage(
+    outcomes: dict[str, StageOutcome] = {
+        "audio": "not_reached",
+        "asr": "not_reached",
+        "diarization": "not_reached",
+    }
+    try:
+        if not job.is_done("audio", hashes["audio"]):
+            _staged(
+                outcomes,
+                "audio",
+                "executed",
+                lambda: _execute_stage(
                     job,
-                    "diarization",
-                    hashes["diarization"],
+                    "audio",
+                    hashes["audio"],
                     executed_stages,
                     stage_durations,
                     cancel,
                     progress,
-                    lambda: _diarize_with_memory_guard(
-                        pool,
-                        config,
+                    lambda: normalize_audio(
+                        input_path,
                         job.audio_path,
-                        progress,
-                        cancel,
-                        calibration_store,
+                        ffmpeg_path=config.ffmpeg.path,
+                        progress=progress,
+                        cancel=cancel,
                     ),
-                    lambda value: [
-                        job.write_intermediate(
-                            "diarization", cast(DiarizationResult, value).to_dict()
-                        )
-                    ],
+                    lambda path: [cast(Path, path)],
                 ),
             )
         else:
-            _execute_stage(
-                job,
-                "diarization",
-                hashes["diarization"],
-                executed_stages,
-                stage_durations,
-                cancel,
-                progress,
-                lambda: None,
-                lambda _value: [job.write_intermediate("diarization", None)],
+            # The existing WAV is trusted through the manifest; it is not re-verified here.
+            outcomes["audio"] = "reused"
+            _report_skip(progress, "audio")
+
+        asr_reload_failed = False
+        if job.is_done("asr", hashes["asr"]):
+            transcription = _load_transcription(job)
+            if transcription is not None:
+                outcomes["asr"] = "reused"
+                _report_skip(progress, "asr")
+            else:
+                asr_reload_failed = True
+        if transcription is None:
+            transcription = cast(
+                TranscriptionResult,
+                _staged(
+                    outcomes,
+                    "asr",
+                    "rerun_after_load_failure" if asr_reload_failed else "executed",
+                    lambda: _execute_stage(
+                        job,
+                        "asr",
+                        hashes["asr"],
+                        executed_stages,
+                        stage_durations,
+                        cancel,
+                        progress,
+                        lambda: _transcribe_asr_measured(
+                            pool,
+                            config,
+                            job.audio_path,
+                            progress,
+                            cancel,
+                            calibration_store,
+                        ),
+                        lambda value: [
+                            job.write_intermediate(
+                                "asr", cast(TranscriptionResult, value).to_dict()
+                            )
+                        ],
+                    ),
+                ),
             )
 
-    if job.is_done("merge", hashes["merge"]):
-        result = _load_merged(job)
-        _report_skip(progress, "merge")
-    if result is None:
-        result = cast(
-            PipelineResult,
-            _execute_stage(
-                job,
-                "merge",
-                hashes["merge"],
-                executed_stages,
-                stage_durations,
-                cancel,
-                progress,
-                lambda: _merge_result(input_path, transcription, diarization, config, progress),
-                lambda value: [
-                    job.write_intermediate("merge", cast(PipelineResult, value).to_dict())
-                ],
-            ),
-        )
+        diarization_reload_failed = False
+        if not config.diarization.enabled:
+            # The disabled null payload is the expected cached value, not a load failure.
+            if not job.is_done("diarization", hashes["diarization"]):
+                _staged(
+                    outcomes,
+                    "diarization",
+                    "disabled",
+                    lambda: _execute_stage(
+                        job,
+                        "diarization",
+                        hashes["diarization"],
+                        executed_stages,
+                        stage_durations,
+                        cancel,
+                        progress,
+                        lambda: None,
+                        lambda _value: [job.write_intermediate("diarization", None)],
+                    ),
+                )
+            else:
+                outcomes["diarization"] = "disabled"
+                _report_skip(progress, "diarization")
+        else:
+            if job.is_done("diarization", hashes["diarization"]):
+                diarization = _load_diarization(job)
+                if diarization is not None:
+                    outcomes["diarization"] = "reused"
+                    _report_skip(progress, "diarization")
+                else:
+                    diarization_reload_failed = True
+            if diarization is None:
+                diarization = cast(
+                    DiarizationResult,
+                    _staged(
+                        outcomes,
+                        "diarization",
+                        "rerun_after_load_failure" if diarization_reload_failed else "executed",
+                        lambda: _run_diarization_stage(
+                            job,
+                            config,
+                            hashes,
+                            pool,
+                            token_provider,
+                            executed_stages,
+                            stage_durations,
+                            calibration_store,
+                            progress,
+                            cancel,
+                        ),
+                    ),
+                )
 
-    if not job.is_done("export", hashes["export"]):
-        exported = cast(
-            list[Path],
-            _execute_stage(
-                job,
-                "export",
-                hashes["export"],
-                executed_stages,
-                stage_durations,
-                cancel,
-                progress,
-                lambda: _export_result(result, config, progress, output_stem),
-                lambda value: cast(list[Path], value),
-            ),
-        )
-        job.write_presentation(
-            output_dir=config.general.output_dir,
-            formats=config.output.formats,
-            speaker_labels=config.output.speaker_labels,
-            outputs=exported,
-        )
-    else:
-        _report_skip(progress, "export")
-        _report_outputs(progress, job.manifest.stages["export"].artifacts)
-    return result
+        if job.is_done("merge", hashes["merge"]):
+            result = _load_merged(job)
+            _report_skip(progress, "merge")
+        if result is None:
+            result = cast(
+                PipelineResult,
+                _execute_stage(
+                    job,
+                    "merge",
+                    hashes["merge"],
+                    executed_stages,
+                    stage_durations,
+                    cancel,
+                    progress,
+                    lambda: _merge_result(input_path, transcription, diarization, config, progress),
+                    lambda value: [
+                        job.write_intermediate("merge", cast(PipelineResult, value).to_dict())
+                    ],
+                ),
+            )
+
+        if not job.is_done("export", hashes["export"]):
+            exported = cast(
+                list[Path],
+                _execute_stage(
+                    job,
+                    "export",
+                    hashes["export"],
+                    executed_stages,
+                    stage_durations,
+                    cancel,
+                    progress,
+                    lambda: _export_result(result, config, progress, output_stem),
+                    lambda value: cast(list[Path], value),
+                ),
+            )
+            job.write_presentation(
+                output_dir=config.general.output_dir,
+                formats=config.output.formats,
+                speaker_labels=config.output.speaker_labels,
+                outputs=exported,
+            )
+        else:
+            _report_skip(progress, "export")
+            _report_outputs(progress, job.manifest.stages["export"].artifacts)
+        return result
+    finally:
+        # One record per attempt, also on failure or cancellation. Sinks decide whether
+        # the parent advertised wire revision 2; without a sink this is a no-op.
+        if diagnostics_enabled():
+            record_diagnostic(
+                StageOutcomeDiagnostic(
+                    audio=outcomes["audio"],
+                    asr=outcomes["asr"],
+                    diarization=outcomes["diarization"],
+                )
+            )
+
+
+def _staged(
+    outcomes: dict[str, StageOutcome],
+    stage: str,
+    success: StageOutcome,
+    call: Callable[[], object],
+) -> object:
+    """Record how one stage ended: success label, failed, or unobservable on cancel."""
+    try:
+        value = call()
+    except (CancelledError, KeyboardInterrupt):
+        # An interrupted stage is neither proven executed nor proven failed.
+        outcomes[stage] = "unobservable"
+        raise
+    except BaseException:
+        outcomes[stage] = "failed"
+        raise
+    outcomes[stage] = success
+    return value
+
+
+def _run_diarization_stage(
+    job: Job,
+    config: Config,
+    hashes: dict[StageName, str],
+    pool: BackendPool,
+    token_provider: TokenProvider,
+    executed_stages: list[str],
+    stage_durations: dict[str, float],
+    calibration_store: CalibrationStore,
+    progress: ProgressCallback | None,
+    cancel: CancelToken | None,
+) -> object:
+    """Preflight and execute an enabled diarization stage."""
+    preflight_diarization_backend(
+        config.diarization.backend,
+        config.diarization.model,
+        token_provider,
+    )
+    return _execute_stage(
+        job,
+        "diarization",
+        hashes["diarization"],
+        executed_stages,
+        stage_durations,
+        cancel,
+        progress,
+        lambda: _diarize_with_memory_guard(
+            pool,
+            config,
+            job.audio_path,
+            progress,
+            cancel,
+            calibration_store,
+        ),
+        lambda value: [
+            job.write_intermediate("diarization", cast(DiarizationResult, value).to_dict())
+        ],
+    )
 
 
 def _execute_stage(
