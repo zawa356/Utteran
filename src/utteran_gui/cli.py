@@ -69,6 +69,9 @@ class TranscriptionOptions:
     recursive: bool = False
     include: tuple[str, ...] = field(default_factory=tuple)
     exclude: tuple[str, ...] = field(default_factory=tuple)
+    # P1-2: private identity digest of the physical GPU behind ``cuda:N`` (None: ordinal only).
+    asr_device_identity: str | None = None
+    diarization_device_identity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -285,6 +288,8 @@ class CliAdapter:
                 "--quiet",
             ],
         )
+        if options.asr_device_identity is not None:
+            arguments.extend(["--asr-device-identity", options.asr_device_identity])
         if options.diarization_enabled:
             arguments.extend(
                 [
@@ -296,6 +301,10 @@ class CliAdapter:
                     options.diarization_device,
                 ]
             )
+            if options.diarization_device_identity is not None:
+                arguments.extend(
+                    ["--diarization-device-identity", options.diarization_device_identity]
+                )
             if options.num_speakers is not None:
                 arguments.extend(["--num-speakers", str(options.num_speakers)])
             else:

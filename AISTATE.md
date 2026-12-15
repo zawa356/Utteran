@@ -1,5 +1,16 @@
 # AI 作業状態
 
+## 束H H2-C（2026-12-15 JST、開発版0.1.74・#107に集約）
+
+- **オーナーレビュー限定修正（P1-1/P1-2/P2-1）**：メモリの推定は警告だけにした（`impossible` と事前のCPU退避を廃止）。校正はGPU個体とモデルのscopeに限定し、`memory-calibration-v3.json` に分離した（旧ファイルは読取専用）。GUIで選んだCUDA GPUはUUID digestで読込直前に再照合し、異なれば中止する。照合できないGPUは序数で表示する。v1・Vulkan・XPUの個体指定は NOT_SUPPORTED。[記録](docs/architecture/program/h2-diagnostics-reliability.md#h2-c-オーナーレビュー限定修正2026-12-15)
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/104#issuecomment-7723141550)の固定基点 `384a01c` から次を限定修正した。ADD-01（メモリ指標の分離と誤拒否の解消）、ADD-02（CUDA序数のUUID照合と複数GPUの正直な表示）、Setupの子孫未確認、stageの実行と再利用、pyannoteの実行証拠、FFmpeg・VAD、ログ欠損の理由。ADD-04は調査のみ、ADD-03・H1-02はH6へ。[設計・試験・H6手順](docs/architecture/program/h2-diagnostics-reliability.md#h2-c-限定修正2026-12-15)
+- 診断wire revision 2（`UTTERAN_WORKER_DIAGNOSTICS=2`）、Setup診断 `DIAGNOSTICS_REVISION=5`、メモリ校正schema 2（旧版は保全）、probe cache schema 2。実GPU・Windows実機は NOT_RUN。PRはDraftのまま。H3は別指示。
+
+## 束H H2-A（2026-12-04 JST、開発版0.1.74）
+
+- #106の固定HEADから診断・ログ・実行制御を改善する作業単位。[対応表・検証・Windows Intel引継ぎ](docs/architecture/program/h2-diagnostics-reliability.md)。進捗の正本は [#105](https://github.com/zawa356/Utteran/issues/105) と [#104](https://github.com/zawa356/Utteran/issues/104)。Windows実機は NOT_RUN。
+
 ## 束H H1 監査結果（2026-12-03 JST、候補0.1.73）
 
 - [#106](https://github.com/zawa356/Utteran/pull/106) に [監査報告](docs/architecture/program/h1-audit-report.md)、[指摘台帳](docs/architecture/program/h1-findings.md)、[H2〜H5計画](docs/architecture/program/h1-remediation-plan.md) を集約。製品監査基点は #103 `0ba180a95d2763ef37f9eb9a6ed74a3e03132cb6`。

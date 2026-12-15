@@ -109,9 +109,8 @@ def _build(
     target = None if selected is None else selected.id
     journal = [row for row in store.attempt_journal(operation_id) if row[0] == target]
     read = log.read(operation_id) if log is not None else None
-    records = [
-        r for r in (read.records if read and use_log else []) if r.get("attempt_id") == target
-    ]
+    matched = [r for r in read.records if target and r.get("attempt_id") == target] if read else []
+    records = matched if use_log else []
 
     def last(event: str, step: str | None = None) -> dict[str, Any] | None:
         for record in reversed(records):
@@ -173,7 +172,11 @@ def _build(
             )
         )
     if smoke and isinstance(smoke.get("execution"), dict):
-        execution.update(clean_execution(smoke["execution"]))
+        snapshot = clean_execution(smoke["execution"])
+        snapshot.pop("beam_size", None)  # private attempt log only
+        if isinstance(snapshot.get("word_timestamps"), bool):
+            snapshot.pop("word_timestamps")  # report type is the requested mode, not an observation
+        execution.update(snapshot)
     stages = []
     if smoke and isinstance(smoke.get("stages"), list):
         stages = [
@@ -181,13 +184,27 @@ def _build(
             for s in smoke["stages"]
             if isinstance(s, dict) and set(s) == {"name", "status", "duration_ms"}
         ][:32]
+    state = "disabled" if read is None else read.state
+    failures = read.write_failures.get(target, 0) if read is not None and target else 0
+    file = read.attempt_files.get(target) if read is not None and target else None
+    if state in {"missing", "available", "partial"}:
+        if not matched:
+            state = "unavailable" if failures else "missing"
+        else:
+            # Sequence is optional in logs written before H2-A. A missing prefix/terminal
+            # record still makes those historical records partial after rotation or a crash.
+            events = {record["event"] for record in matched}
+            has_start = bool(events & {"attempt_started", "attempt_waiting"})
+            has_finish = bool(events & {"attempt_finished", "attempt_waiting"})
+            skipped = any(r.get("sequence", i) != i for i, r in enumerate(matched, start=1))
+            terminal = selected is not None and selected.ended_at is not None
+            if failures or not use_log or skipped or not has_start or (terminal and not has_finish):
+                state = "partial"
     log_view: dict[str, Any] = {
-        "state": "disabled" if read is None else read.state,
-        "file": None
-        if read is None or read.state in {"missing", "disabled"}
-        else SetupLog.relative_file(operation_id),
+        "state": state,
+        "file": file,
         "debug": bool(log is not None and log.debug),
-        "write_failures": 0 if log is None else log.write_failures,
+        "write_failures": failures,
         "invalid_records": 0 if read is None else read.invalid,
     }
     attempt_start = selected.started_at if selected else None
@@ -211,8 +228,6 @@ def _build(
         "log": log_view,
         "generated_at": clock(),
     }
-    if not use_log and read is not None and read.state not in {"missing", "disabled"}:
-        body["log"] = {**log_view, "state": "partial"}
     # A record that slipped through validation raises here and the caller retries with
     # the journal only; that answer has no log-derived field left to fail.
     return SetupFailureReport.model_validate(body).to_wire()
@@ -237,7 +252,11 @@ def _failure(
     error_code = view.error.code if latest and view.error else None
     step_id = view.error.step_id if latest and view.error else None
     if finished is not None:
-        if finished.get("outcome") == "succeeded":
+        if finished.get("persisted_status") == "succeeded" or (
+            "reconciliation" not in finished
+            and finished.get("outcome") == "succeeded"
+            and (not latest or view.status == "succeeded")
+        ):
             return None
         error_code = error_code or finished.get("error_code")
         step_id = step_id or finished.get("error_step")

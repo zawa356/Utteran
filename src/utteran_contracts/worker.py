@@ -15,6 +15,8 @@ from pydantic import (
     model_validator,
 )
 
+from utteran_contracts.diagnostics import Diagnostic
+
 PROTOCOL_VERSION = 1
 REQUEST_LIMIT = 16 * 1024 * 1024
 EVENT_LIMIT = 1024 * 1024
@@ -168,6 +170,11 @@ class WorkerProgress(Event):
     fraction: Annotated[float, Field(ge=0, le=1)] | None = None
 
 
+class WorkerDiagnostic(Event):
+    type: Literal["diagnostic"] = "diagnostic"
+    observation: Diagnostic
+
+
 class WorkerArtifact(IPCModel):
     # Deliberately private result metadata, never public progress/diagnostics.
     path: Annotated[str, Field(min_length=1, max_length=32768)]
@@ -200,6 +207,7 @@ WorkerEvent = Annotated[
     WorkerHello
     | WorkerAccepted
     | WorkerProgress
+    | WorkerDiagnostic
     | WorkerCompleted
     | WorkerError
     | WorkerCancelAcknowledged,

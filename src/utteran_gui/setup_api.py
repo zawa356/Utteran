@@ -309,6 +309,28 @@ def register_setup_routes(app: FastAPI, runtime: JobRuntime) -> None:
         view = await call(lambda: build_report(store(), log, identifier, attempt))
         return json(200, view, {"Cache-Control": "no-store"})
 
+    @app.post("/setup-operations/{operation_id}/log-folder")
+    async def setup_log_folder(operation_id: str, request: Request) -> Response:
+        from utteran_gui.log_locations import open_log_folder
+        from utteran_gui.setup_report import build_report
+
+        identifier = setup_id_of(operation_id)
+        attempt = request.query_params.get("attempt_id")
+        if attempt is None or not _ATTEMPT_ID.fullmatch(attempt):
+            raise SetupApiError("resource_not_found", 404)
+        log = runtime.setup.log if runtime.setup is not None else None
+
+        def reveal() -> dict[str, Any]:
+            report = build_report(store(), log, identifier, attempt)
+            if report["log"]["file"] is None or log is None:
+                raise SetupApiError("diagnostic_log_missing", 404)
+            root = log.available_directory()
+            if root is None or not open_log_folder(root):
+                raise SetupApiError("diagnostic_log_unavailable", 503)
+            return {"schema_version": 1, "file": report["log"]["file"]}
+
+        return json(200, await call(reveal), {"Cache-Control": "no-store"})
+
     @app.get("/setup-operations/{operation_id}/defaults")
     async def get_defaults(operation_id: str) -> Response:
         # Read-only: whether this setup asked for defaults and what was recorded (PR #91 P2-1).

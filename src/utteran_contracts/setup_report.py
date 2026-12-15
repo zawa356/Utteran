@@ -121,7 +121,10 @@ class ReportFailure(Contract):
 class ReportLog(Contract):
     state: LogState
     # Relative to the data root, e.g. "logs/setup/setup_<id>.jsonl" (never absolute).
-    file: Annotated[StrictStr, Field(pattern=r"^logs/setup/setup_[0-9a-f]{32}\.jsonl$")] | None
+    file: (
+        Annotated[StrictStr, Field(pattern=r"^logs/setup/setup_[0-9a-f]{32}(?:\.1)?\.jsonl$")]
+        | None
+    )
     debug: StrictBool
     write_failures: Annotated[StrictInt, Field(ge=0)]
     invalid_records: Annotated[StrictInt, Field(ge=0)]

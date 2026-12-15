@@ -15,6 +15,7 @@ from utteran_contracts.worker import (
     WorkerCancel,
     WorkerCancelAcknowledged,
     WorkerCompleted,
+    WorkerDiagnostic,
     WorkerError,
     WorkerHello,
     WorkerProgress,
@@ -28,6 +29,7 @@ MODELS = (
     WorkerAccepted,
     WorkerProgress,
     WorkerCompleted,
+    WorkerDiagnostic,
     WorkerError,
     WorkerCancelAcknowledged,
 )

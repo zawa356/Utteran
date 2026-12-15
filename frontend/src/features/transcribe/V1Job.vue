@@ -7,6 +7,7 @@ import V1StatusChip from "../../components/V1StatusChip.vue";
 import { useStore } from "../../composables/useStore";
 import { useCodeText, useV1 } from "../../composables/v1";
 import V1Artifacts from "./V1Artifacts.vue";
+import V1JobLog from "./V1JobLog.vue";
 import V1Verify from "./V1Verify.vue";
 import { summarize, V1_LANGUAGES } from "../../domain/v1/settings";
 import type { MessageKey } from "../../i18n";
@@ -231,6 +232,7 @@ watch(needsRecords, (needed) => {
           {{ t("v1.job.error", { reason: reason(view.errorCode) }) }}
           <div class="text-body-small">{{ t("common.errorCode", { code: view.errorCode }) }}</div>
         </v-alert>
+        <V1JobLog v-if="view.errorCode || view.blockReason || view.recoveryRequired || view.status === 'interrupted'" :key="view.id" :job="view" />
         <!-- Result: the read-only view of this job's own output folder (formats, sizes, integrity). -->
         <div v-if="s.tracking === 'final'" class="u-stack u-tight" data-testid="v1-job-result">
           <h3 class="text-body-large font-weight-medium">{{ t("ui3.run.result") }}</h3>

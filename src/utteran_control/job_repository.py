@@ -988,18 +988,25 @@ class JobControlStore(ControlStore):
             self._queue_changed(db, reason)
             return self._job_view(db, job_id)
 
-    def flag_unconfirmed(self, job_id: str, fencing_token: int) -> Job:
+    def flag_unconfirmed(
+        self, job_id: str, fencing_token: int, *, descendants_unverified: bool = False
+    ) -> Job:
         """Exit could not be confirmed: keep the slot, mark recovery_required."""
         with self._transaction() as db:
             attempt_id = self._fenced(db, job_id, fencing_token)
             _, status, _, flagged = self._row(db, job_id)
-            if flagged != R.TERMINATION_FAILED.value:
+            reason = (
+                R.RECOVERY_LAUNCH_UNCONFIRMED
+                if descendants_unverified or flagged == R.RECOVERY_LAUNCH_UNCONFIRMED.value
+                else R.TERMINATION_FAILED
+            )
+            if flagged != reason.value:
                 self._record(
                     db,
                     job_id,
                     status,
-                    R.TERMINATION_FAILED,
-                    recovery_required=R.TERMINATION_FAILED,
+                    reason,
+                    recovery_required=reason,
                     attempt_id=attempt_id,
                 )
             return self._job_view(db, job_id)

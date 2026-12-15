@@ -16,7 +16,7 @@ from typing import BinaryIO, cast
 
 from utteran_contracts.capabilities import ReasonCode
 from utteran_gui.cli import CliError
-from utteran_gui.processes import ProcessSupervisor, build_popen_kwargs
+from utteran_gui.processes import DescendantExitUnconfirmed, ProcessSupervisor, build_popen_kwargs
 
 STDOUT_LIMIT = 8 * 1024 * 1024
 STDERR_LIMIT = 64 * 1024
@@ -65,8 +65,9 @@ _ENVIRONMENT = frozenset(
 class BridgeReadError(CliError):
     """Only a fixed allowlisted code; never carries child output or request text."""
 
-    def __init__(self, code: ReasonCode) -> None:
+    def __init__(self, code: ReasonCode, *, returncode: int | None = None) -> None:
         self.code = code
+        self.returncode = returncode
         super().__init__(code)
 
 
@@ -105,7 +106,11 @@ def _reap(supervisor: ProcessSupervisor, process: subprocess.Popen[bytes]) -> No
         killpg = cast(Callable[[int, int], None], getattr(os, "killpg"))  # noqa: B009
         with suppress(ProcessLookupError):
             killpg(process.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-    supervisor.shutdown(timeout=2.0)
+    try:
+        supervisor.shutdown(timeout=2.0)
+    except DescendantExitUnconfirmed:
+        # Same class as pipes still held after exit: never a clean bridge result.
+        raise BridgeReadError("bridge_io_error") from None
     if process.poll() is None:
         process.kill()
     try:
@@ -219,7 +224,7 @@ def read_bridge(
         if not failures.empty():
             raise BridgeReadError(failures.get_nowait())
         if child.returncode != 0:
-            raise BridgeReadError("bridge_unavailable")
+            raise BridgeReadError("bridge_unavailable", returncode=child.returncode)
         return subprocess.CompletedProcess(command, child.returncode, bytes(output), b"")
     except BridgeReadError:
         raise
@@ -227,13 +232,22 @@ def read_bridge(
         raise BridgeReadError("bridge_unavailable") from None
     finally:
         if process is not None:
-            _reap(supervisor, process)
+            reap_error: BridgeReadError | None = None
+            try:
+                _reap(supervisor, process)
+            except BridgeReadError as exc:
+                reap_error = exc  # still join the readers and close the pipes below
             for thread in threads:
                 thread.join(timeout=2.0)
             for pipe in (process.stdin, process.stdout, process.stderr):
                 if pipe is not None:
                     pipe.close()
+            if reap_error is not None:
+                raise reap_error
             if any(thread.is_alive() for thread in threads):
                 raise BridgeReadError("bridge_io_error")
         else:
-            supervisor.shutdown()
+            try:
+                supervisor.shutdown()
+            except (DescendantExitUnconfirmed, OSError):
+                raise BridgeReadError("bridge_io_error") from None

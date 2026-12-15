@@ -339,16 +339,20 @@ def execution_context(job_id: str) -> Iterator[None]:
 
 
 def write_raw_subprocess_log(name: str, content: str) -> Path | None:
-    """Write redacted subprocess output only when the explicit opt-in is active."""
+    """Best-effort explicit opt-in. Record I/O failure without changing the child result."""
     runtime = _RUNTIME
     job_id = _JOB_ID.get()
     if runtime is None or not runtime.raw_enabled or not job_id:
         return None
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "-", name)
     target = runtime.log_dir / "raw" / job_id / f"{safe_name}.stderr.log"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("a", encoding="utf-8", newline="\n") as file:
-        file.write(mask_secrets(content))
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8", newline="\n") as file:
+            file.write(mask_secrets(content))
+    except (OSError, UnicodeError):
+        structured_event("raw_subprocess_log_unavailable", level=logging.WARNING)
+        return None
     return target
 
 

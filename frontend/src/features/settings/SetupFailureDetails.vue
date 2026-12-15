@@ -12,7 +12,7 @@ import { ja } from "../../i18n/ja";
 /**
  * #101: why a setup attempt failed, for SetupWizard and V1Verify. The short line (failed step)
  * comes from the operation itself; the rest is the private report, loaded only when the person
- * opens "Details" (GET, read only) and always for the newest attempt of *this* operation. Copy
+ * opens "Details" (GET, read only) for a selected attempt of this operation. Copy
  * puts only the redacted report text on the clipboard. Nothing is shown on success.
  */
 /** `summary: false` when the caller already names the failed step in its own heading (Setup run). */
@@ -28,6 +28,33 @@ const label = (prefix: string, code: string | null | undefined) => (code ? t(kno
 const key = computed(() => reportKey(props.op));
 const report = computed(() => (state.value.report.key === key.value ? state.value.report : null));
 const data = computed(() => (report.value?.phase === "done" ? report.value.data : null));
+const logOpen = ref<"idle" | "pending" | "failed" | "done">("idle");
+const openedFile = ref<string | null>(null);
+watch(() => [data.value?.operationId, data.value?.attemptId], () => {
+  logOpen.value = "idle";
+  openedFile.value = null;
+});
+
+async function openLog(): Promise<void> {
+  const current = data.value;
+  if (!current?.attemptId) return;
+  logOpen.value = "pending";
+  try {
+    const file = await setup.openLogFolder(current.operationId, current.attemptId);
+    if (data.value === current) {
+      openedFile.value = file;
+      logOpen.value = "done";
+    }
+  } catch {
+    if (data.value === current) logOpen.value = "failed";
+  }
+}
+
+function selectAttempt(event: Event): void {
+  const target = event.target;
+  if (target instanceof HTMLSelectElement) void setup.loadReport(target.value);
+}
+
 const failure = computed(() => data.value?.failure ?? null);
 const failedStep = computed(() => {
   const id = props.op.error?.stepId ?? props.op.steps.find((s) => s.status === "failed" || s.status === "interrupted")?.stepId ?? null;
@@ -90,6 +117,12 @@ async function copyText(): Promise<void> {
             :on-retry="() => setup.loadReport()"
           />
           <template v-else-if="data">
+            <label v-if="data.attempts.length > 1" class="u-row text-body-2">
+              {{ t("fs.diag.attempt") }}
+              <select :value="data.attemptId" :data-testid="`${testid}-select-attempt`" @change="selectAttempt">
+                <option v-for="attempt in data.attempts" :key="attempt.id" :value="attempt.id">#{{ attempt.number }}</option>
+              </select>
+            </label>
             <p v-if="!failure" class="text-body-2" :data-testid="`${testid}-none`">{{ t("fs.diag.none") }}</p>
             <template v-else>
               <dl class="text-body-2 u-stack u-tight" :data-testid="`${testid}-body`">
@@ -124,14 +157,23 @@ async function copyText(): Promise<void> {
             </template>
             <p class="text-subtitle-2 mt-2">{{ t("fs.diag.log") }}</p>
             <p class="text-body-2" :data-testid="`${testid}-log`">
-              <template v-if="data.log.file">{{ t("fs.diag.logFile", { file: data.log.file }) }}</template>
+              <template v-if="data.log.file">{{ t("fs.diag.logFile", { file: openedFile ?? data.log.file }) }}</template>
               <template v-if="data.log.state !== 'available'"> {{ t(`fs.diag.log.${data.log.state}` as MessageKey) }}</template>
               <template v-if="data.log.writeFailures"> {{ t("fs.diag.writeFailures", { n: data.log.writeFailures }) }}</template>
             </p>
+            <p v-if="data.attemptId && data.log.file" class="text-caption u-pre">{{ t("log.findAttempt", { id: data.attemptId }) }}</p>
             <div class="u-row">
+              <v-btn
+                v-if="data.log.file && data.attemptId" variant="outlined" :loading="logOpen === 'pending'"
+                :data-testid="`${testid}-log-open`" @click="openLog"
+              >
+                {{ t("log.open") }}
+              </v-btn>
               <v-btn variant="outlined" :data-testid="`${testid}-copy`" @click="copyText()">{{ t("fs.diag.copy") }}</v-btn>
               <span v-if="copy === 'done'" class="text-caption" role="status" :data-testid="`${testid}-copied`">{{ t("fs.diag.copied") }}</span>
             </div>
+            <p v-if="logOpen === 'failed'" class="text-caption" role="alert">{{ t("log.attemptOpenFailed") }}</p>
+            <p v-else-if="logOpen === 'done'" class="text-caption" role="status">{{ t("log.opened") }}</p>
             <p class="text-caption">{{ t("fs.diag.copyNote") }}</p>
             <template v-if="copy === 'failed'">
               <p class="text-caption" role="alert">{{ t("fs.diag.copyFailed") }}</p>

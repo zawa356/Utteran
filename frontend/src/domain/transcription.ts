@@ -100,6 +100,8 @@ export function evaluate(draft: TranscriptionDraft, env: EnvironmentState): Form
   if (!options.languages.includes(draft.language)) issues.push({ field: "language", problem: "unavailable" });
   if (draft.formats.length === 0) issues.push({ field: "formats", problem: "missing" });
   else if (draft.formats.some((f) => !options.formats.includes(f))) issues.push({ field: "formats", problem: "unavailable" });
+  // P1-2: the identity of exactly the device choice (label) the current answer shows.
+  const identity = backend?.devices.find((d) => d.id === draft.asrDevice)?.identity;
   const request =
     issues.length === 0 && draft.asrBackend !== null && draft.asrModel !== null && draft.asrDevice !== null
       ? {
@@ -109,6 +111,7 @@ export function evaluate(draft: TranscriptionDraft, env: EnvironmentState): Form
           asrBackend: draft.asrBackend,
           asrModel: draft.asrModel,
           asrDevice: draft.asrDevice,
+          ...(identity !== undefined ? { asrDeviceIdentity: identity } : {}),
           language: draft.language,
           formats: [...draft.formats],
         }

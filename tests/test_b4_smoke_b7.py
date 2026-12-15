@@ -34,6 +34,7 @@ from utteran.capabilities.evidence import (
     write_evidence,
 )
 from utteran.capabilities.smoke import SmokeRequest, run_smoke
+from utteran.errors import ChildExitUnconfirmedError
 from utteran.models.catalog import get_model
 from utteran.models.manager import ModelManager
 from utteran.profiles import PROFILE_EXTRAS
@@ -93,6 +94,7 @@ class World:
         monkeypatch.setattr(sys, "prefix", str(self.profile_root))
         monkeypatch.chdir(self.repo)
         monkeypatch.setattr(fingerprint_module, "current_fingerprints", fixed)
+        monkeypatch.setattr(bridge, "ffmpeg_startup_issue", lambda: None)
         self.requests: list[dict[str, Any]] = []
         cli = CliAdapter(self.repo, tmp / "venvs")
         info = ProfileInfo("cpu", self.profile_root, True, self.profile_root / "utteran", True)
@@ -109,7 +111,7 @@ class World:
         self.provider = BridgeResolutionProvider(self.adapter)
 
     def runner(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        """Stand-in for the profile subprocess: the real metadata-only bridge action."""
+        """Stand-in for the profile subprocess: the real bridge action."""
         assert command[-2:] == ["utteran.capabilities.bridge", "resolve"]
         self.requests.append(json.loads(kwargs["input"]))
         payload = bridge.resolve_payload(kwargs["input"])
@@ -191,6 +193,39 @@ def test_smoke_evidence_enables_admission_and_the_same_rule_at_prestart(world) -
     # Admission and prestart both reached the profile-side resolver; no smoke ran there.
     assert len(w.requests) >= 3
     assert len(list(w.directory.glob("*.json"))) == 1
+
+
+@pytest.mark.parametrize("issue", ["ffmpeg_missing", "ffmpeg_unavailable"])
+def test_worker_admission_refuses_ffmpeg_failure_without_invalidating_smoke(
+    world, monkeypatch, issue
+) -> None:
+    w, env = world
+    source = env.file()
+    refused(env, source)
+    assert w.smoke().outcome == "passed"
+    snapshot = accepted(env, source)
+    (proof,) = w.directory.glob("*.json")
+    evidence = proof.read_bytes()
+    monkeypatch.setattr(bridge, "ffmpeg_startup_issue", lambda: issue)
+
+    assert refused(env, source) == {issue}
+    assert env.admission.prestart_check(snapshot) == "candidate_unavailable"
+    assert proof.read_bytes() == evidence
+
+
+def test_smoke_reports_unconfirmed_child_and_invalidates_evidence(world) -> None:
+    w, env = world
+    source = env.file()
+    refused(env, source)
+    assert w.smoke().outcome == "passed"
+    assert accepted(env, source).resolved.recipe_id == "fw-cpu"
+
+    crash = ChildExitUnconfirmedError("synthetic descendant")
+    result = w.smoke(FakeRuntime(**{"raise": crash}))
+
+    assert result.outcome == "child_exit_unconfirmed"
+    assert result.evidence == "invalidated"
+    assert refused(env, source) == {"no_runnable_candidate"}
 
 
 def _expire(w: World) -> None:

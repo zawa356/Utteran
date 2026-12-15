@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any, TypeVar
 from uuid import uuid4
 
@@ -36,6 +37,7 @@ from utteran_settings.inheritance import safe_contract_issues
 
 T = TypeVar("T")
 _JOB_ID = re.compile(r"job_[0-9a-f]{32}")
+_ATTEMPT_ID = re.compile(r"att_[0-9a-f]{32}")
 _ITEM_ID = re.compile(r"qi_[0-9a-f]{32}")
 
 
@@ -66,6 +68,25 @@ def _session(request: Request) -> str:
     return request.headers.get("x-utteran-session") or request.cookies.get(
         "utteran_gui_session", ""
     )
+
+
+def _data_logs_dir() -> Path | None:
+    from utteran_paths import resolve_data_paths
+
+    try:
+        return resolve_data_paths().logs
+    except OSError:
+        return None
+
+
+def _install_logs_dir() -> Path | None:
+    """The non-packaged default of resolve_gui_log_dir (packaged installs use the data root)."""
+    from utteran_gui.app import project_root
+
+    try:
+        return project_root().resolve() / "logs"
+    except OSError:
+        return None
 
 
 def register_job_routes(app: FastAPI, runtime: JobRuntime) -> None:
@@ -173,6 +194,55 @@ def register_job_routes(app: FastAPI, runtime: JobRuntime) -> None:
         identifier = job_id_of(job_id)
         job = await call(lambda: parts()[0].get_job(identifier))
         return json(200, job.to_wire(), {"ETag": f'"{job.revision}"'})
+
+    @app.post("/jobs/{job_id}/log-folder")
+    async def job_log_folder(job_id: str, request: Request) -> Response:
+        from utteran_gui.log_locations import (
+            candidate_log_roots,
+            locate_job_log,
+            open_log_folder,
+        )
+        from utteran_gui.logging_runtime import active_gui_log_dir, load_logging_settings
+
+        identifier = job_id_of(job_id)
+        requested = request.query_params.get("attempt_id")
+        if requested is not None and not _ATTEMPT_ID.fullmatch(requested):
+            raise JobApiError("resource_not_found", 404)
+
+        def locate() -> dict[str, Any]:
+            job = parts()[0].get_job(identifier)
+            attempts = {attempt.id for attempt in job.attempts}
+            if requested is not None and requested not in attempts:
+                raise JobApiError("resource_not_found", 404)
+            attempt_id = requested or (job.attempts[-1].id if attempts else None)
+            started = next((x.started_at for x in job.attempts if x.id == attempt_id), None)
+            candidates = candidate_log_roots(
+                active_gui_log_dir(),
+                data_logs=_data_logs_dir(),
+                install_logs=_install_logs_dir(),
+            )
+            result = locate_job_log(
+                candidates,
+                identifier,
+                attempt_id,
+                started_at=started,
+                retention_days=load_logging_settings().retention_days,
+            )
+            file = result.location.file
+            opened = bool(
+                file is not None and result.root is not None and open_log_folder(result.root)
+            )
+            return {
+                "schema_version": 1,
+                "job_id": identifier,
+                "attempt_id": attempt_id,
+                "file": file,
+                "opened": opened,
+                "worker_recorded": result.location.worker_recorded,
+                "reason": result.reason,
+            }
+
+        return json(200, await call(locate), {"Cache-Control": "no-store"})
 
     def history(store: Any) -> Any:
         # Layout v7 only (HistoryControlStore). Older layouts refuse, never pretend.

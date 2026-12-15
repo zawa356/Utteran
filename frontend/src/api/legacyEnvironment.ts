@@ -154,6 +154,12 @@ export type JobLanguage = (typeof JOB_LANGUAGES)[number];
 export interface JobChoice {
   id: string;
   label: string;
+  /**
+   * P1-2: private digest of the physical GPU this device choice names (only UUID-attested GPUs
+   * have one). Echoed unchanged in the job request so the server/CLI refuse a different GPU.
+   * Never displayed, logged or stored.
+   */
+  identity?: string;
 }
 
 export interface JobBackend extends JobChoice {
@@ -173,6 +179,8 @@ export interface JobOptions {
 export const JOB_LIMITS = { backend: 100, model: 1000, device: 100, items: 256 } as const;
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,63}$/;
+/** P1-2: shape of a GPU identity digest (`_IDENTITY_PATTERN` in api.py). */
+const IDENTITY = /^[0-9a-f]{16}$/;
 // C0/C1 control characters and bidi overrides are removed from anything displayed.
 const UNSAFE = /[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/g;
 
@@ -392,7 +400,8 @@ function jobChoices(value: unknown, max: number, flag: { incomplete: boolean }):
       continue;
     }
     if (out.some((c) => c.id === id)) continue;
-    out.push({ id, label: safeText(r.label) ?? safeText(id) ?? "?" });
+    const identity = typeof r.identity === "string" && IDENTITY.test(r.identity) ? r.identity : null;
+    out.push({ id, label: safeText(r.label) ?? safeText(id) ?? "?", ...(identity !== null ? { identity } : {}) });
   }
   if (out.length > JOB_LIMITS.items) flag.incomplete = true;
   return out.slice(0, JOB_LIMITS.items);

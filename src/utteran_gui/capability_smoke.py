@@ -37,6 +37,7 @@ from typing import Any, BinaryIO, TextIO
 from pydantic import ValidationError
 
 from utteran_contracts import ProcessingSettings
+from utteran_contracts.diagnostics import WORKER_CHILD_EXIT_UNCONFIRMED
 from utteran_contracts.setup import NATIVE_VERIFICATION_RECIPES
 from utteran_gui.capability_inventory import Runner
 from utteran_gui.capability_transport import BridgeReadError, bridge_environment, read_bridge
@@ -81,6 +82,7 @@ CHILD_OUTCOMES = frozenset(
         "model_missing",
         "model_load_failed",
         "backend_unavailable",
+        "child_exit_unconfirmed",
         "out_of_memory",
         "inference_failed",
         "evidence_write_failed",
@@ -129,6 +131,7 @@ class SmokeLauncher:
         source = dict(os.environ if environ is None else environ)
         source[DATA_ROOT_ENV] = str(root)
         work = Path(tempfile.mkdtemp(prefix="utteran-smoke-"))
+        child_exit_unconfirmed = False
         try:
             body = json.dumps(
                 {
@@ -147,8 +150,14 @@ class SmokeLauncher:
                 input=body,
                 timeout=timeout,
             )
+            if completed.returncode == WORKER_CHILD_EXIT_UNCONFIRMED:
+                child_exit_unconfirmed = True
+                return "child_exit_unconfirmed"
             return _outcome(completed.stdout)
         except BridgeReadError as exc:
+            if exc.returncode == WORKER_CHILD_EXIT_UNCONFIRMED:
+                child_exit_unconfirmed = True
+                return "child_exit_unconfirmed"
             return _TRANSPORT_CODES.get(exc.code, "smoke_unavailable")
         except subprocess.TimeoutExpired:
             return "smoke_timeout"
@@ -159,8 +168,9 @@ class SmokeLauncher:
                 # #101: the child's private record, validated and redacted again (never raw).
                 with contextlib.suppress(Exception):
                     diagnostics(read_child_trace(work))
-            shutil.rmtree(work, ignore_errors=True)
-            _remove_writer_temporaries(DataPaths(root=root, project_root=root))
+            if not child_exit_unconfirmed:
+                shutil.rmtree(work, ignore_errors=True)
+                _remove_writer_temporaries(DataPaths(root=root, project_root=root))
 
 
 def _outcome(stdout: bytes) -> str:

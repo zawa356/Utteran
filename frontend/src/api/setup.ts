@@ -16,6 +16,7 @@ import type { JsonObject } from "./v1Resources";
 export const SETUP_WRITE_TIMEOUT_MS = 30_000;
 const PLAN_ID = /^plan_[0-9a-f]{32}$/;
 const SETUP_ID = /^setup_[0-9a-f]{32}$/;
+const SETUP_LOG_FILE = /^logs\/setup\/setup_[0-9a-f]{32}(?:\.1)?\.jsonl$/;
 const ATTEMPT_ID = /^att_[0-9a-f]{32}$/;
 
 export const PROFILE_KINDS = ["cpu", "cuda", "intel", "vulkan"] as const;
@@ -234,7 +235,7 @@ export function parseReport(raw: unknown): SetupReport {
     }),
     log: {
       state: oneOf(log.state, ["available", "missing", "partial", "unavailable", "disabled"] as const, "log.state"),
-      file: optStr(log.file),
+      file: log.file === null ? null : match(log.file, SETUP_LOG_FILE, "log.file"),
       debug: bool(log.debug, "log.debug"),
       writeFailures: int(log.write_failures, "log.write_failures"),
       invalidRecords: int(log.invalid_records, "log.invalid_records"),
@@ -471,6 +472,7 @@ export interface SetupApi {
   /** GET: read only. */
   getDefaults(operationId: string): Promise<SetupDefaults>;
   /** GET: read only (#101). Never starts, retries or probes anything. */
+  openLogFolder(operationId: string, attemptId: string): Promise<string>;
   getReport(operationId: string, attemptId: string | null, signal?: AbortSignal): Promise<SetupReport>;
   /** POST: idempotent on the server (one transaction keyed by the plan); safe to repeat. */
   applyDefaults(operationId: string): Promise<SetupDefaults>;
@@ -543,6 +545,16 @@ export function createSetupApi(http: HttpClient): SetupApi {
       return items;
     },
     act: (op, action, intent) => write(`${opPath(op.id)}/${action}`, intent, parseOperation, { "If-Match": ifMatch(op.revision) }),
+    async openLogFolder(id, attemptId) {
+      if (!ATTEMPT_ID.test(attemptId)) throw new ShapeError("attempt id");
+      return (await http.request({ method: "POST", path: `${opPath(id)}/log-folder`, query: { attempt_id: attemptId } }, raw => {
+        const r = record(raw, "setup log");
+        version(r, "setup log");
+        const file = match(r.file, SETUP_LOG_FILE, "log.file");
+        if (!file.startsWith(`logs/setup/${id}.`)) throw new ShapeError("log.operation");
+        return file;
+      })).data;
+    },
     async getReport(id, attemptId, signal) {
       if (attemptId !== null && !ATTEMPT_ID.test(attemptId)) throw new ShapeError("attempt id");
       return (await http.request({ method: "GET", path: `${opPath(id)}/report`, query: { attempt_id: attemptId }, signal }, parseReport)).data;

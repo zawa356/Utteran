@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -66,6 +67,7 @@ from utteran.devices import (
     DeviceReport,
     ProbeProgress,
     detect_devices,
+    expect_cuda_identities,
 )
 from utteran.diarization.registry import preflight_diarization_backend
 from utteran.diarization_quality import (
@@ -107,6 +109,8 @@ from utteran.memory import (
     CALIBRATION_MIN_SPAN_MINUTES,
     DEFAULT_MODELS,
     CalibrationStore,
+    MemoryMetric,
+    MemoryStage,
 )
 from utteran.models.catalog import ModelEntry, get_model
 from utteran.models.manager import ModelManager, ModelStatus
@@ -183,22 +187,33 @@ def logs_clean_command(
 
 @memory_app.command("show")
 def memory_show_command() -> None:
-    """Show bundled/local peak models without exposing media identifiers."""
+    """Show bundled/local peak estimates without exposing media or device identifiers."""
     store = CalibrationStore()
     points = store.load()
-    table = Table("stage", "backend/device", "base", "slope", "source", "saved/model points")
-    keys = set(DEFAULT_MODELS) | {(p.stage, p.backend, p.device_kind) for p in points}
-    for stage, backend, kind in sorted(keys):
-        model = store.model(stage, backend, kind)
+    table = Table("stage", "backend/device", "metric", "scope", "base", "slope", "source", "points")
+    scopes: dict[str, int] = {}
+    for point in points:
+        if point.scope is not None:
+            scopes.setdefault(point.scope, len(scopes) + 1)
+    keys: set[tuple[MemoryStage, str, str, MemoryMetric, str | None]] = {
+        (*key, "process_working_set", None) for key in DEFAULT_MODELS
+    } | {(p.stage, p.backend, p.device_kind, p.metric, p.scope) for p in points}
+    for stage, backend, kind, metric, scope in sorted(
+        keys, key=lambda key: (*key[:4], scopes.get(key[4] or "", 0))
+    ):
+        model = store.model(stage, backend, kind, metric=metric, scope=scope)
         if model is None:
             continue
         saved = sum(
-            (point.stage, point.backend, point.device_kind) == (stage, backend, kind)
+            (point.stage, point.backend, point.device_kind, point.metric, point.scope)
+            == (stage, backend, kind, metric, scope)
             for point in points
         )
         table.add_row(
             stage,
             f"{backend}/{kind}",
+            model.metric,
+            "-" if scope is None else f"#{scopes[scope]}",
             f"{model.base_gib:.3f} GiB",
             f"{model.gib_per_minute:.6f} GiB/min",
             model.source,
@@ -206,15 +221,16 @@ def memory_show_command() -> None:
         )
     console.print(table)
     console.print(
-        f"保存点: {len(points)} / ローカル式への切替: 同一構成{CALIBRATION_MIN_POINTS}点以上・"
-        f"長さspan {CALIBRATION_MIN_SPAN_MINUTES:g}分以上 / "
-        f"保存先: {store.path}"
+        "推定値は警告にのみ使い、実行を拒否しません。"
+        f"ローカル式: 同一GPU個体・モデル(scope)で{CALIBRATION_MIN_POINTS}点以上・"
+        f"長さspan {CALIBRATION_MIN_SPAN_MINUTES:g}分以上 / 保存点: {len(points)} / "
+        f"旧形式ファイルの参考点(未使用): {store.legacy_point_count()} / 保存先: {store.path}"
     )
 
 
 @memory_app.command("reset")
 def memory_reset_command() -> None:
-    """Delete all profile-independent memory calibration points."""
+    """Delete this version's calibration points; the legacy file is left untouched."""
     removed = CalibrationStore().reset()
     console.print("キャリブレーションを削除しました。" if removed else "保存データはありません。")
 
@@ -645,11 +661,32 @@ def transcribe(
         typer.Option("--device", help="ASRと話者分離に共通の実行デバイス (互換用)"),
     ] = None,
     asr_device: Annotated[
-        str | None, typer.Option("--asr-device", help="ASRの実行デバイス/構成")
+        str | None,
+        typer.Option(
+            "--asr-device",
+            help="ASRの実行デバイス/構成。cuda:N は CUDA 序数で、GPU の名称・個体は保証しない",
+        ),
     ] = None,
     diarization_device: Annotated[
         str | None,
-        typer.Option("--diarization-device", help="話者分離の実行デバイス"),
+        typer.Option(
+            "--diarization-device",
+            help="話者分離の実行デバイス。cuda:N は CUDA 序数で、GPU の名称・個体は保証しない",
+        ),
+    ] = None,
+    asr_device_identity: Annotated[
+        str | None,
+        typer.Option(
+            "--asr-device-identity",
+            help="GUI内部用: --asr-device cuda:N が同じ物理GPUであることをロード前に検証する識別子",
+        ),
+    ] = None,
+    diarization_device_identity: Annotated[
+        str | None,
+        typer.Option(
+            "--diarization-device-identity",
+            help="GUI内部用: --diarization-device cuda:N の物理GPU識別子 (不一致なら中止)",
+        ),
     ] = None,
     language: Annotated[
         str | None, typer.Option("--language", help="言語コードまたは auto (自動判定)")
@@ -696,6 +733,7 @@ def transcribe(
     """Transcribe one file or a stable sequential folder batch."""
     _restore_windows_ctrl_c()
     json_progress = JsonProgressReporter() if progress_json else None
+    identity_scope = ExitStack()
     try:
         if verbose and quiet:
             raise ConfigurationError("--verbose と --quiet は同時に指定できません。")
@@ -719,6 +757,18 @@ def transcribe(
         )
         config = Config.load(config_path=config_path, cli_overrides=overrides)
         validate_asr_configuration(config)
+        # P1-2: without an identity, cuda:N stays an ordinal; with one, a different or
+        # unknown physical GPU at load time aborts the run (no switch to another device).
+        identity_scope.enter_context(
+            expect_cuda_identities(
+                asr=None
+                if asr_device_identity is None
+                else (config.asr.device, asr_device_identity),
+                diarization=None
+                if diarization_device_identity is None or not config.diarization.enabled
+                else (config.diarization.device, diarization_device_identity),
+            )
+        )
         configure_runtime_logging(
             level=config.general.log_level,
             log_dir=config.general.log_dir,
@@ -812,6 +862,8 @@ def transcribe(
             json_progress.error(exc, 1)
             json_progress.done(1)
         raise typer.Exit(code=1) from None
+    finally:
+        identity_scope.close()
 
     runtime_summary = _outcome_summary(outcome)
     console.print(f"ジョブ: {outcome.job_id}")
@@ -873,7 +925,7 @@ def devices_command(
             ),
             progress=_print_probe_progress,
         )
-        write_diagnostic_snapshot("devices", report.to_dict())
+        write_diagnostic_snapshot("devices", report.to_dict(include_identity=False))
     except UtteranError as exc:
         _exit_expected(exc)
     if json_output:

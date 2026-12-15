@@ -26,7 +26,7 @@ control threadがstdinパイプを同期read中だと、main threadのnumpy拡�
 （numpyに限らずctranslate2/torch等の後続ネイティブ初期化にも効き、hello・cancel応答を遅らせない）。
 OS内部のどの層が待つのか（CRT/ローダー/パイプI/O）は特定していない。私有入力は`close()`しない
 （daemonのcontrol threadがreadline中にbuffer lockを保持するため。終了は従来どおり`os._exit`）。
-wire形式・event順序・timeoutは変更なし。
+標準入出力分離はwire形式・event順序・timeoutと独立する。
 
 全wire envelopeで`schema_version:1`と`protocol_version:1`を必須とする。
 Python構築時は既定1を提供するが、framingは欠落・bool・文字列も拒否する。
@@ -47,7 +47,7 @@ JSON Schemaでもwire版をrequiredにしている。B1 ProcessingSettingsのsch
     IDからの自動選択・catalog/cache探索・downloadで補わない（PR #48 P1、下記「モデルID/ディレクトリ」）。
 - `WorkerCancel`: type=cancel、同じ3 ID。1 workerへ2回目のexecuteを送れない。
 - `WorkerHello`, `WorkerAccepted`, `WorkerProgress`, `WorkerCompleted`, `WorkerError`,
-  `WorkerCancelAcknowledged`: discriminated event union。
+  `WorkerCancelAcknowledged`, opt-inの `WorkerDiagnostic`: discriminated event union。
 - `WorkerArtifact`: private path、byte size、SHA-256。入力・本文を通常eventへ載せない。
 
 IDはASCII英数字で始まる最大128字の英数字/underscore/hyphen。pathはIDとして使わない。
@@ -124,6 +124,31 @@ completedはcore_job_id、export成果物とmanifestのpath/size/hashをprivate�
 親はEOFまで検査し、exit 0、terminal 1回、ID、成果物hash、manifest版/job/input identity、
 全5stage done、export一覧・出力directory・形式を確認する。EOF/exit 0のみでは成功にしない。
 公開callbackはallowlist projectionのみ。completedのprivate metadataをSSEへ転送する設計ではない。
+
+### 試行診断（0.1.74）
+
+新版WorkerClientは既存の起動env許可リストを適用した後、子へ
+`UTTERAN_WORKER_DIAGNOSTICS=1` を渡す。この起動時opt-inのあるWorkerだけが、accepted後かつ
+terminal前に `WorkerDiagnostic` を送る。要求形・hello・protocol/schema版は1のまま。
+旧Workerと組み合わせた場合はWorker観測がunavailableとなり、親が確認した段階・終了情報は残る。
+旧親から起動した新版Workerは従来のevent集合を返す。GUI callbackは診断を除いた順序番号を維持する。
+
+診断は固定種別の厳密なDTOとし、自由文・例外名・パス・argv・生出力を含めない。
+親は通常のversion/shape/sequence/identity検証を通った観測だけを扱い、最大64診断event、
+種別ごとに最後の1件を保持する。モデルIDの照合値はカタログ検証後のIDのSHA-256。
+観測値のnullと観測種別の欠落は未観測を表す。終端reasonに置き換えず、nativeやFFmpegの
+安全な結果、Workerの失敗分類、親が観測した終了値・受信終端・取消・回収状態を別々に残す。
+
+親の既存ローテーションログ `app.log` に `worker_attempt_diagnostic` を記録する。
+DBで生成したjob/attempt IDで照合できる。公開DTO/SSEには診断を転送しない。
+ログの欠落や書込失敗によって元の実行結果は変えず、保持済みの一致を確認できないときはunavailableとする。
+子終了を確認できなかったWorkerは固定エラーに加えて予約終了値86（`WORKER_CHILD_EXIT_UNCONFIRMED`）を返す。
+診断pipeが破損しても終了値から回収未確認を扱える。予約値はクラッシュ自体が生じる終了値と重ならない値とする。
+Windowsの`abort()`（GGML_ABORT等）が返す3を予約値にすると、通常のnative異常終了で共有枠が保留されたままになるため使わない。
+件数上限（64）を超えた診断は種別ごとの最新だけを保持して超過数を記録し、Workerの終端エラーを置き換えない。
+親が処理・検証期限で取消を送った場合は `parent_timeout` に固定コードを残す。
+直接のWorkerの終了は子孫の終了を示さない。親は、POSIXではWorker自身のプロセスグループが空であること、Windowsでは試行ごとのJob Objectを終了して `ActiveProcesses` が0になったことを、子孫終了の証拠とする。証拠がなければ `descendants_unverified` としてrecovery_requiredを維持する（P2-1）。親が確認できたWorker自身の終了と、内側の子の回収確認は別条件であり、
+回収未確認はdispatcherがrecovery_requiredとして保持する。
 
 ## キャンセル・timeout
 

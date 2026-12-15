@@ -6,13 +6,16 @@ import gc
 import importlib.util
 import logging
 import os
+import re
+import sys
 import warnings
 import wave
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal, cast
 
 from utteran.config import TokenProvider, default_token_provider
+from utteran.diagnostics import record_diagnostic
 from utteran.diarization.base import DiarizationBackend
 from utteran.errors import (
     AudioDecodeError,
@@ -36,6 +39,7 @@ from utteran.types import (
     ProgressEvent,
     SpeakerTurn,
 )
+from utteran_contracts.diagnostics import DeviceKind, DiarizationDeviceDiagnostic
 
 
 class PyannoteBackend(DiarizationBackend):
@@ -51,6 +55,11 @@ class PyannoteBackend(DiarizationBackend):
         self._pipeline: Any | None = None
         self._model_id = ""
         self._device = ""
+        # Load-time evidence for the per-diarize DiarizationDeviceDiagnostic.
+        self._requested_kind: DeviceKind = "other"
+        self._auto_fallback = False
+        self._model_to_completed = False
+        self._offline_verification: Literal["passed", "failed", "not_run"] = "not_run"
 
     @classmethod
     def is_available(cls) -> bool:
@@ -122,6 +131,12 @@ class PyannoteBackend(DiarizationBackend):
                 from pyannote.audio import Pipeline
 
             selected_device = _select_device(device, torch)
+            # "Requested" is the device the selection probe resolved before any fallback;
+            # "auto" itself is not a device kind.
+            requested_kind = _device_kind(selected_device)
+            auto_fallback = False
+            model_to_completed = False
+            offline_verification: Literal["passed", "failed", "not_run"] = "not_run"
             _apply_debug_memory_fraction(torch, selected_device)
             if self._offline:
                 from utteran.diarization.community import load_pipeline, verify_pipeline_device
@@ -133,8 +148,11 @@ class PyannoteBackend(DiarizationBackend):
                 raise ModelNotFoundError(f"話者分離モデル '{model_id}' の設定を読み込めません。")
             try:
                 pipeline.to(torch.device(selected_device))
+                model_to_completed = True
                 if self._offline:
+                    offline_verification = "failed"
                     verify_pipeline_device(pipeline, torch.device(selected_device))
+                    offline_verification = "passed"
             except Exception as move_error:
                 if device == "auto" and selected_device.startswith(("cuda", "xpu")):
                     accelerator = "XPU" if selected_device.startswith("xpu") else "CUDA"
@@ -147,7 +165,11 @@ class PyannoteBackend(DiarizationBackend):
                         failure.user_hint(),
                     )
                     selected_device = "cpu"
+                    auto_fallback = True
+                    model_to_completed = False
+                    offline_verification = "not_run"
                     pipeline.to(torch.device(selected_device))
+                    model_to_completed = True
                 else:
                     raise
         except (BackendUnavailableError, ConfigurationError, ModelNotFoundError):
@@ -158,6 +180,10 @@ class PyannoteBackend(DiarizationBackend):
         self._pipeline = pipeline
         self._model_id = model_id
         self._device = selected_device
+        self._requested_kind = requested_kind
+        self._auto_fallback = auto_fallback
+        self._model_to_completed = model_to_completed
+        self._offline_verification = offline_verification
         if self._offline:
             return
         structured_event(
@@ -224,14 +250,58 @@ class PyannoteBackend(DiarizationBackend):
 
         if progress is not None:
             progress(ProgressEvent("diarization", 0.0, None, "話者分離を開始します"))
+        inference: Literal["not_started", "started", "completed", "failed", "cancelled"] = (
+            "not_started"
+        )
+        dof_warnings = 0
+        peak: int | None = None
         try:
-            output = self._pipeline(audio, hook=hook, **kwargs)
+            torch_module = sys.modules.get("torch")
+            inference = "started"
+            captured: list[warnings.WarningMessage] = []
+            try:
+                with warnings.catch_warnings(record=True) as recorded:
+                    captured = recorded
+                    # Only the degrees-of-freedom warnings are forced visible so they can
+                    # be counted per call; every other warning follows the existing filters.
+                    warnings.filterwarnings("always", message=_DOF_PATTERN)
+                    try:
+                        output = self._pipeline(audio, hook=hook, **kwargs)
+                        inference = "completed"
+                    except CancelledError:
+                        inference = "cancelled"
+                        raise
+                    except Exception:
+                        inference = "failed"
+                        raise
+                    finally:
+                        peak = _peak_allocated(torch_module, self._device)
+            finally:
+                # Re-issue (and count) after the capture closes, also when inference
+                # failed: a warning may explain the failure and must not be swallowed.
+                dof_warnings = _reissue_warnings(captured)
             turns = _annotation_to_turns(output.speaker_diarization)
             exclusive = _annotation_to_turns(output.exclusive_speaker_diarization)
         except CancelledError:
             raise
         except Exception as exc:
+            if inference == "started":
+                inference = "failed"
             _raise_backend_error("話者分離", exc, device=self._device)
+        finally:
+            record_diagnostic(
+                DiarizationDeviceDiagnostic(
+                    requested_kind=self._requested_kind,
+                    selected_kind=_device_kind(self._device),
+                    selected_index=_device_index(self._device),
+                    auto_fallback_to_cpu=self._auto_fallback,
+                    model_to_completed=self._model_to_completed,
+                    offline_verification=self._offline_verification,
+                    inference=inference,
+                    device_peak_allocated_bytes=peak,
+                    dof_warnings=dof_warnings,
+                )
+            )
 
         speakers = {turn.speaker for turn in turns}
         if progress is not None:
@@ -263,6 +333,66 @@ class PyannoteBackend(DiarizationBackend):
                 torch.xpu.empty_cache()
             except Exception:
                 pass
+
+
+_DOF_PATTERN = r".*degrees of freedom.*"
+_REISSUE_REGISTRY: dict[str | tuple[str, type[Warning], int], int] = {}
+
+
+def _device_kind(device: str) -> DeviceKind:
+    name = device.split(":", 1)[0]
+    return cast(DeviceKind, name) if name in {"cpu", "cuda", "xpu"} else "other"
+
+
+def _device_index(device: str) -> int | None:
+    _, _, index = device.partition(":")
+    return int(index) if index.isdigit() and int(index) < 2**31 else None
+
+
+def _accelerator_api(torch_module: Any, device: str) -> Any | None:
+    kind = _device_kind(device)
+    if torch_module is None or kind not in {"cuda", "xpu"}:
+        return None
+    return getattr(torch_module, kind, None)
+
+
+def _peak_allocated(torch_module: Any, device: str) -> int | None:
+    """Allocator peak of the selected ordinal, in bytes; never resets the counters.
+
+    The pipeline's ``measure_device_peak`` resets them before the model load, so this
+    reading covers load and inference. Circumstantial: not proof of kernel execution.
+    """
+    api = _accelerator_api(torch_module, device)
+    index = _device_index(device)
+    try:
+        value = (
+            api.max_memory_allocated()  # type: ignore[union-attr]
+            if index is None
+            else api.max_memory_allocated(index)  # type: ignore[union-attr]
+        )
+    except Exception:
+        return None
+    return value if type(value) is int and 0 <= value < 2**63 else None
+
+
+def _reissue_warnings(captured: list[warnings.WarningMessage]) -> int:
+    """Count degrees-of-freedom warnings, then re-issue everything under the active filters.
+
+    Only the count is kept; messages never leave this function.
+    """
+    count = 0
+    for item in captured:
+        if re.search(_DOF_PATTERN, str(item.message), re.IGNORECASE | re.DOTALL):
+            count += 1
+        warnings.warn_explicit(
+            cast(Any, item.message),
+            item.category,
+            item.filename,
+            item.lineno,
+            registry=_REISSUE_REGISTRY,
+            source=item.source,
+        )
+    return count
 
 
 def _resolve_cached_model(model_id: str, token: str) -> Path:

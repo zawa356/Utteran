@@ -366,3 +366,419 @@ def test_interrupted_stage_resumes_after_last_completed_stage(
     resumed = run_pipeline(input_path, config, asr_backend=backend)
 
     assert resumed.executed_stages == ("asr", "diarization", "merge", "export")
+
+
+class CudaDiarization(FakeDiarization):
+    def load(self, model_id: str, device: str) -> None:
+        super().load(model_id, device)
+        self.device = device
+
+    def diarize(
+        self,
+        audio_path: Path,
+        options: DiarizationOptions,
+        progress: ProgressCallback | None = None,
+        cancel: CancelToken | None = None,
+    ) -> DiarizationResult:
+        result = super().diarize(audio_path, options, progress, cancel)
+        result.device = self.device
+        return result
+
+
+def _install_fake_cuda_torch(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    gib = 1024**3
+    cuda = types.SimpleNamespace(
+        mem_get_info=lambda _index: (8 * gib, 8 * gib),
+        reset_peak_memory_stats=lambda _index: None,
+        memory_reserved=lambda _index: 0,
+        memory_allocated=lambda _index: 0,
+        max_memory_reserved=lambda _index: 3 * gib,
+        get_device_properties=lambda index: types.SimpleNamespace(
+            uuid=f"GPU-synthetic-{index}", total_memory=8 * gib
+        ),
+    )
+    module = types.ModuleType("torch")
+    module.cuda = cuda  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", module)
+
+
+@pytest.mark.parametrize("guard", ["auto", "warn"])
+def test_cuda_run_with_fully_free_vram_is_not_blocked_and_records_device_peak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, guard: str
+) -> None:
+    input_path = tmp_path / "meeting.wav"
+    input_path.write_bytes(b"input")
+    config = Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"device": "cuda:0", "memory_guard": guard},
+            "output": {"formats": ["json"]},
+        }
+    )
+    _install_fake_cuda_torch(monkeypatch)
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    store = CalibrationStore(tmp_path / "memory.json")
+
+    outcome = run_pipeline(
+        input_path,
+        config,
+        token_provider=FakeTokenProvider(),
+        asr_backend=FakeASR(),
+        diarization_backend=CudaDiarization(),
+        calibration_store=store,
+    )
+
+    assert outcome.result.diarization is not None
+    memory = outcome.result.diarization.memory
+    assert memory is not None
+    assert memory["oom_retry"] is False
+    assert memory["peak_device_bytes"] == 3 * 1024**3
+    assert memory["peak_device_metric"] == "device_allocator_peak"
+    assert "peak_working_set_bytes" in memory
+    points = [p for p in store.load() if p.stage == "diarization"]
+    assert {p.metric for p in points} == {"process_working_set", "device_allocator_peak"}
+    device_points = [p for p in points if p.metric == "device_allocator_peak"]
+    assert len(device_points) == 1
+    assert device_points[0].device_kind == "cuda"
+    assert device_points[0].peak_bytes == 3 * 1024**3
+    assert device_points[0].scope is not None
+    assert "synthetic" not in device_points[0].scope
+
+
+@pytest.mark.parametrize("guard", ["auto", "warn"])
+def test_danger_estimate_only_warns_in_every_guard(guard: str) -> None:
+    # H2-C P1-1: an empirical estimate never refuses a run, in auto or warn.
+    from utteran.memory import MemoryAssessment, MemoryBudget, MemoryDecision, PeakModel
+    from utteran.pipeline import _report_memory_decision
+
+    budget = MemoryBudget("cuda", 1, 1, 0.1, "cuda-free-vram", "device_allocator_peak", 1)
+    model = PeakModel(8.0, 0.0, "local-calibration", 3, "device_allocator_peak")
+    assessment = MemoryAssessment("danger", 1, 1, budget, model, "r", True)
+    decision = MemoryDecision("cuda:0", "cuda:0", assessment)
+    events: list[ProgressEvent] = []
+    _report_memory_decision(decision, guard, events.append)
+    assert len(events) == 1
+    assert f"memory_guard={guard}" in events[0].message
+
+
+def _seed_cuda_far_above_capacity(store: CalibrationStore, scope: str) -> None:
+    for minutes in (10.0, 20.0, 30.0):
+        store.record(
+            "diarization",
+            FakeDiarization.name,
+            "cuda:0",
+            minutes,
+            20 * 1024**3,
+            scope=scope,
+            metric="device_allocator_peak",
+        )
+
+
+def test_auto_runs_on_the_selected_gpu_despite_a_danger_estimate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No pre-run CPU retreat from an estimate: the auto-selected GPU runs.
+    from utteran.memory import calibration_scope
+
+    input_path = tmp_path / "meeting.wav"
+    input_path.write_bytes(b"input")
+    config = Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"device": "auto", "memory_guard": "auto"},
+            "output": {"formats": ["json"]},
+        }
+    )
+    _install_fake_cuda_torch(monkeypatch)
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    monkeypatch.setattr(
+        "utteran.pipeline._resolve_diarization_device", lambda _config, _pool: "cuda:0"
+    )
+    store = CalibrationStore(tmp_path / "memory.json")
+    scope = calibration_scope("cuda:0", config.diarization.model)
+    assert scope is not None
+    _seed_cuda_far_above_capacity(store, scope)
+    backend = CudaDiarization()
+
+    outcome = run_pipeline(
+        input_path,
+        config,
+        token_provider=FakeTokenProvider(),
+        asr_backend=FakeASR(),
+        diarization_backend=backend,
+        calibration_store=store,
+    )
+
+    assert outcome.result.diarization is not None
+    memory = outcome.result.diarization.memory
+    assert memory is not None
+    assert memory["assessment"]["status"] == "danger"
+    assert memory["effective_device"] == "cuda:0"
+    assert memory["fallback"] is None
+
+
+class OtherOrdinalDiarization(CudaDiarization):
+    def diarize(
+        self,
+        audio_path: Path,
+        options: DiarizationOptions,
+        progress: ProgressCallback | None = None,
+        cancel: CancelToken | None = None,
+    ) -> DiarizationResult:
+        result = super().diarize(audio_path, options, progress, cancel)
+        result.device = "cuda:1"
+        return result
+
+
+def test_device_peak_of_another_ordinal_is_not_attributed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Measured on cuda:0 but the backend reports cuda:1 -> no device peak, no point.
+    input_path = tmp_path / "meeting.wav"
+    input_path.write_bytes(b"input")
+    config = Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"device": "cuda:0", "memory_guard": "auto"},
+            "output": {"formats": ["json"]},
+        }
+    )
+    _install_fake_cuda_torch(monkeypatch)
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    store = CalibrationStore(tmp_path / "memory.json")
+
+    outcome = run_pipeline(
+        input_path,
+        config,
+        token_provider=FakeTokenProvider(),
+        asr_backend=FakeASR(),
+        diarization_backend=OtherOrdinalDiarization(),
+        calibration_store=store,
+    )
+
+    assert outcome.result.diarization is not None
+    memory = outcome.result.diarization.memory
+    assert memory is not None
+    assert memory["peak_device_bytes"] is None
+    assert not [p for p in store.load() if p.metric == "device_allocator_peak"]
+
+
+def test_explicit_gpu_oom_is_not_retried_on_cpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    input_path = tmp_path / "meeting.wav"
+    input_path.write_bytes(b"input")
+    config = Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"device": "xpu:0", "memory_guard": "auto"},
+            "output": {"formats": ["json"]},
+        }
+    )
+    backend = OomOnceDiarization()
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    with pytest.raises(VramExhaustedError, match="自動退避は行いません"):
+        run_pipeline(
+            input_path,
+            config,
+            token_provider=FakeTokenProvider(),
+            asr_backend=FakeASR(),
+            diarization_backend=backend,
+            calibration_store=CalibrationStore(tmp_path / "memory.json"),
+        )
+    assert backend.loaded_devices == ["xpu:0"]
+
+
+def test_calibration_write_failure_does_not_fail_a_finished_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # H2-C: the schema-1 backup or the write can fail; calibration is advisory only.
+    input_path = tmp_path / "meeting.wav"
+    input_path.write_bytes(b"input")
+    config = Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"device": "cuda:0", "memory_guard": "auto"},
+            "output": {"formats": ["json"]},
+        }
+    )
+    _install_fake_cuda_torch(monkeypatch)
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    store = CalibrationStore(tmp_path / "memory.json")
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("read-only data root")
+
+    monkeypatch.setattr(store, "record", refuse)
+
+    outcome = run_pipeline(
+        input_path,
+        config,
+        token_provider=FakeTokenProvider(),
+        asr_backend=FakeASR(),
+        diarization_backend=CudaDiarization(),
+        calibration_store=store,
+    )
+
+    assert outcome.result.diarization is not None
+
+
+# --- H2-C stage outcome diagnostics -------------------------------------------------
+
+
+def _outcome_config(tmp_path: Path, *, diarization: bool) -> Config:
+    return Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"enabled": diarization, "memory_guard": "off", "device": "cpu"},
+            "output": {"formats": ["txt"]},
+        }
+    )
+
+
+def _run_recording(
+    tmp_path: Path,
+    config: Config,
+    *,
+    asr: ASRBackend | None = None,
+    progress: list[ProgressEvent] | None = None,
+    **kwargs: object,
+) -> tuple[list[object], object | None]:
+    from utteran.diagnostics import capture_diagnostics
+
+    input_path = tmp_path / "audio.wav"
+    if not input_path.exists():  # rewriting would change the input fingerprint
+        input_path.write_bytes(b"audio")
+    records: list[object] = []
+    error: BaseException | None = None
+    with capture_diagnostics(records.append):
+        try:
+            run_pipeline(
+                input_path,
+                config,
+                asr_backend=asr or FakeASR(),
+                diarization_backend=FakeDiarization(),
+                token_provider=FakeTokenProvider(),
+                calibration_store=CalibrationStore(tmp_path / "memory.json"),
+                progress=progress.append if progress is not None else None,
+                **kwargs,  # type: ignore[arg-type]
+            )
+        except BaseException as exc:
+            error = exc
+    outcomes = [item for item in records if getattr(item, "kind", "") == "stage_outcome"]
+    assert len(outcomes) == 1
+    return outcomes, error
+
+
+def _stages(record: object) -> tuple[str, str, str]:
+    return (record.audio, record.asr, record.diarization)  # type: ignore[attr-defined]
+
+
+def test_stage_outcome_executed_then_reused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    config = _outcome_config(tmp_path, diarization=True)
+    first, error = _run_recording(tmp_path, config)
+    assert error is None
+    assert _stages(first[0]) == ("executed", "executed", "executed")
+    second, error = _run_recording(tmp_path, config)
+    assert error is None
+    assert _stages(second[0]) == ("reused", "reused", "reused")
+
+
+def test_stage_outcome_disabled_diarization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    config = _outcome_config(tmp_path, diarization=False)
+    first, _ = _run_recording(tmp_path, config)
+    assert _stages(first[0]) == ("executed", "executed", "disabled")
+    second, _ = _run_recording(tmp_path, config)
+    assert _stages(second[0]) == ("reused", "reused", "disabled")
+
+
+def test_asr_load_failure_reruns_without_a_prior_skip_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    config = _outcome_config(tmp_path, diarization=False)
+    _run_recording(tmp_path, config)
+    # A verified manifest entry whose payload cannot be restored (e.g. a stale schema).
+    monkeypatch.setattr("utteran.pipeline._load_transcription", lambda _job: None)
+    events: list[ProgressEvent] = []
+    backend = FakeASR()
+    outcomes, error = _run_recording(tmp_path, config, asr=backend, progress=events)
+    assert error is None
+    assert backend.transcribe_count == 1
+    assert _stages(outcomes[0]) == ("reused", "rerun_after_load_failure", "disabled")
+    asr_events = [e for e in events if e.stage == "asr"]
+    assert not any(e.skipped for e in asr_events)
+    assert any(e.event_type == "stage_start" for e in asr_events)
+
+
+def test_enabled_diarization_with_corrupt_cache_reruns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    config = _outcome_config(tmp_path, diarization=True)
+    _run_recording(tmp_path, config)
+    # The enabled stage's cached payload is null/unrestorable although marked done.
+    monkeypatch.setattr("utteran.pipeline._load_diarization", lambda _job: None)
+    events: list[ProgressEvent] = []
+    outcomes, error = _run_recording(tmp_path, config, progress=events)
+    assert error is None
+    assert _stages(outcomes[0]) == ("reused", "reused", "rerun_after_load_failure")
+    assert not any(e.skipped for e in events if e.stage == "diarization")
+
+
+def test_failure_mid_asr_marks_asr_failed_and_later_stage_not_reached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FailingASR(FakeASR):
+        def transcribe(self, *args: object, **kwargs: object) -> TranscriptionResult:
+            raise RuntimeError("synthetic")
+
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    outcomes, error = _run_recording(
+        tmp_path, _outcome_config(tmp_path, diarization=True), asr=FailingASR()
+    )
+    assert error is not None
+    assert _stages(outcomes[0]) == ("executed", "failed", "not_reached")
+
+
+def test_cancelled_stage_is_unobservable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    outcomes, error = _run_recording(
+        tmp_path, _outcome_config(tmp_path, diarization=True), asr=InterruptOnceASR()
+    )
+    assert isinstance(error, CancelledError)
+    assert _stages(outcomes[0]) == ("executed", "unobservable", "not_reached")
+
+
+def test_no_stage_outcome_without_a_sink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    input_path = tmp_path / "audio.wav"
+    input_path.write_bytes(b"audio")
+    run_pipeline(
+        input_path,
+        _outcome_config(tmp_path, diarization=False),
+        asr_backend=FakeASR(),
+    )
+
+
+def test_cancel_pending_before_a_stage_leaves_it_not_reached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # H2-C review: a stage that provably never started is not_reached, not unobservable.
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    token = CancelToken()
+    token.cancel()
+    outcomes, error = _run_recording(
+        tmp_path, _outcome_config(tmp_path, diarization=True), cancel=token
+    )
+    assert isinstance(error, CancelledError)
+    assert all(_stages(record) == ("not_reached",) * 3 for record in outcomes)

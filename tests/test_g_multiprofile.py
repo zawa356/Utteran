@@ -1,19 +1,30 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
 from test_b8_setup import World
 from test_f_setup import asr_settings
-from utteran.asr.whisper_cpp import _private_route, _run_process
+from utteran.asr.whisper_cpp import _observe_wav, _private_route, _run_process
+from utteran.diagnostics import capture_diagnostics
 from utteran.diarization import community
-from utteran.errors import BackendUnavailableError, ModelNotFoundError
+from utteran.errors import (
+    BackendUnavailableError,
+    CancelledError,
+    ChildExitUnconfirmedError,
+    ModelNotFoundError,
+)
 from utteran.pipeline import BackendPool
+from utteran.types import CancelToken
 from utteran_contracts import ProcessingSettings
 from utteran_contracts.setup import SetupPlanRequest
 from utteran_gui.setup_planner import build_plan
@@ -156,6 +167,233 @@ def test_native_route_attests_both_components_and_single_device(monkeypatch):
     ):
         with pytest.raises(BackendUnavailableError):
             _private_route(changed, "openvino_vulkan")
+
+
+@pytest.mark.parametrize(
+    ("stderr", "status", "segments"),
+    [
+        ("", "route_unverified", None),
+        ("utteran encoder Vulkan0\n", "route_unverified", None),
+        (
+            "whisper_vad_segments_from_probs: Final speech segments after filtering: 0\n",
+            "vad_no_speech",
+            0,
+        ),
+        (
+            "whisper_full_with_state: input is too short - 40 ms < 100 ms."
+            " consider padding the input audio with silence\n",
+            "not_executed",
+            None,
+        ),
+    ],
+)
+def test_native_no_route_observations_preserve_fail_closed(stderr, status, segments):
+    observations = []
+    with capture_diagnostics(observations.append), pytest.raises(BackendUnavailableError):
+        _private_route(stderr, "vulkan")
+    assert len(observations) == 1
+    observation = observations[0]
+    assert observation.status == status
+    assert observation.vad_speech_segments == segments
+    assert observation.expected_encoder == observation.expected_decoder == "vulkan"
+    assert observation.encoder_markers == stderr.count("utteran encoder ")
+    assert observation.decoder_markers == 0
+
+
+@pytest.mark.parametrize(("sample", "silent"), [(b"\0\0", True), (b"\0\1", False)])
+def test_native_wav_observation_is_value_free(tmp_path, sample, silent):
+    import wave
+
+    path = tmp_path / "fixture.wav"
+    with wave.open(str(path), "wb") as sink:
+        sink.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
+        sink.writeframes(sample * 640)
+    assert _observe_wav(path) == (640, 16_000, silent)
+
+
+def test_native_stderr_failure_reaps_child_without_waiting_for_cancel(monkeypatch):
+    class BrokenStderr:
+        def __enter__(self):
+            raise OSError("synthetic read failure")
+
+        def __exit__(self, *args):
+            return None
+
+        def __iter__(self):
+            raise OSError("synthetic read failure")
+
+    real_popen = subprocess.Popen
+    processes = []
+
+    def launch(command, **kwargs):
+        process = real_popen(command, **kwargs)
+        if command[0] != sys.executable:
+            return process
+        process.stderr.close()
+        process.stderr = BrokenStderr()
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    cancel = CancelToken()
+    observations = []
+    watchdog = threading.Timer(4, cancel.cancel)
+    watchdog.start()
+    try:
+        with (
+            capture_diagnostics(observations.append),
+            pytest.raises(BackendUnavailableError, match="stderr read failed"),
+        ):
+            _run_process([sys.executable, "-c", "import time; time.sleep(30)"], "cpu", None, cancel)
+    finally:
+        watchdog.cancel()
+    assert processes[0].poll() is not None
+    assert observations[-1].status == "stderr_read_failed"
+
+
+def test_native_stdin_failure_preserves_early_exit(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "utteran.capabilities.fingerprints.windows_display_adapter",
+        lambda: ("Synthetic GPU", "PCI\\VEN_8086", "0"),
+    )
+    monkeypatch.setattr("utteran.asr.whisper_cpp.resolve_runtime_library_dirs", lambda _: ())
+    real_popen = subprocess.Popen
+
+    def launch(command, **kwargs):
+        process = real_popen([command[0], "-c", "raise SystemExit(7)"], **kwargs)
+        process.wait(timeout=4)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    observations = []
+    with (
+        capture_diagnostics(observations.append),
+        pytest.raises(BackendUnavailableError, match="stdin write failed"),
+    ):
+        _run_process(
+            [sys.executable, "--prompt", "x" * 128_000], "vulkan", None, None, private_cwd=tmp_path
+        )
+    assert observations[-1].status == "stdin_write_failed"
+    assert observations[-1].returncode == 7
+
+
+def test_native_stalled_pipe_after_child_exit_requires_recovery(monkeypatch):
+    release = threading.Event()
+
+    class StalledStderr:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def __iter__(self):
+            release.wait(timeout=4)
+            return iter(())
+
+    real_popen = subprocess.Popen
+
+    def launch(command, **kwargs):
+        process = real_popen(command, **kwargs)
+        process.stderr.close()
+        process.stderr = StalledStderr()
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr("utteran.asr.whisper_cpp._PIPE_DRAIN_TIMEOUT", 0.2)
+    observations = []
+    try:
+        with (
+            capture_diagnostics(observations.append),
+            pytest.raises(ChildExitUnconfirmedError, match="pipes did not close"),
+        ):
+            _run_process([sys.executable, "-c", "pass"], "cpu", None, None)
+    finally:
+        release.set()
+    assert observations[-1].status == "stderr_drain_timeout"
+    assert observations[-1].returncode == 0
+
+
+def test_native_unconfirmed_exit_is_the_last_native_record(monkeypatch):
+    def unconfirmed(_process):
+        raise ChildExitUnconfirmedError("synthetic")
+
+    monkeypatch.setattr("utteran.asr.whisper_cpp._terminate_tree", unconfirmed)
+    cancel = CancelToken()
+    cancel.cancel()
+    observations = []
+    try:
+        with (
+            capture_diagnostics(observations.append),
+            pytest.raises(ChildExitUnconfirmedError),
+        ):
+            _run_process([sys.executable, "-c", "import time; time.sleep(30)"], "cpu", None, cancel)
+    finally:
+        monkeypatch.undo()
+    # Consumers keep the last native record: a later "cancelled" must not hide it.
+    assert [item.status for item in observations] == ["child_exit_unconfirmed"]
+
+
+def test_native_cancel_from_progress_callback_is_recorded_as_cancelled():
+    cancel = CancelToken()
+
+    def progress(_event):
+        cancel.cancel()
+        cancel.raise_if_cancelled()
+
+    script = (
+        "import sys, time; sys.stderr.write('progress = 10%\\n'); "
+        "sys.stderr.flush(); time.sleep(30)"
+    )
+    observations = []
+    with capture_diagnostics(observations.append), pytest.raises(CancelledError):
+        _run_process([sys.executable, "-c", script], "cpu", progress, cancel)
+    assert observations[-1].status == "cancelled"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal check of the descendant")
+def test_native_stdin_failure_after_exit_still_requires_pipe_close(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "utteran.capabilities.fingerprints.windows_display_adapter",
+        lambda: ("Synthetic GPU", "PCI\\VEN_8086", "0"),
+    )
+    monkeypatch.setattr("utteran.asr.whisper_cpp.resolve_runtime_library_dirs", lambda _: ())
+    monkeypatch.setattr("utteran.asr.whisper_cpp._PIPE_DRAIN_TIMEOUT", 0.5)
+    marker = tmp_path / "descendant.pid"
+    # The child closes stdin, leaves a descendant holding the inherited stderr, and exits.
+    script = (
+        "import subprocess, sys; sys.stdin.close(); "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL); "
+        f"open({str(marker)!r}, 'w').write(str(p.pid)); raise SystemExit(7)"
+    )
+    real_popen = subprocess.Popen
+
+    def launch(command, **kwargs):
+        process = real_popen([command[0], "-c", script], **kwargs)
+        process.wait(timeout=10)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    observations = []
+    try:
+        with (
+            capture_diagnostics(observations.append),
+            pytest.raises(ChildExitUnconfirmedError, match="pipes did not close"),
+        ):
+            _run_process(
+                [sys.executable, "--prompt", "x" * 200_000],
+                "vulkan",
+                None,
+                None,
+                private_cwd=tmp_path,
+            )
+    finally:
+        if marker.exists():
+            with contextlib.suppress(OSError):
+                os.kill(int(marker.read_text()), signal.SIGKILL)
+    assert observations[-1].status == "stderr_drain_timeout"
+    assert observations[-1].returncode == 7
 
 
 def test_offline_pinned_assets_reject_missing_and_modified_components(tmp_path, monkeypatch):

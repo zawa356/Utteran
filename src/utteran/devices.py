@@ -11,11 +11,12 @@ import json
 import logging
 import os
 import platform
-import shutil
+import re
 import signal
 import subprocess
 import sys
 import sysconfig
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -24,8 +25,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, cast
 
-from utteran.audio import find_ffmpeg
-from utteran.errors import BackendUnavailableError, FfmpegNotFoundError
+from utteran.audio import ffmpeg_version, find_ffmpeg
+from utteran.errors import BackendUnavailableError, ConfigurationError, FfmpegNotFoundError
 from utteran.logging import structured_event
 from utteran_paths import resolve_data_paths
 
@@ -34,7 +35,27 @@ _DLL_DIRECTORY_HANDLES: list[Any] = []
 _CTRANSLATE2_LAZY_CUDA_LIBRARIES = ("cublasLt64_12.dll", "cublas64_12.dll")
 _PRELOADED_CUDA_LIBRARIES: dict[str, Any] = {}
 DEFAULT_PROBE_TIMEOUT_SECONDS = 20.0
-_PROBE_CACHE_SCHEMA = 1
+# 2 (H2C-ADD-02): identity_verified flag and a visibility/order-aware fingerprint. Older
+# files may carry ordinals probed under another CUDA_VISIBLE_DEVICES/order, so they are dropped.
+# 3 (P1-2): verified devices carry identity_digest; a schema-2 entry would be verified without one.
+_PROBE_CACHE_SCHEMA = 3
+# P1-2: private, minimal CUDA identity fingerprint (never the raw UUID). Domain-separated and
+# truncated; it only has to tell the GPUs of one machine apart, and is compared, never shown.
+_CUDA_IDENTITY_DOMAIN = "utteran-cuda-identity-v1:"
+CUDA_IDENTITY_DIGEST_LENGTH = 16
+CUDA_IDENTITY_PATTERN = r"^[0-9a-f]{16}$"
+_CUDA_ORDINAL_PATTERN = re.compile(r"^cuda:(0|[1-9][0-9]{0,3})$")
+_CUDA_IDENTITY_RE = re.compile(CUDA_IDENTITY_PATTERN)
+IdentityTarget = Literal["asr", "diarization"]
+# Environment that changes which physical GPU a runtime ordinal means. Only digests of the
+# values enter the probe-cache fingerprint; none of them is ever set or changed here.
+_DEVICE_VISIBILITY_ENVIRONMENT = (
+    "CUDA_VISIBLE_DEVICES",
+    "CUDA_DEVICE_ORDER",
+    "GGML_VK_VISIBLE_DEVICES",
+    "ZE_AFFINITY_MASK",
+    "ONEAPI_DEVICE_SELECTOR",
+)
 _LOGGER = logging.getLogger(__name__)
 ProbeState = Literal["completed", "timeout", "error"]
 PROBE_PROGRESS_STATES = frozenset({"started", "completed", "timeout", "error", "cached", "unknown"})
@@ -60,6 +81,12 @@ class AcceleratorDevice:
     compute_types: tuple[str, ...] = ()
     usable: bool = False
     error: str | None = None
+    # True only when name/memory were attested for this ordinal by UUID inside the runtime's
+    # own probe process (H2C-ADD-02). The UUID itself never leaves that process.
+    identity_verified: bool = False
+    # P1-2: ``cuda_identity_digest`` of that UUID when identity_verified, else None. Private:
+    # it travels GUI option -> job request -> CLI flag and is re-checked before model load.
+    identity_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -163,6 +190,12 @@ class VulkanReport:
     runtime_device: str | None
     runtime_error: str | None
     status: ProbeState = "completed"
+    # Number of Vulkan devices vulkaninfo listed (None: unknown). With more than one, the
+    # label never names a specific GPU: ggml's device 0 is not attested to any of them.
+    runtime_device_count: int | None = None
+    # True only when exactly one Vulkan GPU was listed. This is weaker than
+    # AcceleratorDevice.identity_verified: nothing attests what ggml's device 0 is.
+    runtime_device_unambiguous: bool = False
 
 
 @dataclass(frozen=True)
@@ -236,9 +269,26 @@ class DeviceReport:
     probes: tuple[ProbeOutcome, ...] = ()
     probe_cache_hit: bool = False
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serializable report for future GUI consumers."""
-        return asdict(self)
+    def to_dict(self, *, include_identity: bool = True) -> dict[str, Any]:
+        """Return a JSON-serializable report for future GUI consumers.
+
+        ``include_identity=False`` drops every ``identity_digest`` (P1-2): diagnostics
+        must stay value-free, so a shared bundle never carries a stable GPU fingerprint.
+        """
+        payload = asdict(self)
+        if not include_identity:
+            _drop_identity_digests(payload)
+        return payload
+
+
+def _drop_identity_digests(value: object) -> None:
+    if isinstance(value, dict):
+        value.pop("identity_digest", None)
+        for item in value.values():
+            _drop_identity_digests(item)
+    elif isinstance(value, (list, tuple)):  # asdict keeps tuple fields as tuples
+        for item in value:
+            _drop_identity_digests(item)
 
 
 @dataclass(frozen=True)
@@ -439,9 +489,179 @@ def device_probe_fingerprint() -> str:
         "executable": str(Path(sys.executable).resolve()),
         "packages": packages,
         "drivers": _driver_identity(),
+        "visibility": _visibility_environment_digest(),
+        "nvml_attestation": _nvml_attestation_present(),
     }
     encoded = json.dumps(identity, ensure_ascii=True, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _visibility_environment_digest() -> dict[str, str | None]:
+    """Digest (never the raw value) of each variable that remaps runtime ordinals."""
+    return {
+        name: None
+        if (value := os.environ.get(name)) is None
+        else hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+        for name in _DEVICE_VISIBILITY_ENVIRONMENT
+    }
+
+
+def _nvml_attestation_present() -> bool:
+    """Whether NVML and the CUDA driver library can be found, without loading either."""
+    if sys.platform == "win32":
+        system = Path(os.environ.get("SYSTEMROOT") or r"C:\Windows") / "System32"
+        return (system / "nvml.dll").is_file() and (system / "nvcuda.dll").is_file()
+    return bool(ctypes.util.find_library("nvidia-ml")) and bool(ctypes.util.find_library("cuda"))
+
+
+def attest_cuda_identities(count: int) -> tuple[tuple[str, int | None], ...] | None:
+    """Per-ordinal ``(name, total memory)`` proven by UUID in *this* process, else ``None``."""
+    attested = attest_cuda_identities_with_digests(count)
+    return None if attested is None else tuple((name, memory) for name, memory, _ in attested)
+
+
+def cuda_identity_digest(uuid: str) -> str:
+    """Private, domain-separated, truncated SHA-256 of a CUDA UUID (never the UUID itself)."""
+    material = (_CUDA_IDENTITY_DOMAIN + uuid.strip().lower()).encode("utf-8")
+    return hashlib.sha256(material).hexdigest()[:CUDA_IDENTITY_DIGEST_LENGTH]
+
+
+def is_cuda_identity_digest(value: object) -> bool:
+    return isinstance(value, str) and _CUDA_IDENTITY_RE.fullmatch(value) is not None
+
+
+def attest_cuda_identities_with_digests(
+    count: int,
+) -> tuple[tuple[str, int | None, str], ...] | None:
+    """Per-ordinal ``(name, total memory, identity digest)`` proven by UUID, else ``None``.
+
+    Each CUDA ordinal is resolved to its UUID through the CUDA driver API in the calling
+    process (so ``CUDA_VISIBLE_DEVICES``/``CUDA_DEVICE_ORDER`` apply exactly as they do to
+    the runtime) and joined with NVML by UUID. Every ordinal must map to a distinct UUID
+    present exactly once in the NVML snapshot; anything else is unknown, never a guess.
+    UUIDs are dropped before returning so they never reach a payload, cache or log.
+    """
+    if count <= 0:
+        return None
+    try:
+        from utteran.capabilities import nvml
+
+        snap = nvml.snapshot()
+        if snap is None:
+            return None
+        by_uuid = {gpu.uuid: gpu for gpu in snap.gpus}
+        if len(by_uuid) != len(snap.gpus):
+            return None
+        uuids = [nvml.cuda_ordinal_uuid(index) for index in range(count)]
+        if any(uuid is None or uuid not in by_uuid for uuid in uuids):
+            return None
+        if len(set(uuids)) != count:
+            return None
+        attested = tuple(
+            (by_uuid[uuid].name, by_uuid[uuid].memory_total, cuda_identity_digest(uuid))
+            for uuid in uuids
+            if uuid is not None
+        )
+        return attested if all(name for name, _memory, _digest in attested) else None
+    except Exception:
+        return None
+
+
+_TARGET_LABEL: dict[str, str] = {"asr": "文字起こし(ASR)", "diarization": "話者分離"}
+_RESELECT_GUIDANCE = (
+    "設定画面で GPU を選び直してから再実行してください。別の GPU や CPU への自動切替は行いません。"
+)
+_EXPECTED_CUDA_IDENTITIES: dict[str, tuple[str, str]] = {}
+_EXPECTED_CUDA_IDENTITIES_LOCK = threading.Lock()
+
+
+def runtime_cuda_identity_digest(index: int) -> str | None:
+    """Identity digest of CUDA ordinal ``index`` as resolved in *this* process, else None.
+
+    Uses the same ``cuDeviceGetUuid`` lookup the probe child uses, so visibility/order
+    environment applies exactly as it does to the runtime that loads the model.
+    """
+    try:
+        from utteran.capabilities import nvml
+
+        uuid = nvml.cuda_ordinal_uuid(index)
+    except Exception:
+        return None
+    return None if not uuid else cuda_identity_digest(uuid)
+
+
+def parse_cuda_identity_binding(device: str, digest: str) -> tuple[str, str]:
+    """Validate an expected-identity binding: only an explicit ``cuda:N`` with a digest."""
+    if not is_cuda_identity_digest(digest):
+        raise ConfigurationError("GPU 識別子の形式が不正です。")
+    if _CUDA_ORDINAL_PATTERN.fullmatch(device) is None:
+        raise ConfigurationError(
+            "GPU 識別子は明示的な cuda:N デバイスと組み合わせた場合だけ指定できます。"
+        )
+    return device, digest
+
+
+@contextmanager
+def expect_cuda_identities(
+    *, asr: tuple[str, str] | None = None, diarization: tuple[str, str] | None = None
+) -> Iterator[None]:
+    """Bind the GPU identities a run must load on (P1-2); cleared on exit.
+
+    Process-wide on purpose: the pipeline may load backends in another thread of the same
+    process, where the CUDA ordinal mapping is identical.
+    """
+    bindings = {
+        target: parse_cuda_identity_binding(*binding)
+        for target, binding in (("asr", asr), ("diarization", diarization))
+        if binding is not None
+    }
+    with _EXPECTED_CUDA_IDENTITIES_LOCK:
+        previous = dict(_EXPECTED_CUDA_IDENTITIES)
+        _EXPECTED_CUDA_IDENTITIES.clear()
+        _EXPECTED_CUDA_IDENTITIES.update(bindings)
+    try:
+        yield
+    finally:
+        with _EXPECTED_CUDA_IDENTITIES_LOCK:
+            _EXPECTED_CUDA_IDENTITIES.clear()
+            _EXPECTED_CUDA_IDENTITIES.update(previous)
+
+
+def verify_expected_cuda_identity(target: IdentityTarget, device: str) -> None:
+    """Fail closed unless ``device`` is the bound physical GPU for ``target``.
+
+    No binding (explicit CLI ``cuda:N``, old clients): ordinal-only, as before. With a
+    binding, the effective device must be the bound ordinal and that ordinal's UUID in this
+    process must hash to the bound digest; a different or undeterminable identity raises.
+    Neither the UUID nor the digest is logged or put in the message.
+    """
+    with _EXPECTED_CUDA_IDENTITIES_LOCK:
+        binding = _EXPECTED_CUDA_IDENTITIES.get(target)
+    if binding is None:
+        return
+    expected_device, expected_digest = binding
+    label = _TARGET_LABEL[target]
+    if device != expected_device:
+        structured_event("cuda_identity_check", target=target, result="device_changed")
+        raise BackendUnavailableError(
+            f"{label}の実行デバイスが選択した GPU ({expected_device}) と異なります。"
+            + _RESELECT_GUIDANCE
+        )
+    index = int(expected_device.partition(":")[2])
+    actual = runtime_cuda_identity_digest(index)
+    if actual is None:
+        structured_event("cuda_identity_check", target=target, result="unknown")
+        raise BackendUnavailableError(
+            f"{label}用に選択した GPU ({expected_device}) が同じ個体か確認できません。"
+            + _RESELECT_GUIDANCE
+        )
+    if actual != expected_digest:
+        structured_event("cuda_identity_check", target=target, result="mismatch")
+        raise BackendUnavailableError(
+            f"{label}用に選択した GPU が {expected_device} にありません"
+            " (GPU 構成または並び順が変わりました)。" + _RESELECT_GUIDANCE
+        )
+    structured_event("cuda_identity_check", target=target, result="matched")
 
 
 def run_isolated_probe(
@@ -709,11 +929,19 @@ def _combine_ctranslate2(
     # ordinal follows CUDA_DEVICE_ORDER (FASTEST_FIRST by default): the indices of the two
     # are not the same thing. Only a single visible device matched to a single reported
     # GPU is unambiguous (#89); otherwise name and memory stay unknown, never guessed.
+    # H2C-ADD-02: the count probe may carry a per-ordinal identity attested by UUID in the
+    # CTranslate2 process itself; that is the only source used for a multi-GPU label.
+    attested = _attested_identities(count_run.result, count)
     unambiguous = count == 1 and len(cuda_runs) == 1 and len(metadata) == 1
     for index, run in enumerate(cuda_runs):
-        name, memory = (
-            next(iter(metadata.values())) if unambiguous else (f"NVIDIA CUDA {index}", None)
-        )
+        verified = attested is not None and index < len(attested)
+        digest: str | None = None
+        if attested is not None and verified:
+            name, memory, digest = attested[index]
+        elif unambiguous:
+            name, memory = next(iter(metadata.values()))
+        else:
+            name, memory = f"NVIDIA CUDA {index}", None
         compute_types = (
             tuple(str(item) for item in run.result.get("compute_types", ()))
             if run.result is not None
@@ -727,6 +955,8 @@ def _combine_ctranslate2(
                 compute_types,
                 bool(compute_types) and run.outcome.status == "completed",
                 run.outcome.detail,
+                verified,
+                digest,
             )
         )
     cuda_states = [count_run.outcome.status, *(item.outcome.status for item in cuda_runs)]
@@ -754,6 +984,31 @@ def _combine_ctranslate2(
     )
 
 
+def _attested_identities(
+    result: dict[str, Any] | None, count: int
+) -> tuple[tuple[str, int | None, str], ...] | None:
+    """Validate the child's attested identities: one well-formed entry per ordinal, or none."""
+    raw = None if result is None else result.get("identities")
+    if not isinstance(raw, list) or count <= 0 or len(raw) != count:
+        return None
+    identities: list[tuple[str, int | None, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return None
+        name, memory = item.get("name"), item.get("memory_bytes")
+        digest = item.get("identity_digest")
+        if not isinstance(name, str) or not name or not is_cuda_identity_digest(digest):
+            return None
+        if memory is not None and (
+            not isinstance(memory, int) or isinstance(memory, bool) or memory < 0
+        ):
+            return None
+        identities.append((name, memory, cast(str, digest)))
+    if len({digest for _name, _memory, digest in identities}) != count:
+        return None
+    return tuple(identities)
+
+
 def _accelerators(result: dict[str, Any] | None) -> tuple[AcceleratorDevice, ...]:
     if result is None:
         return ()
@@ -772,9 +1027,18 @@ def _accelerators(result: dict[str, Any] | None) -> tuple[AcceleratorDevice, ...
                 tuple(str(item) for item in raw.get("compute_types", ())),
                 bool(raw.get("usable", False)),
                 None if raw.get("error") is None else str(raw["error"]),
+                *_verified_identity(raw),
             )
         )
     return tuple(devices)
+
+
+def _verified_identity(raw: dict[str, Any]) -> tuple[bool, str | None]:
+    """A device is identity-verified only together with a well-formed identity digest."""
+    digest = raw.get("identity_digest")
+    if raw.get("identity_verified") is True and is_cuda_identity_digest(digest):
+        return True, cast(str, digest)
+    return False, None
 
 
 def _combine_torch(installed: bool, cuda: _ProbeRun, xpu: _ProbeRun) -> TorchReport:
@@ -819,6 +1083,7 @@ def _vulkan_report(run: _ProbeRun) -> VulkanReport:
     if run.result is None:
         detail = run.outcome.detail or "判定不能"
         return VulkanReport(False, detail, False, None, detail, run.outcome.status)
+    count = _vulkan_count(run.result.get("runtime_device_count"))
     return VulkanReport(
         bool(run.result.get("build_available")),
         None if run.result.get("build_error") is None else str(run.result["build_error"]),
@@ -826,7 +1091,13 @@ def _vulkan_report(run: _ProbeRun) -> VulkanReport:
         None if run.result.get("runtime_device") is None else str(run.result["runtime_device"]),
         None if run.result.get("runtime_error") is None else str(run.result["runtime_error"]),
         run.outcome.status,
+        count,
+        count == 1,
     )
+
+
+def _vulkan_count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def _parse_nvidia_metadata(stdout: str) -> dict[int, tuple[str, int | None]]:
@@ -920,6 +1191,7 @@ def _cached_accelerator(raw: dict[str, Any]) -> AcceleratorDevice:
         tuple(str(item) for item in raw.get("compute_types", ())),
         bool(raw.get("usable", False)),
         None if raw.get("error") is None else str(raw["error"]),
+        *_verified_identity(raw),
     )
 
 
@@ -967,6 +1239,8 @@ def _cached_vulkan(raw: dict[str, Any]) -> VulkanReport:
         None if raw.get("runtime_device") is None else str(raw["runtime_device"]),
         None if raw.get("runtime_error") is None else str(raw["runtime_error"]),
         _probe_state(raw.get("status", "completed")),
+        _vulkan_count(raw.get("runtime_device_count")),
+        raw.get("runtime_device_unambiguous") is True,
     )
 
 
@@ -1208,13 +1482,7 @@ def detect_ffmpeg(configured_path: Path | None = None) -> FfmpegReport:
     except FfmpegNotFoundError as exc:
         return FfmpegReport(False, None, None, str(exc))
     try:
-        completed = subprocess.run(
-            [str(path), "-version"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+        completed = ffmpeg_version(path, capture=True)
         first_line = completed.stdout.splitlines()[0] if completed.stdout else None
         return FfmpegReport(completed.returncode == 0, str(path), first_line)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -1453,38 +1721,6 @@ def _physical_cpu_count() -> int | None:
         return len(pairs) or None
     except OSError:
         return None
-
-
-def _nvidia_metadata() -> dict[int, tuple[str, int | None]]:
-    """Query optional nvidia-smi for names and total VRAM."""
-    executable = shutil.which("nvidia-smi")
-    if executable is None:
-        return {}
-    try:
-        result = subprocess.run(
-            [
-                executable,
-                "--query-gpu=name,memory.total",
-                "--format=csv,noheader,nounits",
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return {}
-    metadata: dict[int, tuple[str, int | None]] = {}
-    for index, line in enumerate(result.stdout.splitlines()):
-        name, separator, memory = line.rpartition(",")
-        if not separator:
-            continue
-        try:
-            memory_bytes = int(memory.strip()) * 1024 * 1024
-        except ValueError:
-            memory_bytes = None
-        metadata[index] = (name.strip(), memory_bytes)
-    return metadata
 
 
 def _find_shared_library(names: tuple[str, ...], globs: tuple[str, ...]) -> str | None:

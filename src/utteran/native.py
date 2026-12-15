@@ -31,6 +31,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -206,21 +207,59 @@ def probe_vulkan_runtime(
     runner: ProcessRunner | None = None,
 ) -> tuple[PrerequisiteCheck, str | None]:
     """Check whether a Vulkan device is usable at runtime, and its name."""
+    check, device, _count = probe_vulkan_runtime_devices(runner)
+    return check, device
+
+
+def probe_vulkan_runtime_devices(
+    runner: ProcessRunner | None = None,
+) -> tuple[PrerequisiteCheck, str | None, int | None]:
+    """Vulkan runtime check, display label and number of non-CPU Vulkan devices.
+
+    vulkaninfo's order is not tied to any GPU selection and whisper.cpp is always given
+    ggml's ``--device 0``. With exactly one Vulkan GPU the label is its name; with more,
+    no specific GPU is claimed (H2C-ADD-02) because device 0 is not attested to any of them.
+    Software (CPU-type) Vulkan devices are not counted.
+    """
     executable = shutil.which("vulkaninfo") or shutil.which("vulkaninfo.exe")
     if executable is None:
-        return PrerequisiteCheck(False, "vulkaninfo が見つかりません。"), None
+        return PrerequisiteCheck(False, "vulkaninfo が見つかりません。"), None, None
     result = (runner or ProcessRunner()).run([executable, "--summary"], timeout=15)
     if result.returncode != 0:
         return (
             PrerequisiteCheck(False, f"vulkaninfo が失敗しました (exit={result.returncode})"),
             None,
+            None,
         )
-    device = None
+    # vulkaninfo --summary prints deviceType *before* deviceName inside each "GPUn:"
+    # block, so keys are grouped per device record, never attached to a neighbour.
+    records: list[dict[str, str]] = []
     for line in result.stdout.splitlines():
-        if "deviceName" in line and "=" in line:
-            device = line.split("=", 1)[1].strip()
-            break
-    return PrerequisiteCheck(True), device
+        if re.match(r"^\s*GPU\d+\s*:\s*$", line):
+            records.append({})
+            continue
+        key, separator, value = line.partition("=")
+        key = key.strip()
+        if not separator or key not in {"deviceName", "deviceType"}:
+            continue
+        if not records or key in records[-1]:
+            records.append({})  # no headers: a repeated key starts the next device
+        records[-1][key] = value.strip()
+    devices = [record for record in records if "deviceName" in record]
+    if len(devices) != len([record for record in records if record]):
+        # A device without a name: the listing is ambiguous, so claim nothing.
+        return PrerequisiteCheck(True), None, None
+    names = [record["deviceName"] for record in devices]
+    cpu_type = [record.get("deviceType", "").upper().endswith("TYPE_CPU") for record in devices]
+    gpus = [name for name, is_cpu in zip(names, cpu_type, strict=True) if not is_cpu]
+    if not names:
+        return PrerequisiteCheck(True), None, 0
+    if len(gpus) == 1:
+        return PrerequisiteCheck(True), gpus[0], 1
+    if not gpus:
+        # Only software devices: keep the historical first-name report, never a GPU claim.
+        return PrerequisiteCheck(True), names[0], 0
+    return PrerequisiteCheck(True), f"Vulkan GPU 0 (個体未確認, {len(gpus)}台検出)", len(gpus)
 
 
 def probe_openvino_gpu() -> tuple[PrerequisiteCheck, str | None]:
