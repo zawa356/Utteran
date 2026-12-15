@@ -166,15 +166,22 @@ def locate_job_log(
     none = JobLogLocation(None, False)
     readable = False
     oldest: datetime | None = None
+    fallback: JobLogResult | None = None
     for tag, root in candidates:
         scan = _scan_root(root, job_id, attempt_id, sleep)
         if scan.location.file is not None:
-            return JobLogResult(
+            hit = JobLogResult(
                 root, scan.location, "found" if tag == "active" else "log_in_other_location"
             )
+            # A Worker result record outranks a dispatcher-only match in an earlier root.
+            if scan.location.worker_recorded or attempt_id is None:
+                return hit
+            fallback = fallback or hit
         readable = readable or scan.readable
         if scan.oldest is not None and (oldest is None or scan.oldest < oldest):
             oldest = scan.oldest
+    if fallback is not None:
+        return fallback
     if started_at is None or started_at.tzinfo is None or not readable:
         return JobLogResult(None, none, "unknown")
     cutoff = (now or datetime.now(UTC)) - timedelta(days=retention_days)

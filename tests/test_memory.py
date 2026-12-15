@@ -72,7 +72,7 @@ def test_assessment_boundaries(usable_gib: float, expected: str) -> None:
         safety_margin=0.01,
         readings=MemoryReadings(system_available_bytes=raw, system_total_bytes=raw),
     )
-    result = assess_memory(PeakModel(5.0, 0.05, "test", 3), 10, budget)
+    result = assess_memory(PeakModel(5.0, 0.05, "local-calibration", 3), 10, budget)
     assert result.status == expected
 
 
@@ -423,3 +423,91 @@ def test_warn_or_explicit_device_never_retreats(tmp_path: Path, guard: str, requ
 def test_debug_budget_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("UTTERAN_DEBUG_MEMORY_BUDGET_GIB", "1.25")
     assert read_memory("cpu").system_available_bytes == round(1.25 * GIB)
+
+
+def test_guard_off_never_assesses_or_retreats(tmp_path: Path) -> None:
+    # H2-C: off disables only the estimate preflight; the explicit device is kept as is.
+    def provider(_device: str) -> MemoryReadings:
+        raise AssertionError("guard=off must not probe memory")
+
+    decision = plan_diarization_memory(
+        guard="off",
+        requested_device="auto",
+        selected_device="cuda:0",
+        backend="pyannote",
+        audio_minutes=600,
+        safety_margin=0.0,
+        store=CalibrationStore(tmp_path / "memory.json"),
+        provider=provider,
+    )
+    assert decision.assessment is None
+    assert decision.effective_device == "cuda:0"
+    assert decision.fallback_reason is None
+
+
+def test_cuda_budget_reads_the_selected_ordinal(monkeypatch: pytest.MonkeyPatch) -> None:
+    # H2-C ADD-02: the budget is read through the same runtime ordinal pyannote runs on.
+    queried: list[int] = []
+
+    def mem_get_info(index: int) -> tuple[int, int]:
+        queried.append(index)
+        return (7 * GIB, 8 * GIB) if index == 1 else (1 * GIB, 2 * GIB)
+
+    module = types.ModuleType("torch")
+    module.cuda = types.SimpleNamespace(mem_get_info=mem_get_info)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", module)
+    monkeypatch.delenv("UTTERAN_DEBUG_MEMORY_BUDGET_GIB", raising=False)
+
+    readings = read_memory("cuda:1")
+
+    assert queried == [1]
+    assert (readings.cuda_free_bytes, readings.cuda_total_bytes) == (7 * GIB, 8 * GIB)
+
+
+def test_bundled_default_is_never_verified_even_with_three_points() -> None:
+    # H2-C: one lab machine's numbers must not prove "impossible" on another machine.
+    vulkan = DEFAULT_MODELS[("asr", "whisper-cpp", "vulkan")]
+    assert vulkan.sample_count >= CALIBRATION_MIN_POINTS
+    assert vulkan.verified is False
+    budget = calculate_budget(
+        "vulkan",
+        readings=MemoryReadings(system_available_bytes=GIB, system_total_bytes=GIB),
+    )
+    assert assess_memory(vulkan, 10, budget).status != "impossible"
+
+
+def test_schema2_point_without_known_metric_is_not_relabelled(tmp_path: Path) -> None:
+    path = tmp_path / "memory.json"
+    original = json.dumps(
+        {
+            "schema_version": 2,
+            "points": [
+                {
+                    "stage": "diarization",
+                    "backend": "pyannote",
+                    "device_kind": "cuda",
+                    "audio_minutes": 10.0,
+                    "peak_bytes": GIB,
+                    "measured_at": "2026-12-15T00:00:00+09:00",
+                }
+            ],
+        }
+    )
+    path.write_text(original, encoding="utf-8")
+    store = CalibrationStore(path)
+    assert store.load() == []
+    store.record("diarization", "pyannote", "cuda:0", 20.0, GIB, metric="device_allocator_peak")
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_fit_ignores_points_of_another_metric() -> None:
+    points = [
+        CalibrationPoint("diarization", "pyannote", "cuda", m, int(g * GIB), "t", metric)
+        for m, g, metric in [
+            (10, 2.0, "device_allocator_peak"),
+            (30, 2.2, "device_allocator_peak"),
+            (60, 2.5, "process_working_set"),
+            (90, 2.8, "process_working_set"),
+        ]
+    ]
+    assert fit_calibration(points, "device_allocator_peak") is None

@@ -168,3 +168,25 @@ def test_linked_candidate_root_is_never_searched(tmp_path: Path) -> None:
     alias.symlink_to(real, target_is_directory=True)
     cands = candidate_log_roots(None, data_logs=alias, install_logs=None)
     assert _locate(cands, NOW).location.file is None
+
+
+def test_worker_record_in_another_root_outranks_dispatcher_only_match(tmp_path: Path) -> None:
+    active, data = tmp_path / "active", tmp_path / "data"
+    active.mkdir()
+    data.mkdir()
+    (active / "app.log").write_text(_line(ATTEMPT))  # dispatcher-only
+    (data / "app.log").write_text(_line(ATTEMPT, worker=True))
+    cands = candidate_log_roots(active, data_logs=data, install_logs=None)
+    result = _locate(cands, NOW)
+    assert (result.reason, result.root, result.location.worker_recorded) == (
+        "log_in_other_location",
+        data,
+        True,
+    )
+    (data / "app.log").write_text("")
+    fallback = _locate(cands, NOW)
+    assert (fallback.reason, fallback.root, fallback.location.worker_recorded) == (
+        "found",
+        active,
+        False,
+    )

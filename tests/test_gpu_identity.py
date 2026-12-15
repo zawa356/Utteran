@@ -385,14 +385,14 @@ def test_vulkan_report_carries_count_and_unverified_identity() -> None:
     )
     report = device_module._vulkan_report(run)
     assert report.runtime_device_count == 2
-    assert report.runtime_identity_verified is False
+    assert report.runtime_device_unambiguous is False
     single = device_module._vulkan_report(
         device_module._ProbeRun(
             run.outcome,
             {"runtime_available": True, "runtime_device": "Arc", "runtime_device_count": 1},
         )
     )
-    assert single.runtime_identity_verified is True
+    assert single.runtime_device_unambiguous is True
 
 
 # ---------------------------------------------------------------- privacy

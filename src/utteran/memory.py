@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, get_args
 
 from utteran_paths import resolve_data_paths
 
@@ -63,7 +63,9 @@ class PeakModel:
 
     @property
     def verified(self) -> bool:
-        return self.sample_count >= CALIBRATION_MIN_POINTS
+        # Only this machine's own calibration counts: a bundled default is one lab
+        # machine's observation and must never prove that a run is impossible here.
+        return self.source == "local-calibration" and self.sample_count >= CALIBRATION_MIN_POINTS
 
     def estimate_bytes(self, audio_minutes: float) -> int:
         return round((self.base_gib + self.gib_per_minute * max(audio_minutes, 0.0)) * GIB)
@@ -320,6 +322,12 @@ class CalibrationStore:
             version = payload.get("schema_version")
             raw_points = payload.get("points", [])
             if version == CALIBRATION_SCHEMA_VERSION:
+                # A schema-2 point must state a known metric; never relabel it silently.
+                if not all(
+                    isinstance(item, dict) and item.get("metric") in get_args(MemoryMetric)
+                    for item in raw_points
+                ):
+                    raise ValueError("calibration point without a known metric")
                 return [CalibrationPoint(**item) for item in raw_points], True, version
             if version == 1:
                 return (
@@ -408,7 +416,7 @@ def fit_calibration(
     points: list[CalibrationPoint], metric: MemoryMetric = "process_working_set"
 ) -> PeakModel | None:
     """Fit after MAD residual rejection; three points permit one residual check."""
-    valid = [p for p in points if p.audio_minutes > 0 and p.peak_bytes > 0]
+    valid = [p for p in points if p.metric == metric and p.audio_minutes > 0 and p.peak_bytes > 0]
     if (
         len(valid) < CALIBRATION_MIN_POINTS
         or max((p.audio_minutes for p in valid), default=0.0)

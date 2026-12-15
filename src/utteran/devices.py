@@ -179,7 +179,9 @@ class VulkanReport:
     # Number of Vulkan devices vulkaninfo listed (None: unknown). With more than one, the
     # label never names a specific GPU: ggml's device 0 is not attested to any of them.
     runtime_device_count: int | None = None
-    runtime_identity_verified: bool = False
+    # True only when exactly one Vulkan GPU was listed. This is weaker than
+    # AcceleratorDevice.identity_verified: nothing attests what ggml's device 0 is.
+    runtime_device_unambiguous: bool = False
 
 
 @dataclass(frozen=True)
@@ -846,7 +848,9 @@ def _attested_identities(
         name, memory = item.get("name"), item.get("memory_bytes")
         if not isinstance(name, str) or not name:
             return None
-        if memory is not None and (not isinstance(memory, int) or isinstance(memory, bool)):
+        if memory is not None and (
+            not isinstance(memory, int) or isinstance(memory, bool) or memory < 0
+        ):
             return None
         identities.append((name, memory))
     return tuple(identities)
@@ -1075,7 +1079,7 @@ def _cached_vulkan(raw: dict[str, Any]) -> VulkanReport:
         None if raw.get("runtime_error") is None else str(raw["runtime_error"]),
         _probe_state(raw.get("status", "completed")),
         _vulkan_count(raw.get("runtime_device_count")),
-        raw.get("runtime_identity_verified") is True,
+        raw.get("runtime_device_unambiguous") is True,
     )
 
 
