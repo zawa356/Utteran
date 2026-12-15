@@ -184,7 +184,11 @@ def test_on_spawn_failure_stops_and_confirms_child(tmp_path: Path) -> None:
         raise RuntimeError("store unavailable")
 
     error, spawned = run_child("import time; time.sleep(60)", tmp_path, on_spawn=boom)
-    assert isinstance(error, RuntimeError)  # original failure, child confirmed gone
+    if sys.platform == "win32":
+        # H2-C: no per-child descendant proof on Windows.
+        assert isinstance(error, ChildUnconfirmed) and error.descendants_unverified
+    else:
+        assert isinstance(error, RuntimeError)  # original failure, empty group proves it
     assert spawned and spawned[0].poll() is not None
 
 

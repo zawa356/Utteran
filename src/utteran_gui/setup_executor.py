@@ -312,7 +312,8 @@ class ProcessChildRunner:
         except ChildLaunchUnconfirmed as exc:
             with contextlib.suppress(Exception):
                 on_spawn(exc.process)
-            raise ChildUnconfirmed from None
+            # H2-C: the launch itself is unconfirmed, so nothing proves descendants gone.
+            raise ChildUnconfirmed(descendants_unverified=True) from None
         try:
             on_spawn(process)
         except BaseException as exc:
@@ -324,7 +325,13 @@ class ProcessChildRunner:
             _close(process.stdout)
             _close(process.stderr)
             if alive:
-                raise ChildUnconfirmed from exc
+                raise ChildUnconfirmed(descendants_unverified=True) from exc
+            # H2-C: the direct child is gone, but only an empty POSIX process group
+            # proves its descendants are (Windows has no per-child proof).
+            from utteran_gui.processes import process_group_gone
+
+            if not process_group_gone(process):
+                raise ChildUnconfirmed(descendants_unverified=True) from exc
             raise
         tails = (OutputTail(), OutputTail()) if keep_tail else (None, None)
         drains = [
@@ -345,13 +352,14 @@ class ProcessChildRunner:
                     break
                 except subprocess.TimeoutExpired:
                     if any(not d.thread.is_alive() and d.error is not None for d in drains):
-                        # A pipe can no longer be drained while the child still runs.
-                        raise ChildUnconfirmed from None
+                        # A pipe can no longer be drained while the child still runs:
+                        # H2-C: no exit evidence for the child or any descendant.
+                        raise ChildUnconfirmed(descendants_unverified=True) from None
         except ChildUnconfirmed:
             raise
         except BaseException:
             if process.poll() is None:
-                raise ChildUnconfirmed from None
+                raise ChildUnconfirmed(descendants_unverified=True) from None
             # P2-1: the direct child exited, but nothing proved its descendants did.
             from utteran_gui.processes import process_group_gone
 
@@ -849,7 +857,8 @@ class SetupExecutor:
                     cause="child_unconfirmed",
                     exception_type=type(exc).__name__,
                 )
-                raise ChildUnconfirmed from None
+                # H2-C: a live or unobserved child proves nothing about its descendants.
+                raise ChildUnconfirmed(descendants_unverified=True) from None
             if isinstance(exc, ControlError):
                 raise
             cause = (
