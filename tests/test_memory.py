@@ -1,21 +1,26 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 from pathlib import Path
 
 import pytest
 
 from utteran.memory import (
     CALIBRATION_MIN_POINTS,
+    DEFAULT_MODELS,
     GIB,
     CalibrationPoint,
     CalibrationStore,
+    MemoryBudget,
     MemoryReadings,
     PeakModel,
     PeakMonitor,
     assess_memory,
     calculate_budget,
     fit_calibration,
+    measure_device_peak,
     plan_diarization_memory,
     read_memory,
 )
@@ -61,10 +66,11 @@ def test_missing_reading_is_unknown_not_sufficient() -> None:
     [(10.0, "safe"), (6.0, "danger"), (4.9, "impossible")],
 )
 def test_assessment_boundaries(usable_gib: float, expected: str) -> None:
+    raw = round(usable_gib / 0.99 * GIB)
     budget = calculate_budget(
         "cpu",
         safety_margin=0.01,
-        readings=MemoryReadings(system_available_bytes=round(usable_gib / 0.99 * GIB)),
+        readings=MemoryReadings(system_available_bytes=raw, system_total_bytes=raw),
     )
     result = assess_memory(PeakModel(5.0, 0.05, "test", 3), 10, budget)
     assert result.status == expected
@@ -102,8 +108,9 @@ def test_store_contains_no_media_name_or_path(tmp_path: Path) -> None:
     store = CalibrationStore(path)
     store.record("diarization", "pyannote", "cpu", 12.5, 3 * GIB, measured_at="now")
     payload = json.loads(path.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == 2
     assert set(payload["points"][0]) == {
+        "metric",
         "stage",
         "backend",
         "device_kind",
@@ -134,12 +141,53 @@ def test_peak_monitor_keeps_maximum_sample() -> None:
     assert monitor.peak_bytes == 30
 
 
-def test_auto_retreats_from_impossible_xpu_to_safe_cpu(tmp_path: Path) -> None:
-    def readings(device: str) -> MemoryReadings:
-        if device.startswith("xpu"):
-            return MemoryReadings(system_available_bytes=10 * GIB, xpu_limit_bytes=6 * GIB)
-        return MemoryReadings(system_available_bytes=10 * GIB)
+def _seed(
+    store: CalibrationStore,
+    device: str,
+    metric: str,
+    base: float,
+    slope: float = 0.01,
+) -> None:
+    for minutes in (10.0, 20.0, 30.0):
+        store.record(
+            "diarization",
+            "pyannote",
+            device,
+            minutes,
+            round((base + slope * minutes) * GIB),
+            metric=metric,  # type: ignore[arg-type]
+        )
 
+
+def _xpu_cpu_readings(device: str) -> MemoryReadings:
+    if device.startswith("xpu"):
+        return MemoryReadings(system_available_bytes=10 * GIB, xpu_limit_bytes=6 * GIB)
+    return MemoryReadings(system_available_bytes=10 * GIB, system_total_bytes=16 * GIB)
+
+
+def test_auto_retreats_from_impossible_xpu_to_safe_cpu(tmp_path: Path) -> None:
+    store = CalibrationStore(tmp_path / "memory.json")
+    _seed(store, "xpu:0", "device_allocator_peak", 7.0)
+    _seed(store, "cpu", "process_working_set", 2.0)
+    decision = plan_diarization_memory(
+        guard="auto",
+        requested_device="auto",
+        selected_device="xpu:0",
+        backend="pyannote",
+        audio_minutes=50,
+        safety_margin=0.0,
+        store=store,
+        provider=_xpu_cpu_readings,
+    )
+    assert decision.assessment is not None
+    assert decision.assessment.status == "impossible"
+    assert decision.assessment.comparable
+    assert decision.fallback_assessment is not None
+    assert decision.fallback_assessment.status == "safe"
+    assert decision.effective_device == "cpu"
+
+
+def test_no_retreat_on_mismatched_metric_default(tmp_path: Path) -> None:
     decision = plan_diarization_memory(
         guard="auto",
         requested_device="auto",
@@ -148,13 +196,210 @@ def test_auto_retreats_from_impossible_xpu_to_safe_cpu(tmp_path: Path) -> None:
         audio_minutes=50,
         safety_margin=0.0,
         store=CalibrationStore(tmp_path / "memory.json"),
-        provider=readings,
+        provider=_xpu_cpu_readings,
     )
     assert decision.assessment is not None
-    assert decision.assessment.status == "impossible"
-    assert decision.fallback_assessment is not None
-    assert decision.fallback_assessment.status == "safe"
-    assert decision.effective_device == "cpu"
+    assert decision.assessment.status == "unknown"
+    assert decision.assessment.comparable is False
+    assert decision.effective_device == "xpu:0"
+
+
+def test_no_retreat_when_cpu_side_not_comparable(tmp_path: Path) -> None:
+    store = CalibrationStore(tmp_path / "memory.json")
+    _seed(store, "xpu:0", "device_allocator_peak", 7.0)
+    decision = plan_diarization_memory(
+        guard="auto",
+        requested_device="auto",
+        selected_device="xpu:0",
+        backend="pyannote",
+        audio_minutes=50,
+        safety_margin=0.0,
+        store=store,
+        provider=lambda d: (
+            MemoryReadings(system_available_bytes=1 * GIB, xpu_limit_bytes=6 * GIB)
+            if d.startswith("xpu")
+            else MemoryReadings(system_available_bytes=1 * GIB)
+        ),
+    )
+    assert decision.effective_device == "xpu:0"
+
+
+@pytest.mark.parametrize("minutes", [0.235, 60.0, 139.0])
+@pytest.mark.parametrize("requested", ["auto", "cuda:0"])
+def test_fully_free_8gib_cuda_with_default_model_is_not_impossible(
+    tmp_path: Path, minutes: float, requested: str
+) -> None:
+    decision = plan_diarization_memory(
+        guard="auto",
+        requested_device=requested,
+        selected_device="cuda:0",
+        backend="pyannote",
+        audio_minutes=minutes,
+        safety_margin=0.0,
+        store=CalibrationStore(tmp_path / "memory.json"),
+        provider=lambda _d: MemoryReadings(
+            system_available_bytes=32 * GIB, cuda_free_bytes=8 * GIB, cuda_total_bytes=8 * GIB
+        ),
+    )
+    assert decision.assessment is not None
+    assert decision.assessment.status == "unknown"
+    assert decision.assessment.comparable is False
+    assert "指標" in decision.assessment.reason
+    assert decision.effective_device == "cuda:0"
+    assert decision.fallback_reason is None
+
+
+def test_default_5_38_gib_budget_not_rejected() -> None:
+    budget = calculate_budget(
+        "cuda:0",
+        safety_margin=0.0,
+        readings=MemoryReadings(cuda_free_bytes=round(5.38 * GIB), cuda_total_bytes=8 * GIB),
+    )
+    assert (
+        assess_memory(DEFAULT_MODELS[("diarization", "pyannote", "cuda")], 139, budget).status
+        == "unknown"
+    )
+
+
+def _cuda_budget(free: float, total: float, margin: float = 0.1) -> MemoryBudget:
+    return calculate_budget(
+        "cuda:0",
+        safety_margin=margin,
+        readings=MemoryReadings(
+            cuda_free_bytes=round(free * GIB), cuda_total_bytes=round(total * GIB)
+        ),
+    )
+
+
+def test_verified_device_model_above_capacity_is_impossible() -> None:
+    model = PeakModel(8.0, 0.0, "local-calibration", 3, "device_allocator_peak")
+    result = assess_memory(model, 10, _cuda_budget(8, 8))
+    assert result.status == "impossible"
+    assert result.comparable
+    assert result.reason == "基礎量がデバイス容量を超えます"
+
+
+def test_base_above_free_but_within_capacity_is_danger() -> None:
+    model = PeakModel(6.0, 0.0, "local-calibration", 3, "device_allocator_peak")
+    result = assess_memory(model, 10, _cuda_budget(4, 12))
+    assert result.status == "danger"
+    assert "空き容量" in result.reason
+
+
+def test_unverified_comparable_model_is_never_impossible() -> None:
+    model = PeakModel(20.0, 0.0, "one-point", 1, "device_allocator_peak")
+    assert assess_memory(model, 10, _cuda_budget(4, 8)).status == "danger"
+
+
+def test_default_models_are_working_set_and_unchanged() -> None:
+    assert all(m.metric == "process_working_set" for m in DEFAULT_MODELS.values())
+    assert DEFAULT_MODELS[("diarization", "pyannote", "cuda")].base_gib == 7.31
+
+
+def test_fit_filters_by_metric(tmp_path: Path) -> None:
+    store = CalibrationStore(tmp_path / "memory.json")
+    _seed(store, "cuda:0", "device_allocator_peak", 3.0)
+    device = store.model("diarization", "pyannote", "cuda", metric="device_allocator_peak")
+    assert device is not None
+    assert device.source == "local-calibration"
+    assert device.metric == "device_allocator_peak"
+    working = store.model("diarization", "pyannote", "cuda")
+    assert working is not None
+    assert working.source != "local-calibration"
+    assert working.base_gib == 7.31
+
+
+def _schema1_bytes() -> bytes:
+    payload = {
+        "schema_version": 1,
+        "points": [
+            {
+                "stage": "diarization",
+                "backend": "pyannote",
+                "device_kind": "cuda",
+                "audio_minutes": 3.0,
+                "peak_bytes": 5 * GIB,
+                "measured_at": "t",
+            }
+        ],
+    }
+    return json.dumps(payload).encode()
+
+
+def test_schema1_loads_as_working_set_and_backup_created_once(tmp_path: Path) -> None:
+    path = tmp_path / "memory.json"
+    original = _schema1_bytes()
+    path.write_bytes(original)
+    store = CalibrationStore(path)
+    assert [p.metric for p in store.load()] == ["process_working_set"]
+    store.record("diarization", "pyannote", "cpu", 1.0, GIB, measured_at="t")
+    backup = tmp_path / "memory.schema1.json"
+    assert backup.read_bytes() == original
+    assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 2
+    assert len(store.load()) == 2
+    store.record("diarization", "pyannote", "cpu", 2.0, GIB, measured_at="t")
+    assert backup.read_bytes() == original
+    assert len(store.load()) == 3
+
+
+@pytest.mark.parametrize("content", ['{"schema_version": 99, "points": []}', "{not json", "[]"])
+def test_unknown_or_corrupt_store_is_never_overwritten(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "memory.json"
+    path.write_text(content, encoding="utf-8")
+    store = CalibrationStore(path)
+    assert store.load() == []
+    store.record("diarization", "pyannote", "cpu", 1.0, GIB)
+    assert path.read_text(encoding="utf-8") == content
+    assert not (tmp_path / "memory.schema1.json").exists()
+
+
+def _fake_torch(monkeypatch: pytest.MonkeyPatch, *, fail: bool = False) -> list[tuple[str, int]]:
+    calls: list[tuple[str, int]] = []
+
+    def reset(index: int) -> None:
+        if fail:
+            raise RuntimeError("no api")
+        calls.append(("reset", index))
+
+    def peak(index: int) -> int:
+        if fail:
+            raise RuntimeError("no api")
+        calls.append(("peak", index))
+        return 3 * GIB
+
+    namespace = types.SimpleNamespace(reset_peak_memory_stats=reset, max_memory_reserved=peak)
+    module = types.ModuleType("torch")
+    module.cuda = namespace  # type: ignore[attr-defined]
+    module.xpu = namespace  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", module)
+    return calls
+
+
+def test_measure_device_peak_with_fake_torch(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_torch(monkeypatch)
+    with measure_device_peak("cuda:1") as holder:
+        assert holder.peak_bytes is None
+    assert holder.peak_bytes == 3 * GIB
+    assert calls == [("reset", 1), ("peak", 1)]
+    with measure_device_peak("xpu") as xpu:
+        pass
+    assert xpu.peak_bytes == 3 * GIB
+
+
+def test_measure_device_peak_never_raises_and_skips_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_torch(monkeypatch, fail=True)
+    with measure_device_peak("cuda:0") as holder:
+        pass
+    assert holder.peak_bytes is None
+    calls = _fake_torch(monkeypatch)
+    with measure_device_peak("cpu") as cpu:
+        pass
+    assert cpu.peak_bytes is None
+    assert calls == []
+    monkeypatch.setitem(sys.modules, "torch", None)
+    with measure_device_peak("cuda:0") as missing:
+        pass
+    assert missing.peak_bytes is None
 
 
 @pytest.mark.parametrize("guard,requested", [("warn", "auto"), ("auto", "xpu:0")])

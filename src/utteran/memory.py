@@ -1,5 +1,19 @@
 """Memory budgets, peak models, calibration, and process-tree measurement.
 
+Two incomparable metrics exist and are never compared with each other:
+
+* ``process_working_set``: summed RSS/working set of the process tree (system RAM
+  view, tools/phase3d_memory.py). Every bundled default model is of this kind,
+  including the CUDA one.
+* ``device_allocator_peak``: the accelerator allocator peak
+  (``torch.<cuda|xpu>.max_memory_reserved``), comparable with CUDA/XPU capacity.
+
+A budget carries the metric it can be compared with (CUDA/XPU: allocator peak;
+CPU/Vulkan/OpenVINO: working set). A model of a different metric is reference
+only: the assessment is ``unknown`` and never blocks or retreats. ``impossible``
+requires a verified (>= CALIBRATION_MIN_POINTS) comparable model whose base
+exceeds the device capacity itself, not merely the currently free memory.
+
 Bundled models are deliberately conservative observations, not hardware guarantees.
 The XPU/CPU/whisper.cpp values come from one Intel Core Ultra 7 255H / Arc 140T
 machine and 25/50/100 minute concatenated audio measured during Phase 3d R-5.
@@ -11,7 +25,9 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import os
+import shutil
 import statistics
 import threading
 from collections.abc import Callable, Iterator
@@ -19,18 +35,20 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from utteran_paths import resolve_data_paths
 
 GIB = 1024**3
-CALIBRATION_SCHEMA_VERSION = 1
+CALIBRATION_SCHEMA_VERSION = 2
 CALIBRATION_MIN_POINTS = 3
 CALIBRATION_MIN_SPAN_MINUTES = 5.0
 DEFAULT_SAFETY_MARGINS = {"cuda": 0.10, "xpu": 0.30, "cpu": 0.20, "other": 0.20}
 
 MemoryStage = Literal["asr", "diarization"]
 MemoryStatus = Literal["safe", "danger", "impossible", "unknown"]
+MemoryMetric = Literal["process_working_set", "device_allocator_peak"]
+METRIC_MISMATCH_REASON = "推定値の指標が予算の指標と異なるため参考値です"
 
 
 @dataclass(frozen=True)
@@ -41,6 +59,11 @@ class PeakModel:
     gib_per_minute: float
     source: str
     sample_count: int
+    metric: MemoryMetric = "process_working_set"
+
+    @property
+    def verified(self) -> bool:
+        return self.sample_count >= CALIBRATION_MIN_POINTS
 
     def estimate_bytes(self, audio_minutes: float) -> int:
         return round((self.base_gib + self.gib_per_minute * max(audio_minutes, 0.0)) * GIB)
@@ -62,6 +85,8 @@ class MemoryReadings:
     system_available_bytes: int | None = None
     cuda_free_bytes: int | None = None
     xpu_limit_bytes: int | None = None
+    cuda_total_bytes: int | None = None
+    system_total_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +98,8 @@ class MemoryBudget:
     usable_bytes: int | None
     safety_margin: float
     source: str
+    metric: MemoryMetric = "process_working_set"
+    capacity_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +112,7 @@ class MemoryAssessment:
     budget: MemoryBudget
     model: PeakModel | None
     reason: str
+    comparable: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,6 +137,7 @@ class CalibrationPoint:
     audio_minutes: float
     peak_bytes: int
     measured_at: str
+    metric: MemoryMetric = "process_working_set"
 
 
 class ReadingProvider(Protocol):
@@ -144,8 +173,11 @@ def calculate_budget(
     observed = readings if readings is not None else (provider or read_memory)(device)
     raw: int | None
     source: str
+    capacity: int | None
+    metric: MemoryMetric = "process_working_set"
     if kind == "cuda":
         raw, source = observed.cuda_free_bytes, "cuda-free-vram"
+        capacity, metric = observed.cuda_total_bytes, "device_allocator_peak"
     elif kind == "xpu":
         values = [
             value
@@ -154,12 +186,14 @@ def calculate_budget(
         ]
         raw = min(values) if len(values) == 2 else None
         source = "min(xpu-limit,system-available)"
+        capacity, metric = observed.xpu_limit_bytes, "device_allocator_peak"
     elif kind in {"cpu", "vulkan", "openvino", "openvino_vulkan", "other"}:
         raw, source = observed.system_available_bytes, "system-available"
+        capacity = observed.system_total_bytes
     else:  # pragma: no cover - device_kind currently makes this unreachable
-        raw, source = None, "unknown"
+        raw, source, capacity = None, "unknown", None
     usable = None if raw is None else max(0, round(raw * (1.0 - margin)))
-    return MemoryBudget(kind, raw, usable, margin, source)
+    return MemoryBudget(kind, raw, usable, margin, source, metric, capacity)
 
 
 def assess_memory(
@@ -178,15 +212,39 @@ def assess_memory(
         return MemoryAssessment(
             "unknown", estimate, base, budget, model, "利用可能メモリを取得できません"
         )
+    if model.metric != budget.metric:
+        return MemoryAssessment(
+            "unknown", estimate, base, budget, model, METRIC_MISMATCH_REASON, False
+        )
+    if (
+        model.verified
+        and budget.capacity_bytes is not None
+        and base > round(budget.capacity_bytes * (1.0 - budget.safety_margin))
+    ):
+        return MemoryAssessment(
+            "impossible", estimate, base, budget, model, "基礎量がデバイス容量を超えます", True
+        )
     if base > budget.usable_bytes:
         return MemoryAssessment(
-            "impossible", estimate, base, budget, model, "基礎量がメモリ予算を超えます"
+            "danger",
+            estimate,
+            base,
+            budget,
+            model,
+            "基礎量が現在の空き容量を超えます。他の使用を解放してください",
+            True,
         )
     if estimate >= round(budget.usable_bytes * danger_ratio):
         return MemoryAssessment(
-            "danger", estimate, base, budget, model, "推定ピークがメモリ予算に近いか超えます"
+            "danger",
+            estimate,
+            base,
+            budget,
+            model,
+            "推定ピークがメモリ予算に近いか超えます",
+            True,
         )
-    return MemoryAssessment("safe", estimate, base, budget, model, "推定ピークは予算内です")
+    return MemoryAssessment("safe", estimate, base, budget, model, "推定ピークは予算内です", True)
 
 
 def plan_diarization_memory(
@@ -204,20 +262,21 @@ def plan_diarization_memory(
     if guard == "off":
         return MemoryDecision(requested_device, selected_device, selected_device, None)
     kind = device_kind(selected_device)
-    model = store.model("diarization", backend, kind)
     budget = calculate_budget(selected_device, safety_margin=safety_margin, provider=provider)
+    model = store.model("diarization", backend, kind, metric=budget.metric)
     assessment = assess_memory(model, audio_minutes, budget)
     may_retreat = (
         guard == "auto"
         and requested_device == "auto"
         and kind in {"cuda", "xpu"}
+        and assessment.comparable
         and assessment.status in {"danger", "impossible"}
     )
     if may_retreat:
-        cpu_model = store.model("diarization", backend, "cpu")
         cpu_budget = calculate_budget("cpu", safety_margin=safety_margin, provider=provider)
+        cpu_model = store.model("diarization", backend, "cpu", metric=cpu_budget.metric)
         cpu_assessment = assess_memory(cpu_model, audio_minutes, cpu_budget)
-        if cpu_assessment.status == "safe":
+        if cpu_assessment.comparable and cpu_assessment.status == "safe":
             return MemoryDecision(
                 requested_device,
                 selected_device,
@@ -242,26 +301,52 @@ def default_calibration_path() -> Path:
 
 
 class CalibrationStore:
-    """Persist content-free observations and produce robust local fits."""
+    """Persist content-free observations and produce robust local fits.
+
+    Schema 1 files (working-set only) are read as ``process_working_set`` points and
+    are backed up byte-for-byte before the first schema 2 write. Unknown or corrupt
+    files are never overwritten.
+    """
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or default_calibration_path()
 
-    def load(self) -> list[CalibrationPoint]:
+    def _read(self) -> tuple[list[CalibrationPoint], bool, int | None]:
+        """Return (points, writable, schema_version)."""
         if not self.path.is_file():
-            return []
+            return [], True, None
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
-            if payload.get("schema_version") != CALIBRATION_SCHEMA_VERSION:
-                return []
-            return [CalibrationPoint(**item) for item in payload.get("points", [])]
-        except (OSError, ValueError, TypeError):
-            return []
+            version = payload.get("schema_version")
+            raw_points = payload.get("points", [])
+            if version == CALIBRATION_SCHEMA_VERSION:
+                return [CalibrationPoint(**item) for item in raw_points], True, version
+            if version == 1:
+                return (
+                    [CalibrationPoint(**item, metric="process_working_set") for item in raw_points],
+                    True,
+                    1,
+                )
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return [], False, None
+
+    def load(self) -> list[CalibrationPoint]:
+        return self._read()[0]
 
     def add(self, point: CalibrationPoint) -> None:
-        points = self.load()
+        points, writable, version = self._read()
+        if not writable:
+            logging.getLogger(__name__).warning(
+                "キャリブレーションファイルが未知の形式または破損のため、上書きせず記録を省略します"
+            )
+            return
         points.append(point)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if version == 1:
+            backup = self.path.with_name(f"{self.path.stem}.schema1.json")
+            if not backup.exists():
+                shutil.copyfile(self.path, backup)
         payload = {
             "schema_version": CALIBRATION_SCHEMA_VERSION,
             "points": [asdict(p) for p in points],
@@ -281,6 +366,7 @@ class CalibrationStore:
         peak_bytes: int,
         *,
         measured_at: str | None = None,
+        metric: MemoryMetric = "process_working_set",
     ) -> CalibrationPoint:
         point = CalibrationPoint(
             stage=stage,
@@ -289,6 +375,7 @@ class CalibrationStore:
             audio_minutes=audio_minutes,
             peak_bytes=peak_bytes,
             measured_at=measured_at or datetime.now().astimezone().isoformat(),
+            metric=metric,
         )
         self.add(point)
         return point
@@ -300,17 +387,26 @@ class CalibrationStore:
         except FileNotFoundError:
             return False
 
-    def model(self, stage: MemoryStage, backend: str, kind: str) -> PeakModel | None:
+    def model(
+        self,
+        stage: MemoryStage,
+        backend: str,
+        kind: str,
+        metric: MemoryMetric = "process_working_set",
+    ) -> PeakModel | None:
         matching = [
             point
             for point in self.load()
-            if (point.stage, point.backend, point.device_kind) == (stage, backend, kind)
+            if (point.stage, point.backend, point.device_kind, point.metric)
+            == (stage, backend, kind, metric)
         ]
-        calibrated = fit_calibration(matching)
+        calibrated = fit_calibration(matching, metric)
         return calibrated or DEFAULT_MODELS.get((stage, backend, kind))
 
 
-def fit_calibration(points: list[CalibrationPoint]) -> PeakModel | None:
+def fit_calibration(
+    points: list[CalibrationPoint], metric: MemoryMetric = "process_working_set"
+) -> PeakModel | None:
     """Fit after MAD residual rejection; three points permit one residual check."""
     valid = [p for p in points if p.audio_minutes > 0 and p.peak_bytes > 0]
     if (
@@ -354,14 +450,16 @@ def fit_calibration(points: list[CalibrationPoint]) -> PeakModel | None:
         return None
     slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys, strict=True)) / denominator
     base = mean_y - slope * mean_x
-    return PeakModel(max(0.0, base), max(0.0, slope), "local-calibration", len(inliers))
+    return PeakModel(max(0.0, base), max(0.0, slope), "local-calibration", len(inliers), metric)
 
 
 def read_memory(device: str) -> MemoryReadings:
     """Best-effort readings. Unsupported APIs remain None, never 'enough'."""
     kind = device_kind(device)
     system_available = _system_available_memory()
+    system_total = _system_total_memory()
     cuda_free: int | None = None
+    cuda_total: int | None = None
     xpu_limit: int | None = None
     if kind in {"cuda", "xpu"}:
         try:
@@ -369,8 +467,8 @@ def read_memory(device: str) -> MemoryReadings:
 
             index = _device_index(device)
             if kind == "cuda":
-                free, _total = torch.cuda.mem_get_info(index)
-                cuda_free = int(free)
+                free, total = torch.cuda.mem_get_info(index)
+                cuda_free, cuda_total = int(free), int(total)
             else:
                 properties = torch.xpu.get_device_properties(index)
                 value = getattr(properties, "total_memory", None)
@@ -385,13 +483,13 @@ def read_memory(device: str) -> MemoryReadings:
             pass
         else:
             if kind == "cuda":
-                cuda_free = forced
+                cuda_free = cuda_total = forced
             elif kind == "xpu":
                 xpu_limit = forced
-                system_available = forced
+                system_available = system_total = forced
             else:
-                system_available = forced
-    return MemoryReadings(system_available, cuda_free, xpu_limit)
+                system_available = system_total = forced
+    return MemoryReadings(system_available, cuda_free, xpu_limit, cuda_total, system_total)
 
 
 def _device_index(device: str) -> int:
@@ -399,6 +497,14 @@ def _device_index(device: str) -> int:
 
 
 def _system_available_memory() -> int | None:
+    return _system_memory("available")
+
+
+def _system_total_memory() -> int | None:
+    return _system_memory("total")
+
+
+def _system_memory(which: Literal["available", "total"]) -> int | None:
     if os.name == "nt":
 
         class MemoryStatus(ctypes.Structure):
@@ -418,16 +524,14 @@ def _system_available_memory() -> int | None:
         status.dwLength = ctypes.sizeof(status)
         try:
             loader = vars(ctypes)["windll"]
-            return (
-                int(status.ullAvailPhys)
-                if loader.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
-                else None
-            )
+            if not loader.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return None
+            return int(status.ullAvailPhys if which == "available" else status.ullTotalPhys)
         except (AttributeError, OSError):
             return None
     try:
         for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
-            if line.startswith("MemAvailable:"):
+            if line.startswith("MemAvailable:" if which == "available" else "MemTotal:"):
                 return int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError):
         return None
@@ -473,6 +577,41 @@ def measure_peak(reader: Callable[[int], int | None] | None = None) -> Iterator[
         yield monitor
     finally:
         monitor.stop()
+
+
+@dataclass
+class DevicePeak:
+    """Accelerator allocator peak; None when it could not be measured."""
+
+    peak_bytes: int | None = None
+
+
+@contextmanager
+def measure_device_peak(device: str) -> Iterator[DevicePeak]:
+    """Measure torch allocator peak (reserved) for cuda:N/xpu:N; never raises."""
+    holder = DevicePeak()
+    kind = device_kind(device)
+    api: Any = None
+    index = 0
+    if kind in {"cuda", "xpu"}:
+        try:
+            import torch
+
+            index = _device_index(device)
+            candidate = getattr(torch, kind)
+            candidate.reset_peak_memory_stats(index)
+            api = candidate
+        except Exception:
+            api = None
+    try:
+        yield holder
+    finally:
+        if api is not None:
+            try:
+                value = int(api.max_memory_reserved(index))
+                holder.peak_bytes = value if value > 0 else None
+            except Exception:
+                holder.peak_bytes = None
 
 
 def read_process_tree_memory(pid: int) -> int | None:

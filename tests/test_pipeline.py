@@ -366,3 +366,93 @@ def test_interrupted_stage_resumes_after_last_completed_stage(
     resumed = run_pipeline(input_path, config, asr_backend=backend)
 
     assert resumed.executed_stages == ("asr", "diarization", "merge", "export")
+
+
+class CudaDiarization(FakeDiarization):
+    def load(self, model_id: str, device: str) -> None:
+        super().load(model_id, device)
+        self.device = device
+
+    def diarize(
+        self,
+        audio_path: Path,
+        options: DiarizationOptions,
+        progress: ProgressCallback | None = None,
+        cancel: CancelToken | None = None,
+    ) -> DiarizationResult:
+        result = super().diarize(audio_path, options, progress, cancel)
+        result.device = self.device
+        return result
+
+
+def _install_fake_cuda_torch(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    gib = 1024**3
+    cuda = types.SimpleNamespace(
+        mem_get_info=lambda _index: (8 * gib, 8 * gib),
+        reset_peak_memory_stats=lambda _index: None,
+        max_memory_reserved=lambda _index: 3 * gib,
+    )
+    module = types.ModuleType("torch")
+    module.cuda = cuda  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", module)
+
+
+@pytest.mark.parametrize("guard", ["auto", "warn"])
+def test_cuda_run_with_fully_free_vram_is_not_blocked_and_records_device_peak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, guard: str
+) -> None:
+    input_path = tmp_path / "meeting.wav"
+    input_path.write_bytes(b"input")
+    config = Config.model_validate(
+        {
+            "general": {"output_dir": tmp_path / "output", "job_dir": tmp_path / "jobs"},
+            "diarization": {"device": "cuda:0", "memory_guard": guard},
+            "output": {"formats": ["json"]},
+        }
+    )
+    _install_fake_cuda_torch(monkeypatch)
+    monkeypatch.setattr("utteran.pipeline.normalize_audio", valid_fake_normalize)
+    store = CalibrationStore(tmp_path / "memory.json")
+
+    outcome = run_pipeline(
+        input_path,
+        config,
+        token_provider=FakeTokenProvider(),
+        asr_backend=FakeASR(),
+        diarization_backend=CudaDiarization(),
+        calibration_store=store,
+    )
+
+    assert outcome.result.diarization is not None
+    memory = outcome.result.diarization.memory
+    assert memory is not None
+    assert memory["oom_retry"] is False
+    assert memory["peak_device_bytes"] == 3 * 1024**3
+    assert memory["peak_device_metric"] == "device_allocator_peak"
+    assert "peak_working_set_bytes" in memory
+    points = [p for p in store.load() if p.stage == "diarization"]
+    assert {p.metric for p in points} == {"process_working_set", "device_allocator_peak"}
+    device_points = [p for p in points if p.metric == "device_allocator_peak"]
+    assert len(device_points) == 1
+    assert device_points[0].device_kind == "cuda"
+    assert device_points[0].peak_bytes == 3 * 1024**3
+
+
+def test_impossible_raises_in_auto_but_only_warns_in_warn(tmp_path: Path) -> None:
+    from utteran.errors import MemoryBudgetError
+    from utteran.memory import MemoryAssessment, MemoryBudget, MemoryDecision, PeakModel
+    from utteran.pipeline import _report_memory_decision
+
+    budget = MemoryBudget("cuda", 1, 1, 0.1, "cuda-free-vram", "device_allocator_peak", 1)
+    model = PeakModel(8.0, 0.0, "local-calibration", 3, "device_allocator_peak")
+    assessment = MemoryAssessment("impossible", 1, 1, budget, model, "r", True)
+    decision = MemoryDecision("cuda:0", "cuda:0", "cuda:0", assessment)
+    with pytest.raises(MemoryBudgetError, match="memory_guard=auto"):
+        _report_memory_decision(decision, "auto", None)
+    events: list[ProgressEvent] = []
+    _report_memory_decision(decision, "warn", events.append)
+    assert len(events) == 1
+    assert "memory_guard=warn" in events[0].message

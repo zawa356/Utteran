@@ -107,6 +107,8 @@ from utteran.memory import (
     CALIBRATION_MIN_SPAN_MINUTES,
     DEFAULT_MODELS,
     CalibrationStore,
+    MemoryMetric,
+    MemoryStage,
 )
 from utteran.models.catalog import ModelEntry, get_model
 from utteran.models.manager import ModelManager, ModelStatus
@@ -186,19 +188,25 @@ def memory_show_command() -> None:
     """Show bundled/local peak models without exposing media identifiers."""
     store = CalibrationStore()
     points = store.load()
-    table = Table("stage", "backend/device", "base", "slope", "source", "saved/model points")
-    keys = set(DEFAULT_MODELS) | {(p.stage, p.backend, p.device_kind) for p in points}
-    for stage, backend, kind in sorted(keys):
-        model = store.model(stage, backend, kind)
+    table = Table(
+        "stage", "backend/device", "metric", "base", "slope", "source", "saved/model points"
+    )
+    keys: set[tuple[MemoryStage, str, str, MemoryMetric]] = {
+        (*key, "process_working_set") for key in DEFAULT_MODELS
+    } | {(p.stage, p.backend, p.device_kind, p.metric) for p in points}
+    for stage, backend, kind, metric in sorted(keys):
+        model = store.model(stage, backend, kind, metric=metric)
         if model is None:
             continue
         saved = sum(
-            (point.stage, point.backend, point.device_kind) == (stage, backend, kind)
+            (point.stage, point.backend, point.device_kind, point.metric)
+            == (stage, backend, kind, metric)
             for point in points
         )
         table.add_row(
             stage,
             f"{backend}/{kind}",
+            model.metric,
             f"{model.base_gib:.3f} GiB",
             f"{model.gib_per_minute:.6f} GiB/min",
             model.source,

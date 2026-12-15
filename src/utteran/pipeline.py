@@ -35,6 +35,8 @@ from utteran.memory import (
     CalibrationStore,
     MemoryAssessment,
     MemoryDecision,
+    device_kind,
+    measure_device_peak,
     measure_peak,
     plan_diarization_memory,
 )
@@ -657,6 +659,7 @@ def _transcribe_asr_measured(
             result.device,
             minutes,
             monitor.peak_bytes,
+            metric="process_working_set",
         )
     return result
 
@@ -698,7 +701,7 @@ def _diarize_with_memory_guard(
         }
     )
     try:
-        result, peak = _run_diarization_attempt(
+        result, peak, device_peak = _run_diarization_attempt(
             pool, effective, audio_path, progress, cancel, calibration_store, minutes
         )
         oom_retry = False
@@ -728,7 +731,7 @@ def _diarize_with_memory_guard(
             )
         pool.reset_diarization()
         effective.diarization.device = "cpu"
-        result, peak = _run_diarization_attempt(
+        result, peak, device_peak = _run_diarization_attempt(
             pool,
             effective,
             audio_path,
@@ -754,6 +757,8 @@ def _diarize_with_memory_guard(
         "fallback": fallback,
         "oom_retry": oom_retry,
         "peak_working_set_bytes": peak,
+        "peak_device_bytes": device_peak,
+        "peak_device_metric": None if device_peak is None else "device_allocator_peak",
     }
     return result
 
@@ -768,15 +773,38 @@ def _run_diarization_attempt(
     minutes: float,
     *,
     record_calibration: bool = True,
-) -> tuple[DiarizationResult, int | None]:
-    with measure_peak() as monitor:
+) -> tuple[DiarizationResult, int | None, int | None]:
+    used_device = config.diarization.device
+    with measure_peak() as monitor, measure_device_peak(used_device) as device_monitor:
         result = pool.diarization(config).diarize(
             audio_path, _diarization_options(config), progress, cancel
         )
     peak = monitor.peak_bytes
-    if record_calibration and peak is not None and minutes > 0:
-        calibration_store.record("diarization", result.backend, result.device, minutes, peak)
-    return result, peak
+    device_peak = device_monitor.peak_bytes
+    # The backend may report a resolved device with an index (e.g. "cuda:1"); the peak
+    # is only attributed to a device kind, so a kind mismatch discards the device peak.
+    if device_kind(result.device) != device_kind(used_device):
+        device_peak = None
+    if record_calibration and minutes > 0:
+        if peak is not None:
+            calibration_store.record(
+                "diarization",
+                result.backend,
+                result.device,
+                minutes,
+                peak,
+                metric="process_working_set",
+            )
+        if device_peak is not None and device_kind(result.device) in {"cuda", "xpu"}:
+            calibration_store.record(
+                "diarization",
+                result.backend,
+                result.device,
+                minutes,
+                device_peak,
+                metric="device_allocator_peak",
+            )
+    return result, peak, device_peak
 
 
 def _resolve_diarization_device(config: Config, pool: BackendPool) -> str:
@@ -806,13 +834,13 @@ def _report_memory_decision(
         if progress is not None:
             progress(ProgressEvent("diarization", 0.0, None, message, event_type="warning"))
         return
-    if assessment.status == "impossible":
+    if assessment.status == "impossible" and guard == "auto":
         raise MemoryBudgetError(
-            f"話者分離を開始できません: {detail}。"
+            f"話者分離を開始できません (memory_guard={guard}): {detail}。"
             "CPUなどメモリ効率のよいdeviceへ切り替える、--no-diarizationで話者分離を省略する、"
             "または音声を短いファイルへ分けてください。"
         )
-    if assessment.status in {"danger", "unknown"}:
+    if assessment.status in {"danger", "unknown", "impossible"}:
         message = f"話者分離メモリ警告 (memory_guard={guard}): {detail}"
         logging.getLogger(__name__).warning(message)
         if progress is not None:
@@ -830,7 +858,10 @@ def _format_assessment(assessment: MemoryAssessment) -> str:
         if assessment.budget.usable_bytes is None
         else f"{assessment.budget.usable_bytes / GIB:.2f} GiB"
     )
-    return f"判定={assessment.status}, 推定={estimate}, 予算={budget}, 理由={assessment.reason}"
+    return (
+        f"判定={assessment.status}, 推定={estimate}, 予算={budget}, "
+        f"指標={assessment.budget.metric}, 理由={assessment.reason}"
+    )
 
 
 def _assessment_dict(assessment: MemoryAssessment | None) -> dict[str, object] | None:
@@ -843,6 +874,10 @@ def _assessment_dict(assessment: MemoryAssessment | None) -> dict[str, object] |
         "budget_bytes": assessment.budget.usable_bytes,
         "safety_margin": assessment.budget.safety_margin,
         "budget_source": assessment.budget.source,
+        "budget_metric": assessment.budget.metric,
+        "capacity_bytes": assessment.budget.capacity_bytes,
+        "comparable": assessment.comparable,
+        "model_metric": None if assessment.model is None else assessment.model.metric,
         "model_source": None if assessment.model is None else assessment.model.source,
         "reason": assessment.reason,
     }
