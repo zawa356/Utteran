@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 from utteran.asr.base import ASRBackend
 from utteran.devices import (
+    attest_cuda_identities,
     preload_ctranslate2_cuda_libraries,
     register_cuda_dll_directories,
     select_faster_whisper_device,
@@ -63,10 +64,12 @@ class FasterWhisperBackend(ASRBackend):
             with suppress_torch_import():
                 import ctranslate2
 
-            for index in range(ctranslate2.get_cuda_device_count()):
-                devices.append(
-                    DeviceInfo(id=f"cuda:{index}", kind="cuda", name=f"NVIDIA CUDA {index}")
-                )
+            count = int(ctranslate2.get_cuda_device_count())
+            # Names only when every ordinal is attested by UUID in this process (H2C-ADD-02).
+            attested = attest_cuda_identities(count)
+            for index in range(count):
+                name = attested[index][0] if attested is not None else f"NVIDIA CUDA {index}"
+                devices.append(DeviceInfo(id=f"cuda:{index}", kind="cuda", name=name))
         except Exception:
             pass
         return devices

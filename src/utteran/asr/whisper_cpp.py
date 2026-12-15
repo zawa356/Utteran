@@ -515,6 +515,9 @@ def build_command(
     if variant == "cpu":
         command.append("--no-gpu")
     elif variant in {"vulkan", "openvino_vulkan"}:
+        # ggml's Vulkan device 0, not a chosen physical GPU: there is no Vulkan index setting
+        # and, with several Vulkan GPUs, diagnostics never name one (H2C-ADD-02). The private
+        # path additionally requires one GPU whose name matches the adapter.
         command.extend(["--device", "0"])
     if options.word_timestamps:
         preset = entry.dtw_preset if settings.dtw == "auto" else settings.dtw

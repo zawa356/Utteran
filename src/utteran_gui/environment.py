@@ -283,6 +283,7 @@ def derive_options(
                 faster_devices.append(
                     {"id": f"cuda:{index}", "label": str(device.get("name") or f"CUDA {index}")}
                 )
+        _disambiguate_labels(faster_devices)
     if (
         backend_flags.get("faster-whisper") is True
         and faster_devices
@@ -370,6 +371,7 @@ def derive_options(
                             "label": str(device.get("name") or f"{kind.upper()} {index}"),
                         }
                     )
+        _disambiguate_labels(diarization_devices)
     if backend_flags.get("pyannote") is True and diarization_devices and by_backend.get("pyannote"):
         diarization.append(
             {
@@ -447,6 +449,14 @@ def _read_openvino_models(cli: CliAdapter, profile: str, errors: list[str]) -> l
     except _CLI_FAILURES as exc:
         errors.append(mask_secrets(str(exc)))
         return []
+
+
+def _disambiguate_labels(devices: list[dict[str, str]]) -> None:
+    """Same-name GPUs stay distinguishable: repeated labels get their ordinal appended."""
+    labels = [item["label"] for item in devices]
+    for item in devices:
+        if labels.count(item["label"]) > 1:
+            item["label"] = f"{item['label']} ({item['id']})"
 
 
 def _dict(value: object) -> dict[str, Any]:

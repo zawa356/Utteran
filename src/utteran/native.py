@@ -206,21 +206,51 @@ def probe_vulkan_runtime(
     runner: ProcessRunner | None = None,
 ) -> tuple[PrerequisiteCheck, str | None]:
     """Check whether a Vulkan device is usable at runtime, and its name."""
+    check, device, _count = probe_vulkan_runtime_devices(runner)
+    return check, device
+
+
+def probe_vulkan_runtime_devices(
+    runner: ProcessRunner | None = None,
+) -> tuple[PrerequisiteCheck, str | None, int | None]:
+    """Vulkan runtime check, display label and number of non-CPU Vulkan devices.
+
+    vulkaninfo's order is not tied to any GPU selection and whisper.cpp is always given
+    ggml's ``--device 0``. With exactly one Vulkan GPU the label is its name; with more,
+    no specific GPU is claimed (H2C-ADD-02) because device 0 is not attested to any of them.
+    Software (CPU-type) Vulkan devices are not counted.
+    """
     executable = shutil.which("vulkaninfo") or shutil.which("vulkaninfo.exe")
     if executable is None:
-        return PrerequisiteCheck(False, "vulkaninfo が見つかりません。"), None
+        return PrerequisiteCheck(False, "vulkaninfo が見つかりません。"), None, None
     result = (runner or ProcessRunner()).run([executable, "--summary"], timeout=15)
     if result.returncode != 0:
         return (
             PrerequisiteCheck(False, f"vulkaninfo が失敗しました (exit={result.returncode})"),
             None,
+            None,
         )
-    device = None
+    names: list[str] = []
+    cpu_type: list[bool] = []
     for line in result.stdout.splitlines():
-        if "deviceName" in line and "=" in line:
-            device = line.split("=", 1)[1].strip()
-            break
-    return PrerequisiteCheck(True), device
+        key, separator, value = line.partition("=")
+        if not separator:
+            continue
+        key = key.strip()
+        if key == "deviceName":
+            names.append(value.strip())
+            cpu_type.append(False)
+        elif key == "deviceType" and cpu_type:
+            cpu_type[-1] = value.strip().upper().endswith("TYPE_CPU")
+    gpus = [name for name, is_cpu in zip(names, cpu_type, strict=True) if not is_cpu]
+    if not names:
+        return PrerequisiteCheck(True), None, 0
+    if len(gpus) == 1:
+        return PrerequisiteCheck(True), gpus[0], 1
+    if not gpus:
+        # Only software devices: keep the historical first-name report, never a GPU claim.
+        return PrerequisiteCheck(True), names[0], 0
+    return PrerequisiteCheck(True), f"Vulkan GPU 0 (個体未確認, {len(gpus)}台検出)", len(gpus)
 
 
 def probe_openvino_gpu() -> tuple[PrerequisiteCheck, str | None]:

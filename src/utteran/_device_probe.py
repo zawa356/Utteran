@@ -37,6 +37,16 @@ def _ctranslate2_cpu() -> dict[str, object]:
     }
 
 
+def _identities(count: int) -> list[dict[str, object]] | None:
+    """Ordinal identities attested by UUID in this probe process; UUIDs never leave it."""
+    from utteran.devices import attest_cuda_identities
+
+    attested = attest_cuda_identities(count)
+    if attested is None:
+        return None
+    return [{"name": name, "memory_bytes": memory} for name, memory in attested]
+
+
 def _ctranslate2_cuda_count() -> dict[str, object]:
     from utteran.devices import suppress_torch_import
 
@@ -44,9 +54,11 @@ def _ctranslate2_cuda_count() -> dict[str, object]:
     with suppress_torch_import():
         import ctranslate2
 
+    count = int(ctranslate2.get_cuda_device_count())
     return {
         "version": str(getattr(ctranslate2, "__version__", "unknown")),
-        "count": int(ctranslate2.get_cuda_device_count()),
+        "count": count,
+        "identities": _identities(count),
     }
 
 
@@ -97,6 +109,14 @@ def _torch(kind: str) -> dict[str, object]:
                         "error": _error(exc),
                     }
                 )
+    if kind == "cuda" and devices:
+        # torch names its own ordinals, but only a UUID join proves which physical GPU each
+        # one is; on success the attested name/memory replace torch's (H2C-ADD-02).
+        attested = _identities(len(devices))
+        if attested is not None:
+            for device, identity in zip(devices, attested, strict=True):
+                if device["usable"] is True:
+                    device.update(identity, identity_verified=True)
     return {
         "version": str(getattr(torch, "__version__", "unknown")),
         "devices": devices,
@@ -116,15 +136,16 @@ def _onnxruntime() -> dict[str, object]:
 
 
 def _vulkan() -> dict[str, object]:
-    from utteran.native import probe_glslc, probe_vulkan_runtime
+    from utteran.native import probe_glslc, probe_vulkan_runtime_devices
 
     build = probe_glslc()
-    runtime, device = probe_vulkan_runtime()
+    runtime, device, count = probe_vulkan_runtime_devices()
     return {
         "build_available": build.available,
         "build_error": None if build.available else build.detail,
         "runtime_available": runtime.available,
         "runtime_device": device,
+        "runtime_device_count": count,
         "runtime_error": None if runtime.available else runtime.detail,
     }
 
