@@ -15,6 +15,7 @@ from utteran.asr.base import ASRBackend
 from utteran.asr.registry import create_asr_backend, validate_asr_configuration
 from utteran.audio import normalize_audio
 from utteran.config import Config, TokenProvider, default_token_provider
+from utteran.devices import verify_expected_cuda_identity
 from utteran.diagnostics import diagnostics_enabled, record_diagnostic
 from utteran.diarization.base import DiarizationBackend
 from utteran.diarization.registry import (
@@ -92,6 +93,8 @@ class BackendPool:
             self._asr.unload()
             self._asr = None
         self._asr = self._asr or create_asr_backend(config.asr.backend, config)
+        # P1-2: a GUI-bound GPU identity is re-checked in this process before the load.
+        verify_expected_cuda_identity("asr", config.asr.device)
         self._asr.load(config.asr.model, config.asr.device, config.asr.compute_type)
         self._asr_key = key
         logging.getLogger(__name__).info("ASRバックエンドをロード: %s/%s/%s/%s", *key)
@@ -120,6 +123,7 @@ class BackendPool:
         self._diarization = self._diarization or create_diarization_backend(
             config.diarization.backend, self._token_provider
         )
+        verify_expected_cuda_identity("diarization", config.diarization.device)
         self._diarization.load(config.diarization.model, config.diarization.device)
         self._diarization_key = key
         logging.getLogger(__name__).info("話者分離バックエンドをロード: %s/%s/%s", *key)

@@ -39,12 +39,16 @@ def _ctranslate2_cpu() -> dict[str, object]:
 
 def _identities(count: int) -> list[dict[str, object]] | None:
     """Ordinal identities attested by UUID in this probe process; UUIDs never leave it."""
-    from utteran.devices import attest_cuda_identities
+    from utteran.devices import attest_cuda_identities_with_digests
 
-    attested = attest_cuda_identities(count)
+    attested = attest_cuda_identities_with_digests(count)
     if attested is None:
         return None
-    return [{"name": name, "memory_bytes": memory} for name, memory in attested]
+    # P1-2: only the private digest of each UUID leaves this process, never the UUID.
+    return [
+        {"name": name, "memory_bytes": memory, "identity_digest": digest}
+        for name, memory, digest in attested
+    ]
 
 
 def _ctranslate2_cuda_count() -> dict[str, object]:
