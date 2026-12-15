@@ -137,3 +137,57 @@ P2-1修正の独立レビュー（読取専用のサブエージェント1体）
 ## 後続への引継ぎ
 
 #100 UX-021（P1）の真の初回SetupはH3で扱う。1回の明示操作を設計する際は、初回の判定、先行ジョブが存在しないことの確認、queue revisionと承認／冪等性、単一heavy枠の保護を同じ制御境界で検討する。共有キューに既存ジョブがある場合は明示再開が必要。
+
+## H2-C 限定修正（2026-12-15）
+
+[正式実装指示（Claude Code改訂版）](https://github.com/zawa356/Utteran/issues/104#issuecomment-7723141550)に基づく。固定基点は #107 `384a01cff0ece4138f7f1747909e5cc64793e2ad`。版は0.1.74のままで、#107に集約する。根拠は[12/8 H2-Bレビュー残件](https://github.com/zawa356/Utteran/issues/104#issuecomment-7510342058)、[12/14追加指摘](https://github.com/zawa356/Utteran/issues/104#issuecomment-7691009534)、[実測追補](https://github.com/zawa356/Utteran/issues/104#issuecomment-7696733881)。以上の各節の記録は当時のもので、書き換えていない。
+
+### 設計判断
+
+| ID | 判断 | 契約・互換性 |
+|---|---|---|
+| ADD-01 メモリ | 指標を2種類に分けた。`process_working_set`（プロセスツリーのRSS／working set、RAMの観点）と `device_allocator_peak`（`torch.<cuda\|xpu>.max_memory_reserved`）。予算の指標は、CUDA/XPUが `device_allocator_peak`、CPU/Vulkan/OpenVINOが `process_working_set`。同梱の既定値（CUDA 7.31 GiBを含む）はすべてworking setで、数値は変えていない。CUDA/XPU予算とは比較しない（`unknown`・参考値・警告のみ）。`impossible` には次の3条件をすべて求める。指標が一致すること、その機械の局所校正が3点以上あること、基礎量がデバイスの**容量**（空き容量ではない）×(1−安全率)を超えること。空き容量だけを超える場合は `danger`。auto退避は、選択deviceとCPUの両方が比較可能な場合に限る。`warn` は拒否しない。`off` は推定の事前判定だけを止める。runtime OOMのCPU再試行（auto device限定・明示deviceなし）は変更なし | 校正ファイルschema 2（各点に `metric`）。schema 1は `process_working_set` として読み、最初の書込前に `<stem>.schema1.json` へバイト単位でバックアップする。未知schema、壊れたファイル、指標不明の点を含むファイルは上書きしない。校正の書込失敗でジョブは失敗しない。`result.memory` に `peak_device_bytes`／`peak_device_metric`、`assessment` に指標・容量・比較可否を追加（追加のみ） |
+| ADD-02 GPU個体 | CUDAの序数は既定（FASTEST_FIRST）のまま。`CUDA_DEVICE_ORDER` 等を親・子・他profileに設定しない。probe子（実行runtimeと同じプロセス・環境）で `cuDeviceGetUuid` を使って序数→UUIDを求め、NVML snapshotとUUIDで結合する。全序数が別々のUUIDで、snapshotに1回ずつ現れる場合だけ名称と容量を `identity_verified=true` にする。それ以外はCT2が従来の「NVIDIA CUDA n」・容量不明、torchは自身の名称で未確認。UUIDはprobe子の外に出さない | `AcceleratorDevice.identity_verified`、`VulkanReport.runtime_device_count`／`runtime_device_unambiguous`（追加のみ）。probe cache schema 2。キーに `CUDA_VISIBLE_DEVICES`・`CUDA_DEVICE_ORDER`・`GGML_VK_VISIBLE_DEVICES`・`ZE_AFFINITY_MASK`・`ONEAPI_DEVICE_SELECTOR` のdigestとNVMLの有無を含める。旧cacheは破棄。旧来の推測関数 `_nvidia_metadata` を削除 |
+| ADD-02 Vulkan | 設定にVulkan序数はない。legacyの `--device 0` はggmlのdevice 0で、選択された物理GPUを意味しない。vulkaninfoをGPUブロック単位で解析し（`deviceType` は `deviceName` より前に出る）、ソフトウェア（CPU型）を除いて2台以上なら特定GPUの名称を表示しない。名前のないdeviceがあれば不明。private経路（1台・identity照合）とIntel単一GPUの成功経路は変更なし | 表示名のみ |
+| 12/8 Setup | 子孫の終了を証明できない全経路で `ChildUnconfirmed(descendants_unverified=True)` とした。対象は、直接子が生存中のreader failure・監視例外・起動未確認・on_spawn失敗、直接子の消失後もPOSIXのグループが空でない場合、Windows（子ごとの証明手段がない）。再起動後も直接PIDの消失だけでは枠を解放しない（`recovery_launch_unconfirmed`） | 永続側の既存理由コードのまま |
+| 12/8 stage | 試行ごとに `stage_outcome`（audio/asr/diarization = executed・reused・rerun_after_load_failure・disabled・not_reached・failed・unobservable）を `finally` で1件記録する。ASRの再利用は読込成功後だけskip報告とし、読込失敗後の実再実行と区別する。diarization有効時に読込が失敗した場合も再実行する。開始前の取消は `not_reached`。キャッシュのhash・再利用方針は変えない | B3診断の新kind（下記wire revision 2） |
+| 12/8 pyannote | `diarization_device` に次を記録する。要求・選択の種類と序数、auto時のCPU退避、`pipeline.to` の完了、offline検証（passed/failed/not_run）、推論（not_started〜completed/failed/cancelled）、選択序数のallocator peak（リセットしない）、自由度警告の件数。`kernel_execution` は常に `unknown` で、配置やメモリは状況証拠にすぎない | 同上 |
+| VAD・FFmpeg | VADの最小発話／無音は設定がなく、ライブラリ・バイナリの既定値は観測できないため `unknown`（None）。FFmpegは起動時のOSErrorを `launch_error`（not_found/permission/other）、出力が空の場合を `output_empty` とする。非ゼロ終了は従来どおり `decode_failed` で、原因は断定しない | ffmpeg kindに省略可能な2項目 |
+| ログ欠損 | ジョブのログフォルダ照会は、現在のフォルダ、データroot既定、インストール既定の順にサーバー側の候補を探す。Workerの記録がある候補を優先する。見つからない理由を `found`・`log_in_other_location`・`expired`・`not_recorded`・`unknown` の固定値で返す。期限切れは現在のフォルダ自身の記録範囲だけで判定し、読めないログファイルがあれば `unknown`。回転中の読取障害は1回だけ再試行する。パスは返さない | `/jobs/{id}/log-folder` 応答に `reason` を追加（schema_version 1のまま、追加のみ）。Vue側は閉じた列挙として検証し、欠落は `unknown` |
+
+**診断wire revision。** Workerの親は `UTTERAN_WORKER_DIAGNOSTICS=2` を通知する。Workerは "1" のとき従来kindだけを送り、ffmpegも従来の形（新項目を含めない）にする。"2" で新kindを送る。旧GUI＋新profileで `malformed_message` にならないことを試験で確認した。新GUI＋旧profileでは旧Workerが "1" しか受け付けないため、Worker診断は出ない（成功・失敗の処理自体は変わらない）。Setupのsmoke traceも新kindを含み得るため、`DIAGNOSTICS_REVISION`（`smoke.py`／`setup_trace.py`／`tools/check_runtime_origin.py`）を5に上げた。H6の起動元確認では revision 5 を確認する。
+
+### 試験と検証
+
+- 担当別の回帰（修正前FAIL→修正後PASSを確認したもの）。
+  - メモリ：8 GiB全空き＋既定7.31（0.235秒／60分／139分）、5.38 GiB予算、局所校正による容量超過、空き容量だけの超過、未検証の比較可能モデル、同梱既定は検証済みにならない、指標別fit、schema 1の保全とバックアップ、未知／破損／指標不明ファイルを上書きしない、guard auto/warn/off、明示／auto、OOM再試行、選択序数の予算、校正書込失敗。
+  - GPU：序数逆転（1050/1070 Ti）、同名GPU、UUID不明／重複／例外、明示0/1・auto、環境変数5種とNVMLの有無によるcache失効、Vulkan 2台・1台・型順序・名前なし、公開面にUUID/PCIなし。
+  - Setup：生存中のreader failure、on_spawn、直接子の消失＋実子孫の残存＋再起動回復、対照（空グループ）。Windows専用の実孫Job Object試験 `test_supervisor_shutdown_terminates_a_real_grandchild` を追加（Linuxではskip、Windows CIで実行）。
+  - stage：executed/reused/disabled/failed/not_reached/unobservable、読込失敗後の再実行、開始前の取消。
+  - pyannote：検証・推論・peak・警告件数（失敗時も再発行）。FFmpeg：起動エラー分類、空出力、終了後のOSError。
+  - ログ：別フォルダ、Worker記録の優先、期限切れ、未記録、不明、読取不能、再試行。
+  - wire：revision 1のffmpegの形、kindの通知。
+- サブエージェントによる独立レビュー（読取専用4体）。対象は silent-failure、試験網羅、型設計、統合・互換・機密。確認済みの指摘は修正済み。主なもの：revision 1の親に対するffmpeg項目の互換性、pyannote peakが現在のdevice（0）を読んでいた問題と内側でリセットしていた問題、vulkaninfoの型の対応ずれ、ログ理由の判定に複数フォルダの記録を混ぜていた問題、同梱既定値が「検証済み」になる問題。
+- CIの最終結果、HEAD、件数は #107 の本文・コメントに記録する。
+
+### ADD-04（pyannote自由度警告、調査記録）
+
+uv.lockの `pyannote-audio` 4.0.7 のsdistを読取専用で確認した（venvへは導入していない）。`StatsPool.forward` は `weights is None` の場合に `std(correction=1)` を使う。1フレームでは分母が0になり、NaNと「degrees of freedom <= 0」の警告が出る（torchの仕様から判断、torchは未導入のため未実行）。重み付きの経路は分母に `1e-8` を加えるため、NaNにならない。話者分離のembedding経路（WeSpeaker ResNet）は常にマスクを重みとして渡すため、NaN分岐には通常到達しないとみられる。観測された警告の発生源は未確定。下流では `clustering.py` がNaNを含むembeddingを除外し、`speaker_diarization.py` がmaskに `nan_to_num` を適用している。実害の根拠は見つからなかった。修正、警告抑制、上流改変は行わず、件数だけを `diarization_device.dof_warnings` に記録する。H6で短尺・短区間の実ジョブの件数と出力を確認する。
+
+### ADD-03・H1-02・残件（H6へ引継ぎ）
+
+- **ADD-03**：12/14のCLI 19件、15.40 h、ASR加重19.23倍、話者分離加重26.30倍、3334.741秒の音声のASRが101.44秒、という記録を比較基準として保存する。物理GPUは未確定、精度は未評価。H2-Cの合格条件ではない。Arc 140Tとの公平な比較は、同一の非機密音声、同等のモデル・精度・設定、実推論（再利用を除く）、warm/coldの区別、実GPU、各stageの時間・メモリで行う。
+- **H1-02**：12/1のIntel Vulkan marker欠落は、既存証拠と現候補の静的比較では具体的な原因を立証できなかった。経路証明は緩和していない。今回のVulkan device 0表示の修正とは別の問題として扱う。H6で再発を確認する。
+- **未対応で残すもの**：
+  - 保存済みの選択を物理identityに固定することはしない。選択は同一プロセス・同一環境の序数のまま。v1は序数0だけで、B4は複数GPUを拒否する。
+  - CT2のattestationは `cuDeviceGetUuid` に依存する。Windowsのprobe子でこれが失敗した場合は不明表示になる。
+  - 最初の局所校正が3点に達するまで、CUDA/XPUの事前判定は警告だけで、保護はruntime OOM処理に依存する。
+  - 旧profileがデータrootを共有している場合、schema 2の校正ファイルを空として読み、schema 1で書き直し得る（参考データのみ）。
+  - 新GUI＋旧profileではWorker診断が出ない。
+  - `DiarizationDeviceDiagnostic` に項目間の整合検査はない。
+  - Windowsのログ回転とファイル共有、実孫Job Objectの実機挙動は合成またはCIのみ。
+- **H6手順（追加分）**：
+  - 8 GB級NVIDIA（例：1050と1070 Tiの2枚）で、通常guardのGUI／CLIを確認する。`utteran devices --refresh` で、CT2とtorchの名称・容量が序数ごとに一致し、`identity_verified=true` であること。`CUDA_VISIBLE_DEVICES=1` と `CUDA_DEVICE_ORDER=PCI_BUS_ID` のそれぞれで再probe（cache hitなし）になり、名称が正しいこと。
+  - ASR／話者分離を個別に明示したGPU選択と、`nvidia-smi --query-gpu=index,name,pci.bus_id,memory.used --format=csv -l 1` による実使用GPUの照合。
+  - 予算と `peak_device_bytes`、局所校正3点後の判定。短尺／長尺。隔離rootでの実OOMと回収。
+  - Intel Vulkan/XPUの単一GPUが従来どおり動くこと、`diarization_device` のXPU証拠、ログフォルダ導線と `reason` の表示、起動元確認の revision 5。

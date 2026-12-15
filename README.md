@@ -526,11 +526,16 @@ pyannoteのメモリは固定的な基礎量が大きく、音声を短くして
 CUDAはGTX 1070 Tiの139分1点（7.31 GiB）だけで、傾向を推定できません。いずれも保証値ではなく、
 他のhardware、driver、model、同時実行processでは外れます。
 
-既定の`memory_guard = "auto"`は、CUDAなら空き専用VRAM、XPUならGPU上限と空きsystem RAMの
-小さい方、CPUなら空きsystem RAMから安全率を差し引きます。推定が予算に近い場合、deviceも
-`auto`なら安全と確認できたCPUへ退避します。明示deviceは変更せず警告し、基礎量すら入らない
-場合は処理前に停止します。取得APIが使えない場合は「不明」と警告し、十分とはみなしません。
-実行中のOOMもautoではCPUへ1回だけ再試行し、音声抽出とASR中間結果を再利用します。
+上記の値はプロセスのworking set（RAM）の測定値で、CUDA/XPUのVRAM使用量ではありません。
+予算は、CUDAなら空き専用VRAM、XPUならGPU上限と空きsystem RAMの小さい方、CPUなら空き
+system RAMから安全率を差し引いた値です。指標の異なる推定（CUDA/XPUに対するworking set）は
+参考値として「不明」の警告にとどめ、停止もCPU退避もしません。処理前に停止するのは、
+`memory_guard = "auto"`で、この機械で測った同じ指標の校正（3点以上）による基礎量が
+デバイスの容量そのものを超える場合だけです。空き容量だけを超える場合は警告します。
+`warn`は警告だけで停止せず、`off`は推定による事前判定を行いません。deviceも`auto`なら、
+比較可能な推定でCPUが安全と確認できた場合だけ退避します。明示deviceは変更しません。
+取得APIが使えない場合は「不明」と警告し、十分とはみなしません。実行中のOOMは、deviceが
+`auto`（guardはautoかoff）ならCPUへ1回だけ再試行し、音声抽出とASR中間結果を再利用します。
 
 ```toml
 [diarization]
@@ -538,9 +543,10 @@ memory_guard = "auto"       # auto | warn | off
 memory_safety_margin = 0.0  # 0ならCUDA 10% / XPU 30% / CPU 20%
 ```
 
-実測peakは音声長と構成・日時だけをprofile共通領域へ蓄積し、同一構成3点以上かつ5分以上の
-音声長spanが得られてからローカル式を
-優先します。音声名、path、認識内容は保存しません。
+実測peakは音声長、構成、指標（working set／CUDA・XPUのallocator peak）、日時だけを
+profile共通領域へ蓄積します。同一構成・同一指標で3点以上、かつ5分以上の音声長spanが
+得られてからローカル式を優先します。旧形式の記録は`*.schema1.json`として保全します。
+音声名、path、認識内容は保存しません。
 
 ```console
 uv run utteran memory show
