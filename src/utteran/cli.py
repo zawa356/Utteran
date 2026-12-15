@@ -925,7 +925,7 @@ def devices_command(
             ),
             progress=_print_probe_progress,
         )
-        write_diagnostic_snapshot("devices", report.to_dict())
+        write_diagnostic_snapshot("devices", report.to_dict(include_identity=False))
     except UtteranError as exc:
         _exit_expected(exc)
     if json_output:

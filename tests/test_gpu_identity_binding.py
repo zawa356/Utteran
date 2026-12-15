@@ -566,3 +566,40 @@ def test_cli_identity_with_a_non_ordinal_device_is_a_configuration_error(
     assert result.exit_code == 2
     assert "cuda:N" in result.output
     assert DIGEST_A not in result.output
+
+
+def test_diagnostic_snapshot_never_carries_the_identity_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review fix: diagnostics stay value-free; only the GUI's --json answer has the digest.
+    _inverted(monkeypatch)
+    ct2 = _ct2_report(monkeypatch, 2)
+    d = device_module
+    report = d.DeviceReport(
+        cpu=d.CPUReport(8, 4, True, False),
+        ctranslate2=ct2,
+        cuda_libraries=d.LibraryReport(None, None),
+        pytorch=d.TorchReport(False, None, False, ()),
+        openvino=d.OptionalRuntimeReport(False, ()),
+        onnxruntime=d.OptionalRuntimeReport(False, ()),
+        ffmpeg=d.FfmpegReport(True, "ffmpeg", "ffmpeg test"),
+        backends={"faster-whisper": True},
+        auto_selection=d.AutoSelection("faster-whisper", "cuda:0", "int8", "pyannote", "cpu"),
+        warnings=(),
+        profile=d.ProfileReport(current="cuda", profiles=()),
+        vulkan=d.VulkanReport(False, "no glslc", False, None, "no vulkaninfo"),
+        native=d.NativeReport(built=False, whisper_cpp_tag=None, variants={}),
+    )
+    snapshots: list[object] = []
+    monkeypatch.setattr("utteran.cli.detect_devices", lambda *_a, **_k: report)
+    monkeypatch.setattr(
+        "utteran.cli.write_diagnostic_snapshot", lambda _name, payload: snapshots.append(payload)
+    )
+    result = CliRunner().invoke(app, ["devices", "--json"])
+    assert result.exit_code == 0, result.output
+    assert DIGEST_A in result.output and DIGEST_B in result.output
+    assert len(snapshots) == 1
+    dumped = json.dumps(snapshots[0])
+    assert DIGEST_A not in dumped and DIGEST_B not in dumped
+    assert "identity_digest" not in dumped
+    assert '"identity_verified": true' in dumped

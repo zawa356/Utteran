@@ -269,9 +269,26 @@ class DeviceReport:
     probes: tuple[ProbeOutcome, ...] = ()
     probe_cache_hit: bool = False
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serializable report for future GUI consumers."""
-        return asdict(self)
+    def to_dict(self, *, include_identity: bool = True) -> dict[str, Any]:
+        """Return a JSON-serializable report for future GUI consumers.
+
+        ``include_identity=False`` drops every ``identity_digest`` (P1-2): diagnostics
+        must stay value-free, so a shared bundle never carries a stable GPU fingerprint.
+        """
+        payload = asdict(self)
+        if not include_identity:
+            _drop_identity_digests(payload)
+        return payload
+
+
+def _drop_identity_digests(value: object) -> None:
+    if isinstance(value, dict):
+        value.pop("identity_digest", None)
+        for item in value.values():
+            _drop_identity_digests(item)
+    elif isinstance(value, (list, tuple)):  # asdict keeps tuple fields as tuples
+        for item in value:
+            _drop_identity_digests(item)
 
 
 @dataclass(frozen=True)

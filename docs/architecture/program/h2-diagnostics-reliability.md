@@ -191,3 +191,33 @@ uv.lockの `pyannote-audio` 4.0.7 のsdistを読取専用で確認した（venv�
   - ASR／話者分離を個別に明示したGPU選択と、`nvidia-smi --query-gpu=index,name,pci.bus_id,memory.used --format=csv -l 1` による実使用GPUの照合。
   - 予算と `peak_device_bytes`、局所校正3点後の判定。短尺／長尺。隔離rootでの実OOMと回収。
   - Intel Vulkan/XPUの単一GPUが従来どおり動くこと、`diarization_device` のXPU証拠、ログフォルダ導線と `reason` の表示、起動元確認の revision 5。
+
+## H2-C オーナーレビュー限定修正（2026-12-15）
+
+[オーナーレビュー](https://github.com/zawa356/Utteran/pull/107#pullrequestreview-6344971136)（CONDITIONAL PASS、対象 `01a1aaf`）のP1-1・P1-2・P2-1だけを修正した。版は0.1.74のまま、#107に集約する。上の「H2-C 限定修正」節は当時の記録で、書き換えていない。次の点は、この節の内容で置き換わる。`impossible`判定、推定による事前CPU退避、schema 2の校正ファイル、「保存済み選択を物理identityに固定しない」という残件。
+
+| ID | 修正 | 契約・互換性 |
+|---|---|---|
+| P1-1 メモリ | 局所校正の3点以上の当てはめも経験的な推定で、必要量の下限を証明しない。このため `impossible` を廃止し（`MemoryStatus` は safe/danger/unknown）、どのguardでも処理前に拒否しない。推定による事前のCPU退避もしない（`MemoryDecision` から実行deviceと退避の項目を削除）。容量×(1−安全率)を超える推定は「危険」の警告にとどめる。実際のOOMに対するCPU再試行（device=autoかつguardがauto/offの場合だけ）と、明示deviceで再試行しない動作は維持する。校正点に非公開の `scope` を持たせた。torchのdevice UUID・容量・モデルIDのSHA-256の先頭24桁で、CPU系はシステムRAM総量・モデル。同じscopeの点だけから当てはめ、scopeを求められない場合は記録しない。device peakは段階開始時の予約量を差し引いた増分とした。CUDA予算には、このプロセスのallocator cache（予約済みで未割り当ての分）を加える。計測した（kind, 序数）と結果のdeviceが一致しない場合、peakを帰属させない | `result.memory.assessment.status` の値から `impossible` がなくなる。`fallback.trigger` は `oom` だけになる。`MemoryBudgetError` は定義のみ残し、送出しない |
+| P2-1 校正の保全 | 新しい校正は `memory-calibration-v3.json`（schema 3）に保存する。旧版が書く `memory-calibration.json` は表示用の件数を読むだけで、書き換え・改名・削除をしない（`memory reset` も新ファイルだけを削除する）。schema 1からのバックアップ処理は不要になったため削除した。旧profileと新profileが交互に同じrootを使っても、新しいデータは消えない | 校正ファイルのパスとschemaを変更。scopeのない旧データは当てはめに使わない |
+| P1-2 GPU個体 | probe子は、照合できた序数ごとにUUIDのdigestを返す。ドメインを分けたSHA-256の先頭16桁で、UUID自体は返さない。probe cacheはschema 3。GUIの選択肢で物理名を表示するのは、UUIDを照合できたCUDA GPUだけで、選択肢にdigestを持たせる。照合できないCUDA GPUとXPUは「CUDA n (名称未照合)」のように序数で表示する。ジョブ開始のAPIは、照合済みの選択肢についてはdigestの一致を必須とし、未照合の選択肢にdigestが付いていれば拒否する（409、選び直しを案内）。CLIは `--asr-device-identity`／`--diarization-device-identity`（明示した `cuda:N` と組み合わせる場合だけ）を受け取る。`BackendPool` はASR・話者分離それぞれのモデル読込の直前に、同じプロセスで序数のUUID digestを再照合する。異なるか不明であれば中止し、別のGPUやCPUへは切り替えない。digestを渡さないCLIの `cuda:N` は従来どおり序数で、ヘルプにもそう明記した | `/api/jobs` に省略可能な `asr_device_identity`／`diarization_device_identity` を追加。環境の選択肢に省略可能な `identity` を追加。照合済みの選択肢でdigestのない要求は拒否する（旧クライアントは選び直しが必要）。digest・UUIDはメッセージやログに出さない（`cuda_identity_check` イベントは結果だけ） |
+
+**BLOCKED／NOT_SUPPORTED（H2-Cでは保証しない範囲）**
+- v1（B4/B5）の複数GPU選択。v1の候補は序数0だけで、B4は複数GPUを拒否する（従来のfail-closedを維持）。
+- Vulkan（whisper.cpp）の個体指定。ggmlのdevice 0で、複数の物理GPUがある場合は名称を表示しない。
+- XPUの個体保証。torchのXPUには照合の手段がないため、序数で表示し、保証しない。
+- UUIDを照合できないCUDA（Windowsのprobe子で `cuDeviceGetUuid` が失敗する場合などを含む）。序数で表示し、保証しない。
+- 保存済み設定は序数だけを保存する。再起動後は最新の検出結果で名称を表示し、提出時に表示されていた個体と実行時の個体を照合する。
+- 実GPUでの照合と誤選択の防止は NOT_RUN（H6）。機能の解禁はH6実機の証拠、または別のオーナー判断による。
+
+**回帰（合成、実GPUなし）**
+- P1-1
+  - オーナーの反例（8 GiBで7.5 GiB×3点）が危険の警告にとどまること。
+  - 1070 Tiと1050の校正を混用しないこと。未知のscopeとUUIDがない場合。
+  - 序数を逆にしてもscopeが維持されること。
+  - 開始時の予約量を差し引くこと。allocator cacheを予算に加えること。
+  - auto＋危険でも事前に退避せず、選択したGPUで実行すること。
+  - 別の序数のpeakを帰属させないこと。
+  - 明示deviceのOOMで再試行しないこと。autoのOOMでは1回だけ再試行すること（既存）。
+- P2-1：旧ファイルを読取専用で扱うこと。旧profileが交互に書き込んでも新しい点が残ること。既定のパスが分かれていること。
+- P1-2：digestにUUIDを含めないこと、同名GPU、照合不能、旧cacheの破棄、照合済みGPUだけを名称で表示すること、序数の入れ替え後の拒否、ASRと話者分離を別々に照合すること、不正な形式、CLI引数、`BackendPool` の読込直前の拒否、digestなしの序数の契約、frontendの往復。
