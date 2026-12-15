@@ -406,6 +406,55 @@ def test_supervisor_shutdown_terminates_a_real_child(tmp_path: Path) -> None:
     assert supervisor.descendants_confirmed is True
 
 
+def _windows_process_exited(pid: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    synchronize, query_limited = 0x00100000, 0x1000
+    handle = kernel32.OpenProcess(synchronize | query_limited, False, pid)
+    if not handle:
+        return True  # No such process any more.
+    try:
+        return bool(kernel32.WaitForSingleObject(handle, 5000) == 0)  # WAIT_OBJECT_0
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object grandchild regression")
+def test_supervisor_shutdown_terminates_a_real_grandchild(tmp_path: Path) -> None:
+    # H2-C: the Job Object proof must cover a real grandchild, not only the direct child.
+    pid_file = tmp_path / "grandchild.pid"
+    script = (
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"Path({str(pid_file)!r}).write_text(str(child.pid), encoding='ascii')\n"
+        "time.sleep(60)\n"
+    )
+    supervisor = processes.ProcessSupervisor()
+    process = supervisor.popen(
+        [sys.executable, "-c", script],
+        **processes.build_popen_kwargs(cwd=tmp_path, env=dict(os.environ)),
+    )
+    deadline = time.monotonic() + 30
+    while not pid_file.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert pid_file.is_file(), "grandchild did not start"
+    grandchild = int(pid_file.read_text(encoding="ascii"))
+
+    supervisor.shutdown()
+
+    assert process.poll() is not None
+    assert supervisor.descendants_confirmed is True
+    assert _windows_process_exited(grandchild)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job Object parent-death regression")
 def test_supervisor_job_closes_after_forced_parent_exit(tmp_path: Path) -> None:
     pid_file = tmp_path / "child.pid"
