@@ -431,10 +431,13 @@ def test_supervisor_shutdown_terminates_a_real_grandchild(tmp_path: Path) -> Non
     # H2-C: the Job Object proof must cover a real grandchild, not only the direct child.
     pid_file = tmp_path / "grandchild.pid"
     script = (
-        "import subprocess, sys, time\n"
+        "import os, subprocess, sys, time\n"
         "from pathlib import Path\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-        f"Path({str(pid_file)!r}).write_text(str(child.pid), encoding='ascii')\n"
+        f"partial = Path({str(pid_file) + '.tmp'!r})\n"
+        "partial.write_text(str(child.pid), encoding='ascii')\n"
+        # Atomic publish: the test never sees an empty or partial PID file.
+        f"os.replace(partial, {str(pid_file)!r})\n"
         "time.sleep(60)\n"
     )
     supervisor = processes.ProcessSupervisor()
