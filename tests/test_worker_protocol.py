@@ -326,7 +326,7 @@ def _serve_with_diagnostics(
     )
 
     def fake_execute(_request: Any, _cancel: Any, _emit: Any) -> dict[str, Any]:
-        record_diagnostic(FFmpegDiagnostic(status="completed", returncode=0))
+        record_diagnostic(FFmpegDiagnostic(status="decode_failed", returncode=0, output_empty=True))
         record_diagnostic(StageOutcomeDiagnostic(audio="executed"))
         record_diagnostic(
             DiarizationDeviceDiagnostic(
@@ -378,6 +378,27 @@ def test_worker_emits_new_diagnostic_kinds_only_for_advertised_revision(
         if e["type"] == "diagnostic" and e["observation"]["kind"] != "worker_phase"
     ]
     assert observed == kinds
+
+
+@pytest.mark.parametrize(
+    ("revision", "keys"),
+    [
+        ("1", {"kind", "status", "returncode"}),
+        ("2", {"kind", "status", "returncode", "output_empty"}),
+    ],
+)
+def test_revision_1_ffmpeg_frames_keep_the_legacy_shape(
+    monkeypatch: pytest.MonkeyPatch, worker_request: WorkerRequest, revision: str, keys: Any
+) -> None:
+    # H2-C review: a pre-H2-C parent validates ffmpeg with extra="forbid"; even a null
+    # revision-2 field would turn every attempt into malformed_message.
+    events = _serve_with_diagnostics(monkeypatch, worker_request, revision)
+    (ffmpeg,) = [
+        e["observation"]
+        for e in events
+        if e["type"] == "diagnostic" and e["observation"]["kind"] == "ffmpeg"
+    ]
+    assert set(ffmpeg) == keys
 
 
 def test_new_diagnostic_schemas_are_strict_and_bounded() -> None:

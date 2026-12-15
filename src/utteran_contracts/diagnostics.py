@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StrictBool,
+    model_serializer,
+)
 
 from utteran_contracts.engines import NativeVariant
 
@@ -13,7 +20,8 @@ DIAGNOSTICS_ENV = "UTTERAN_WORKER_DIAGNOSTICS"
 # through ``DIAGNOSTICS_ENV``: "1" = legacy kinds only (native, native_inputs, ffmpeg,
 # worker_configuration, worker_phase); "2" = legacy kinds plus ``stage_outcome`` and
 # ``diarization_device``. Any other value disables diagnostics. A worker never emits a
-# kind the parent did not advertise; the parent accepts both revisions.
+# kind the parent did not advertise; the parent accepts both revisions. The revision-2
+# ffmpeg fields are omitted when unset, so revision-1 frames keep the legacy shape.
 DIAGNOSTICS_REVISION_LEGACY = "1"
 DIAGNOSTICS_REVISION_STAGES = "2"
 # Reserved exit evidence that a child could not confirm its own descendants exited.
@@ -148,6 +156,22 @@ class FFmpegDiagnostic(_Diagnostic):
     launch_error: Literal["not_found", "permission", "other"] | None = None
     # True when FFmpeg exited 0 but produced no samples (status stays decode_failed).
     output_empty: StrictBool | None = None
+
+    REVISION_2_FIELDS: ClassVar[tuple[str, ...]] = ("launch_error", "output_empty")
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_revision_2_fields(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for name in self.REVISION_2_FIELDS:
+            if data.get(name) is None:
+                data.pop(name, None)
+        return data
+
+    def legacy(self) -> FFmpegDiagnostic:
+        """The same observation without revision-2 evidence (for a revision-1 parent)."""
+        return self.model_copy(update=dict.fromkeys(self.REVISION_2_FIELDS))
 
 
 class WorkerConfigurationDiagnostic(_Diagnostic):

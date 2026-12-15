@@ -257,7 +257,6 @@ class PyannoteBackend(DiarizationBackend):
         peak: int | None = None
         try:
             torch_module = sys.modules.get("torch")
-            peak_reset = _reset_peak_memory(torch_module, self._device)
             inference = "started"
             with warnings.catch_warnings(record=True) as captured:
                 # Only the degrees-of-freedom warnings are forced visible so they can
@@ -273,8 +272,7 @@ class PyannoteBackend(DiarizationBackend):
                     inference = "failed"
                     raise
                 finally:
-                    if peak_reset:
-                        peak = _peak_allocated(torch_module, self._device)
+                    peak = _peak_allocated(torch_module, self._device)
             dof_warnings = _reissue_warnings(captured)
             turns = _annotation_to_turns(output.speaker_diarization)
             exclusive = _annotation_to_turns(output.exclusive_speaker_diarization)
@@ -352,21 +350,20 @@ def _accelerator_api(torch_module: Any, device: str) -> Any | None:
     return getattr(torch_module, kind, None)
 
 
-def _reset_peak_memory(torch_module: Any, device: str) -> bool:
-    """Reset the allocator peak; false when the API is unavailable (never raises)."""
-    api = _accelerator_api(torch_module, device)
-    try:
-        api.reset_peak_memory_stats()  # type: ignore[union-attr]
-        return True
-    except Exception:
-        return False
-
-
 def _peak_allocated(torch_module: Any, device: str) -> int | None:
-    """Allocator peak in bytes. Circumstantial: it is not proof of kernel execution."""
+    """Allocator peak of the selected ordinal, in bytes; never resets the counters.
+
+    The pipeline's ``measure_device_peak`` resets them before the model load, so this
+    reading covers load and inference. Circumstantial: not proof of kernel execution.
+    """
     api = _accelerator_api(torch_module, device)
+    index = _device_index(device)
     try:
-        value = api.max_memory_allocated()  # type: ignore[union-attr]
+        value = (
+            api.max_memory_allocated()  # type: ignore[union-attr]
+            if index is None
+            else api.max_memory_allocated(index)  # type: ignore[union-attr]
+        )
     except Exception:
         return None
     return value if type(value) is int and 0 <= value < 2**63 else None

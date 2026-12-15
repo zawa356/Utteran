@@ -221,6 +221,7 @@ def test_backend_errors_keep_classification_and_record_cause(
 class _Accelerator:
     def __init__(self, *, peak: object = 4096, with_api: bool = True) -> None:
         self.resets = 0
+        self.queried: list[int | None] = []
         self._peak = peak
         if not with_api:
             self.reset_peak_memory_stats = None  # type: ignore[assignment]
@@ -229,7 +230,8 @@ class _Accelerator:
     def reset_peak_memory_stats(self) -> None:
         self.resets += 1
 
-    def max_memory_allocated(self) -> object:
+    def max_memory_allocated(self, index: int | None = None) -> object:
+        self.queried.append(index)
         return self._peak
 
 
@@ -283,14 +285,16 @@ def test_diarize_records_accelerator_peak_and_load_evidence(
     accelerator = _Accelerator(peak=12345)
     monkeypatch.setitem(__import__("sys").modules, "torch", SimpleNamespace(cuda=accelerator))
     backend = _loaded_backend(
-        "cuda:0",
+        "cuda:1",
         _requested_kind="cuda",
         _model_to_completed=True,
         _offline_verification="passed",
     )
     (record,), _ = _diarize_recording(backend, tmp_path, monkeypatch)
-    assert accelerator.resets == 1
-    assert (record.selected_kind, record.selected_index) == ("cuda", 0)
+    # The pipeline's outer window owns the reset; the selected ordinal is queried.
+    assert accelerator.resets == 0
+    assert accelerator.queried == [1]
+    assert (record.selected_kind, record.selected_index) == ("cuda", 1)
     assert record.device_peak_allocated_bytes == 12345
     assert record.offline_verification == "passed"
     assert record.model_to_completed is True

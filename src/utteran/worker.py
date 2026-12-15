@@ -19,6 +19,7 @@ from utteran_contracts.diagnostics import (
     WORKER_CHILD_EXIT_UNCONFIRMED,
     Diagnostic,
     DiarizationDeviceDiagnostic,
+    FFmpegDiagnostic,
     StageOutcomeDiagnostic,
     WorkerPhase,
     WorkerPhaseDiagnostic,
@@ -87,6 +88,8 @@ def serve(source: BinaryIO, output: BinaryIO, profile: str) -> int:
                 observation, StageOutcomeDiagnostic | DiarizationDeviceDiagnostic
             ):
                 return  # parent did not advertise wire revision 2
+            if not stage_kinds and isinstance(observation, FFmpegDiagnostic):
+                observation = observation.legacy()
             if diagnostics:
                 # A broken diagnostics write cannot replace the core error or its
                 # child-exit evidence. Normal protocol frames retain original handling.
