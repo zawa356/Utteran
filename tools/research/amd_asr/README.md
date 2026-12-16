@@ -30,7 +30,7 @@
   1. Windowsである（Linuxでは`windows_display_adapter()`が常に`None`を返す）
   2. `Win32_VideoController`の`PCI\VEN_*`がちょうど1台
   3. ggmlのGPU/IGPUデバイス数が1（`utteran gpu count 1`）で、その名前がアダプター名と一致する
-- ggml v1.9.2はdiscreteとintegratedの両方を数える（`ggml_vk_instance_init`）【上流】。このため次の構成は**現状すべて`device_unverified`で拒否される**（`vulkan_gate.py`のテストで再現）。
+- ggml v1.9.2はdiscreteとintegratedの両方を数える（`ggml_vk_instance_init`）【上流】。このため次の構成は**現状すべて`device_unverified`で拒否される**（`vulkan_gate.py`で予測し、テストで再現した。予測であり、実機でB4が通る/通らないことの証明ではない）。
   - Ryzen 7000/9000など、iGPUを内蔵したCPUにRadeon dGPUを挿した構成
   - Intel iGPUとRadeon dGPUの構成
   - Linux全般
@@ -68,20 +68,23 @@ ROCm欄は、ROCm公式リポジトリの`docs/data/os-support.yaml`と`gpus.yam
 
 whisper.cpp `v1.9.2`（Utteranと同じcommit `306c88f`）を、Ubuntu 24.04で上流のままCPU版とVulkan版にビルドした。fixtureは`tests/fixtures/benchmark/japanese_reference.wav`（25.8秒、合成音声）、`-l ja -t 4`。モデルはUtteranのcatalogにある`ggml-*.bin`で、サイズが一致することを確認した。
 
-| 実行 | device_kind | wall(s) | RTF | peak RSS(MiB) | CER | segments |
+| 実行 | device_kind（選択backend） | wall(s) | RTF | peak RSS(MiB) | CER | segments |
 |---|---|---|---|---|---|---|
-| CPU base-q5_1 | （GPUなし） | 4.95 | 0.19 | 202 | 1.64% | 5 |
-| Vulkan/llvmpipe base-q5_1 | vulkan-software | 18.7 | 0.73 | 404 | 1.64% | 5 |
-| CPU base | | 4.85 | 0.19 | 285 | 1.64% | 4 |
-| Vulkan/llvmpipe base | vulkan-software | 28.7 | 1.11 | 677 | 1.64% | 4 |
-| CPU small-q5_1 | | 12.8 | 0.49 | 467 | 1.64% | 3 |
-| Vulkan/llvmpipe small-q5_1 | vulkan-software | 47.6 | 1.84 | 739 | 1.64% | 3 |
+| CPU base-q5_1 | cpu（CPU） | 5.32 | 0.21 | 202 | 1.64% | 5 |
+| Vulkan/llvmpipe base-q5_1 | vulkan-software（Vulkan0） | 22.5 | 0.87 | 392 | 1.64% | 5 |
+| CPU base | cpu（AMX+CPU） | 4.67 | 0.18 | 285 | 1.64% | 4 |
+| Vulkan/llvmpipe base | vulkan-software（Vulkan0） | 19.7 | 0.76 | 475 | 1.64% | 4 |
+| CPU small-q5_1 | cpu（CPU） | 12.5 | 0.49 | 467 | 1.64% | 3 |
+| Vulkan/llvmpipe small-q5_1 | vulkan-software（Vulkan0） | 44.5 | 1.72 | 674 | 1.64% | 3 |
+| Vulkanビルド・デバイスなし base-q5_1 | cpu（CPU） | 5.15 | 0.20 | 268 | 1.64% | 5 |
 
-- **llvmpipeの速度はGPU性能を表さない。** このPoCで確かめたのは、Vulkan shader経路が日本語で正しく動くかどうかだけ。
-- 3モデルとも、CPUとVulkanの出力テキストが完全に一致した。
-- DTW単語時刻（`--dtw base -nfa`、Utteranの単語時刻と同じ指定）：token 115件中109件に`t_dtw`が付いた（CPU/Vulkanとも）。差は最大0.20秒、平均0.004秒。
-- GPUのないVulkanビルドは`ggml_vulkan: No devices found.`を出して**CPUで実行を続ける**。build名から「Vulkanで実行した」と判断してはいけない。このため`whisper_cli_compare.py`は、ggmlのstderrから`device_kind`を判定する。
+- **llvmpipeの速度はGPU性能を表さない。** 4コアの共有環境なので、wall timeは実行ごとに数十%ぶれる。このPoCで確かめたのは、Vulkan shader経路が日本語で正しく動くかどうかだけ。
+- 3モデルとも、CPUとVulkanの出力テキストのSHA-256が一致した（文字起こし本文はharnessの出力に含めない）。
+- `device_kind`は、build名やggmlのデバイス列挙からではなく、whisper.cppの選択ログ（`whisper_backend_init_gpu: using <Dev> backend` / `no GPU found`）と重みの配置先（`whisper_model_load: <Buf> total size`）が一致した場合だけ決める。食い違えば`unknown`にする。列挙されたデバイスは別欄に記録する。選択できるのはggmlのデバイス番号（`Vulkan0`など）までで、その背後の物理GPUは証明しない（`physical_identity`は常に`unverified`）。GPU backendが対応しない演算をCPUに回す場合があり、演算単位の配置も証明しない。
+- GPUのないVulkanビルドは`ggml_vulkan: No devices found.`を出したあと、**CPUで実行を続ける**（上表の最終行は`cpu`と判定された）。
 - `GGML_VK_VISIBLE_DEVICES=0`を指定すると、CPU型のllvmpipeも強制的に使われる（警告が出る）。
+- peak RSSは、そのwhisper-cli子プロセスに対する`wait4`の値（POSIXのみ）。終了コードが0以外の実行や、出力が空の実行は`valid=false`とし、RTF・CER・peak RSSを記録しない。CERを計算できない場合（`utteran`をimportできないなど）は`null`のままにする。
+- DTW単語時刻の比較は、harnessの機能ではなく別途手作業で行った。`whisper-cli --dtw base -nfa -ojf`（Utteranの単語時刻と同じ指定）のJSONから、tokenの`t_dtw`を直接比べた。token 115件中109件に`t_dtw`が付いた（CPU/Vulkanとも）。差は最大0.20秒、平均0.004秒。harnessの`segment_summary`が確認するのは、segment単位の時刻順序だけ。
 
 ## 5. 再現手順
 
@@ -99,12 +102,12 @@ GGML_VK_VISIBLE_DEVICES=0 uv run --no-sync python tools/research/amd_asr/whisper
 python -I tools/research/amd_asr/vulkan_gate.py case.json
 ```
 
-HIP版の比較には`-DGGML_HIP=1 -DAMDGPU_TARGETS=<gfx>`を使い、上と同じharnessで実行する（`device_kind=hip-gpu`）。
+HIP版の比較には`-DGGML_HIP=1 -DAMDGPU_TARGETS=<gfx>`を使い、上と同じharnessで実行する（選択backendが`ROCm0`なら`device_kind=hip`）。
 
 ### 実機検証計画（NOT_RUN、機材待ち）
 
-1. Windows 11、RDNA3（RX 7800 XT等）、iGPUは無効。Utteranの`wc-vulkan` B4 smokeが通るか、デバイス名の一致を確認する。base/small/large-v3-turbo-q5_0のRTF、VRAM、CERを測る。
-2. 同じ機材でiGPUを有効にする。`device_unverified`で拒否されることを確認する（本PoCの予測どおりか）。
+1. Windows 11、RDNA3（RX 7800 XT等）、iGPUのない構成（またはiGPUを持たないCPU）。Utteranの`wc-vulkan` B4 smokeが通るか、デバイス名の一致を確認する。base/small/large-v3-turbo-q5_0のRTF、VRAM、CERを測る。
+2. iGPUとdGPUの両方がある機材で、`device_unverified`で拒否されることを確認する（`vulkan_gate.py`の予測どおりか）。iGPUの無効化などのBIOSやドライバーの設定変更は、オーナーの別途承認が必要な任意の試験条件とし、唯一の回避策とは扱わない。
 3. Linux（Ubuntu 24.04、RADV）。上流のwhisper-cliでVulkanとHIP（ROCm 10.x）を同条件で比較する。
 4. 可能ならRDNA2とRDNA4で手順1を行う。RDNA4のggml判定とcoopmatの有無をstderrで確認する。
 5. Linuxで、CTranslate2 ROCm wheelとfaster-whisper（int8_float16/float16）のRTFとCERを測る。

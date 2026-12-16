@@ -1,5 +1,7 @@
 """R-AMD research: predict whether Utteran's current Vulkan B4 gate would admit a machine.
 
+A prediction from inventory data only: it never proves that a real B4 run passes.
+
 Research-only (Issue #114), not imported by the product. It mirrors, as plain data, the
 three checks that ``utteran.asr.whisper_cpp`` (``_verify_native_route``) and
 ``utteran.capabilities.fingerprints.windows_display_adapter`` apply at c575276:
@@ -123,7 +125,8 @@ def evaluate(platform: str, summary: str, controllers: list[dict[str, Any]]) -> 
         verdict.reasons.append(f"{len(pci)} PCI display adapters (gate needs exactly 1)")
         if len(pci) > 1:
             verdict.workaround_hints.append(
-                "iGPU+dGPU: disabling the iGPU in firmware/Device Manager is the only way today"
+                "iGPU+dGPU: the current gate has no device selection; any workaround (e.g."
+                " disabling the iGPU) is an optional test condition needing owner approval"
             )
     if len(gpus) != 1:
         verdict.reasons.append(f"ggml would see {len(gpus)} Vulkan GPU devices (gate needs 1)")
