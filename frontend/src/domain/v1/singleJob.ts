@@ -19,6 +19,7 @@ import { checkPath, type PathProblem } from "../paths";
 import { type ReadonlyStore, Store } from "../store";
 import type { FormState } from "../transcription";
 import type { LibraryState } from "./library";
+import { resolveOutput } from "./outputFolder";
 import { canonical, clone, commonOverrides, effectiveSettings, fileOverrides, knownWorkerLimits } from "./settings";
 
 /**
@@ -234,7 +235,7 @@ export class V1SingleJobController {
     selection("preset");
     selection("policy");
     const row = list.rows.find((r) => r.clientFileId === list.primaryId) ?? null;
-    const outputDir = row ? (row.output.kind === "custom" ? row.output.path : this.form.get().draft.outputDir) : this.form.get().draft.outputDir;
+    const outputDir = row ? resolveOutput(row, this.form.get().draft.outputDir).dir : this.form.get().draft.outputDir;
     if (!row) issues.push({ field: "input", problem: "none" });
     else {
       const input = checkPath(row.inputPath, "input_file") ?? availabilityProblem(row);

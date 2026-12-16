@@ -3,6 +3,7 @@ import { mdiFolderEditOutline, mdiFolderOutline, mdiUndoVariant } from "@mdi/js"
 import { computed, nextTick, ref } from "vue";
 import { useCodeText, useV1 } from "../../composables/v1";
 import { checkPath, MAX_JOB_PATH_LENGTH } from "../../domain/paths";
+import { resolveOutput } from "../../domain/v1/outputFolder";
 import type { MessageKey } from "../../i18n";
 
 /**
@@ -23,17 +24,20 @@ const path = computed(() => (mode.value === "custom" && paths.value.size === 1 ?
 const problem = computed(() => (mode.value === "custom" && path.value !== "" ? checkPath(path.value, "output_folder") : null));
 const commonFolder = computed(() => form.value.draft.outputDir);
 /** Distinct folders a start of these files would use (own folders and/or the default). */
-const used = computed(() => new Set(rows.value.map((r) => (r.output.kind === "custom" ? r.output.path : commonFolder.value))));
-const kind = computed(() => (mode.value === null || used.value.size > 1 ? "mixed" : mode.value === "custom" ? "individual" : "default"));
+const resolved = computed(() => rows.value.map((r) => resolveOutput(r, commonFolder.value)));
+const used = computed(() => new Set(resolved.value.map((r) => r.dir)));
+/** UX-029: with no common folder an inheriting file uses its own input's folder (automatic). */
+const auto = computed(() => mode.value === "inherit" && resolved.value.length > 0 && resolved.value.every((r) => r.source === "input"));
+const kind = computed(() => (mode.value === null || used.value.size > 1 ? "mixed" : mode.value === "custom" ? "individual" : auto.value ? "auto" : "default"));
 const shown = computed(() => {
   if (kind.value === "mixed") return t("tx.output.mixedValue", { count: used.value.size });
   if (mode.value === "custom") return path.value;
-  return commonFolder.value || t("tx.output.unset");
+  return resolved.value[0]?.dir || t("tx.output.unset");
 });
 const pathField = ref<{ focus: () => void } | null>(null);
 
 async function typePath() {
-  if (mode.value !== "custom") core.inputs.setRowOutput(props.ids, { kind: "custom", path: commonFolder.value || "" });
+  if (mode.value !== "custom") core.inputs.setRowOutput(props.ids, { kind: "custom", path: commonFolder.value || (props.ids.length === 1 ? (resolved.value[0]?.dir ?? "") : "") });
   await nextTick();
   pathField.value?.focus();
 }

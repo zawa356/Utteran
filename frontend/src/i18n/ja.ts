@@ -185,6 +185,8 @@ export const ja = {
   "tx.output.folder": "出力先",
   "tx.output.kindParen": "（{kind}）",
   "tx.output.kind.default": "既定",
+  "tx.output.kind.auto": "自動：入力と同じフォルダ",
+  "tx.output.autoHint": "未設定：各入力ファイルと同じフォルダに保存します",
   "tx.output.kind.individual": "個別",
   "tx.output.kind.mixed": "複数",
   "tx.output.mixedValue": "{count}か所のフォルダ",

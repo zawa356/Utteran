@@ -187,6 +187,8 @@ export const en: Record<MessageKey, string> = {
   "tx.output.folder": "Output folder",
   "tx.output.kindParen": " ({kind})",
   "tx.output.kind.default": "default",
+  "tx.output.kind.auto": "automatic: input's folder",
+  "tx.output.autoHint": "Not set: each input's own folder is used",
   "tx.output.kind.individual": "this file",
   "tx.output.kind.mixed": "several",
   "tx.output.mixedValue": "{count} folders",
