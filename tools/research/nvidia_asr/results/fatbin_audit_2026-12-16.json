@@ -1,0 +1,439 @@
+{
+ "observed_at": "2026-12-16",
+ "host": "Linux x86_64 cloud container without GPU (static binary inspection only)",
+ "tool": "tools/research/nvidia_asr/fatbin_audit.py",
+ "cross_check": "Linux .so results identical to cuobjdump 13 (nvidia-cuda-cuobjdump wheel) -lelf -lptx for ctranslate2 4.8.1",
+ "sources": {
+  "pypi": "https://pypi.org/project/<name>/<version>/",
+  "whisper.cpp": "https://github.com/ggml-org/whisper.cpp/releases/tag/b5907"
+ },
+ "artifacts": [
+  {
+   "artifact": "ctranslate2-4.8.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "size_bytes": 39529060,
+   "members_with_device_code": {
+    "ctranslate2.libs/libctranslate2-23004c3b.so.4.8.1": {
+     "fatbins": 25,
+     "sass": [
+      53,
+      60,
+      61,
+      70,
+      75,
+      80,
+      86
+     ],
+     "ptx": [
+      86
+     ]
+    }
+   },
+   "sass_union": [
+    53,
+    60,
+    61,
+    70,
+    75,
+    80,
+    86
+   ],
+   "ptx_union": [
+    86
+   ],
+   "coverage": {
+    "Pascal GTX 10xx (6.1)": "native",
+    "Volta (7.0)": "native",
+    "Turing RTX 20xx/GTX 16xx (7.5)": "native",
+    "Ampere RTX 30xx (8.6)": "native",
+    "Ada RTX 40xx (8.9)": "native",
+    "Blackwell RTX 50xx (12.0)": "ptx_jit"
+   }
+  },
+  {
+   "artifact": "ctranslate2-4.8.1-cp312-cp312-win_amd64.whl",
+   "size_bytes": 19220789,
+   "members_with_device_code": {
+    "ctranslate2/ctranslate2.dll": {
+     "fatbins": 25,
+     "sass": [
+      53,
+      60,
+      61,
+      70,
+      75,
+      80,
+      86
+     ],
+     "ptx": [
+      86
+     ]
+    }
+   },
+   "sass_union": [
+    53,
+    60,
+    61,
+    70,
+    75,
+    80,
+    86
+   ],
+   "ptx_union": [
+    86
+   ],
+   "coverage": {
+    "Pascal GTX 10xx (6.1)": "native",
+    "Volta (7.0)": "native",
+    "Turing RTX 20xx/GTX 16xx (7.5)": "native",
+    "Ampere RTX 30xx (8.6)": "native",
+    "Ada RTX 40xx (8.9)": "native",
+    "Blackwell RTX 50xx (12.0)": "ptx_jit"
+   }
+  },
+  {
+   "artifact": "ctranslate2-4.9.3-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "size_bytes": 28291053,
+   "members_with_device_code": {
+    "ctranslate2.libs/libctranslate2-43588c49.so.4.9.3": {
+     "fatbins": 34,
+     "sass": [
+      53,
+      60,
+      61,
+      70,
+      75,
+      80,
+      86,
+      100,
+      120
+     ],
+     "ptx": [
+      86
+     ]
+    }
+   },
+   "sass_union": [
+    53,
+    60,
+    61,
+    70,
+    75,
+    80,
+    86,
+    100,
+    120
+   ],
+   "ptx_union": [
+    86
+   ],
+   "coverage": {
+    "Pascal GTX 10xx (6.1)": "native",
+    "Volta (7.0)": "native",
+    "Turing RTX 20xx/GTX 16xx (7.5)": "native",
+    "Ampere RTX 30xx (8.6)": "native",
+    "Ada RTX 40xx (8.9)": "native",
+    "Blackwell RTX 50xx (12.0)": "native"
+   }
+  },
+  {
+   "artifact": "ctranslate2-4.9.3-cp312-cp312-win_amd64.whl",
+   "size_bytes": 23111362,
+   "members_with_device_code": {
+    "ctranslate2/ctranslate2.dll": {
+     "fatbins": 34,
+     "sass": [
+      53,
+      60,
+      61,
+      70,
+      75,
+      80,
+      86,
+      100,
+      120
+     ],
+     "ptx": [
+      86
+     ]
+    }
+   },
+   "sass_union": [
+    53,
+    60,
+    61,
+    70,
+    75,
+    80,
+    86,
+    100,
+    120
+   ],
+   "ptx_union": [
+    86
+   ],
+   "coverage": {
+    "Pascal GTX 10xx (6.1)": "native",
+    "Volta (7.0)": "native",
+    "Turing RTX 20xx/GTX 16xx (7.5)": "native",
+    "Ampere RTX 30xx (8.6)": "native",
+    "Ada RTX 40xx (8.9)": "native",
+    "Blackwell RTX 50xx (12.0)": "native"
+   }
+  },
+  {
+   "artifact": "onnxruntime_gpu-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+   "size_bytes": 251396935,
+   "members_with_device_code": {
+    "onnxruntime/capi/libonnxruntime_providers_cuda.so": {
+     "fatbins": 621,
+     "sass": [
+      75,
+      80,
+      86,
+      89,
+      90,
+      120
+     ],
+     "ptx": []
+    }
+   },
+   "sass_union": [
+    75,
+    80,
+    86,
+    89,
+    90,
+    120
+   ],
+   "ptx_union": [],
+   "coverage": {
+    "Pascal GTX 10xx (6.1)": "unsupported",
+    "Volta (7.0)": "unsupported",
+    "Turing RTX 20xx/GTX 16xx (7.5)": "native",
+    "Ampere RTX 30xx (8.6)": "native",
+    "Ada RTX 40xx (8.9)": "native",
+    "Blackwell RTX 50xx (12.0)": "native"
+   }
+  },
+  {
+   "artifact": "onnxruntime_gpu-1.32.0-cp312-cp312-win_amd64.whl",
+   "size_bytes": 157765830,
+   "members_with_device_code": {
+    "onnxruntime/capi/onnxruntime_providers_cuda.dll": {
+     "fatbins": 329,
+     "sass": [
+      75,
+      80,
+      86,
+      89,
+      120
+     ],
+     "ptx": [
+      120
+     ]
+    }
+   },
+   "sass_union": [
+    75,
+    80,
+    86,
+    89,
+    120
+   ],
+   "ptx_union": [
+    120
+   ],
+   "coverage": {
+    "Pascal GTX 10xx (6.1)": "unsupported",
+    "Volta (7.0)": "unsupported",
+    "Turing RTX 20xx/GTX 16xx (7.5)": "native",
+    "Ampere RTX 30xx (8.6)": "native",
+    "Ada RTX 40xx (8.9)": "native",
+    "Blackwell RTX 50xx (12.0)": "native"
+   }
+  },
+  {
+   "artifact": "onnxruntime_gpu-1.26.0-cp312-cp312-win_amd64.whl",
+   "size_bytes": 226548963,
+   "members_with_device_code": {
+    "onnxruntime/capi/onnxruntime_providers_cuda.dll": {
+     "fatbins": 230,
+     "sass": [
+      52,
+      61,
+      75,
+      86,
+      89
+     ],
+     "ptx": [
+      90
+     ]
+    }
+   },
+   "sass_union": [
+    52,
+    61,
+    75,
+    86,
+    89
+   ],
+   "ptx_union": [
+    90
+   ],
+   "coverage": {
+    "Pascal GTX 10xx (6.1)": "native",
+    "Volta (7.0)": "unsupported",
+    "Turing RTX 20xx/GTX 16xx (7.5)": "native",
+    "Ampere RTX 30xx (8.6)": "native",
+    "Ada RTX 40xx (8.9)": "native",
+    "Blackwell RTX 50xx (12.0)": "ptx_jit"
+   }
+  },
+  {
+   "artifact": "whisper-bin-win-cuda-12.4.0-x64.zip",
+   "size_bytes": 735571214,
+   "members_with_device_code": {
+    "Release/cublas64_12.dll": {
+     "fatbins": 200,
+     "sass": [
+      50,
+      60,
+      61,
+      70,
+      75,
+      80,
+      86,
+      90
+     ],
+     "ptx": [
+      90
+     ]
+    },
+    "Release/cublasLt64_12.dll": {
+     "fatbins": 565,
+     "sass": [
+      50,
+      60,
+      61,
+      70,
+      75,
+      80,
+      86,
+      89,
+      90
+     ],
+     "ptx": [
+      90
+     ]
+    },
+    "Release/ggml-cuda.dll": {
+     "fatbins": 149,
+     "sass": [
+      86,
+      89
+     ],
+     "ptx": [
+      50,
+      61,
+      70,
+      75,
+      80,
+      90
+     ]
+    }
+   },
+   "sass_union": [
+    50,
+    60,
+    61,
+    70,
+    75,
+    80,
+    86,
+    89,
+    90
+   ],
+   "ptx_union": [
+    50,
+    61,
+    70,
+    75,
+    80,
+    90
+   ],
+   "coverage": {
+    "Pascal GTX 10xx (6.1)": "ptx_jit",
+    "Volta (7.0)": "ptx_jit",
+    "Turing RTX 20xx/GTX 16xx (7.5)": "ptx_jit",
+    "Ampere RTX 30xx (8.6)": "native",
+    "Ada RTX 40xx (8.9)": "native",
+    "Blackwell RTX 50xx (12.0)": "ptx_jit"
+   }
+  },
+  {
+   "artifact": "nvidia_cublas_cu12-12.6.4.1-py3-none-win_amd64.whl",
+   "size_bytes": 434535301,
+   "members_with_device_code": {
+    "nvidia/cublas/bin/cublas64_12.dll": {
+     "fatbins": 200,
+     "sass": [
+      50,
+      60,
+      61,
+      70,
+      75,
+      80,
+      86,
+      90
+     ],
+     "ptx": [
+      90
+     ]
+    },
+    "nvidia/cublas/bin/cublasLt64_12.dll": {
+     "fatbins": 1737,
+     "sass": [
+      50,
+      60,
+      61,
+      70,
+      75,
+      80,
+      86,
+      89,
+      90
+     ],
+     "ptx": [
+      52,
+      89,
+      90
+     ]
+    }
+   },
+   "sass_union": [
+    50,
+    60,
+    61,
+    70,
+    75,
+    80,
+    86,
+    89,
+    90
+   ],
+   "ptx_union": [
+    52,
+    89,
+    90
+   ],
+   "coverage": {
+    "Pascal GTX 10xx (6.1)": "native",
+    "Volta (7.0)": "native",
+    "Turing RTX 20xx/GTX 16xx (7.5)": "native",
+    "Ampere RTX 30xx (8.6)": "native",
+    "Ada RTX 40xx (8.9)": "native",
+    "Blackwell RTX 50xx (12.0)": "ptx_jit"
+   }
+  }
+ ]
+}
