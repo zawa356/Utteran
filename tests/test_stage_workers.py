@@ -279,12 +279,15 @@ def test_completed_child_that_leaves_a_descendant_is_not_success(tmp_path: Path)
 
 
 _PARENT = """
+import os
 import sys
 from pathlib import Path
 from utteran.stages.contract import StageRequest
 from utteran.stages.launcher import StageRuntime, run_stage
 
 root, request = Path(sys.argv[1]), StageRequest.model_validate_json(sys.argv[2])
+# A Windows venv python.exe is a redirector: the launcher is this (real) interpreter.
+(root.parent / "launcher.pid").write_text(str(os.getpid()), encoding="ascii")
 run_stage(StageRuntime(Path(sys.executable), root, timeout_seconds=300.0, synthetic=True), request)
 """
 
@@ -315,6 +318,8 @@ def test_killed_launcher_takes_the_stage_tree_with_it(tmp_path: Path) -> None:
         stage, descendant = _pid(root, "stage.pid"), _pid(root, "descendant.pid")
         assert _alive(stage) and _alive(descendant)
     finally:
+        if (tmp_path / "launcher.pid").exists():
+            _kill(_pid(tmp_path, "launcher.pid"))
         parent.kill()
         parent.wait(timeout=10)
     assert _all_gone([stage, descendant])
