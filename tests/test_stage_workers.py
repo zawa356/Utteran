@@ -288,6 +288,30 @@ from utteran.stages.launcher import StageRuntime, run_stage
 root, request = Path(sys.argv[1]), StageRequest.model_validate_json(sys.argv[2])
 # A Windows venv python.exe is a redirector: the launcher is this (real) interpreter.
 (root.parent / "launcher.pid").write_text(str(os.getpid()), encoding="ascii")
+if os.name == "nt":  # failure evidence: is the stage tree really in the stage job?
+    import ctypes, threading, time
+    from utteran.stages import _winjob
+
+    created = []
+    original = _winjob.create
+    _winjob.create = lambda: created.append(original()) or created[-1]
+
+    def report():
+        while not (root / "descendant.pid").exists():
+            time.sleep(0.05)
+        time.sleep(0.2)
+        k32 = ctypes.WinDLL("kernel32")
+        lines = [f"active={_winjob.active_processes(created[0])}"]
+        for name in ("stage.pid", "descendant.pid"):
+            pid = int((root / name).read_text())
+            h = k32.OpenProcess(0x1000, False, pid)
+            flag = ctypes.c_int(0)
+            k32.IsProcessInJob(ctypes.c_void_p(h), ctypes.c_void_p(created[0]), ctypes.byref(flag))
+            k32.CloseHandle(h)
+            lines.append(f"{name} in_job={flag.value}")
+        (root.parent / "job.diag").write_text(" ".join(lines))
+
+    threading.Thread(target=report, daemon=True).start()
 run_stage(StageRuntime(Path(sys.executable), root, timeout_seconds=300.0, synthetic=True), request)
 """
 
@@ -322,7 +346,9 @@ def test_killed_launcher_takes_the_stage_tree_with_it(tmp_path: Path) -> None:
             _kill(_pid(tmp_path, "launcher.pid"))
         parent.kill()
         parent.wait(timeout=10)
-    assert _all_gone([stage, descendant])
+    diag = tmp_path / "job.diag"
+    detail = diag.read_text() if diag.exists() else "no job diagnostics"
+    assert _all_gone([stage, descendant]), detail
 
 
 def test_stage_process_is_refused_inside_a_b3_profile_worker(

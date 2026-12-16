@@ -5,7 +5,10 @@ The launcher holds the only handle. If the launcher dies for any reason, Windows
 the handle and ends every process in the job, so a stage child and its descendants never
 outlive the parent. ``ActiveProcesses == 0`` is the exit proof for the whole stage tree
 after a normal exit, which ``taskkill /T`` cannot give once the direct child is gone.
-Jobs nest (Windows 8+), so the stage job sits inside any supervising GUI/B3 job.
+Jobs nest (Windows 8+), so the stage job sits inside any supervising GUI/B3 job. The
+child is created suspended and resumed only after it joined the job: a venv
+``python.exe`` is a redirector that starts the real interpreter at once, and a process
+started before the assignment would not belong to the job.
 """
 
 from __future__ import annotations
@@ -84,6 +87,21 @@ def assign(handle: int, process: subprocess.Popen[bytes]) -> None:
     process_handle = getattr(process, "_handle", None)
     if process_handle is None or not kernel32.AssignProcessToJobObject(handle, process_handle):
         raise ctypes.WinError(ctypes.get_last_error())
+
+
+def resume(process: subprocess.Popen[bytes]) -> None:
+    """Resume a child created with CREATE_SUSPENDED (after it joined the job)."""
+    if sys.platform != "win32":
+        raise OSError("NtResumeProcess requires Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    ntdll = ctypes.WinDLL("ntdll")
+    ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    process_handle = getattr(process, "_handle", None)
+    if process_handle is None or ntdll.NtResumeProcess(process_handle) != 0:
+        raise OSError("NtResumeProcess failed")
 
 
 def active_processes(handle: int) -> int:

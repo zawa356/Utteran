@@ -8,8 +8,9 @@ ChildExitUnconfirmedError, which the B3 worker already turns into its reserved
 exit/recovery evidence.
 
 Ownership of the stage tree (child and everything it starts):
-- Windows: a kill-on-close Job Object per child, assigned before the request is sent
-  (the child starts nothing before it has a request). If the launcher dies, Windows ends
+- Windows: a kill-on-close Job Object per child. The child is created suspended and
+  resumed only after it joined the job, so nothing it starts (a venv redirector starts
+  the real interpreter at once) can be outside the job. If the launcher dies, Windows ends
   the tree; after an exit, ``ActiveProcesses == 0`` proves it is gone.
 - POSIX: a new session, so the launcher can kill and prove the whole group. If the
   launcher dies (e.g. B3's own process group is SIGKILLed), the child sees EOF on its
@@ -116,7 +117,9 @@ def _check_runtime(runtime: StageRuntime) -> None:
 
 def _group_kwargs() -> dict[str, Any]:
     if os.name == "nt":
-        return {"creationflags": int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))}
+        # Suspended until it joined its Job Object (see _StageTree / _winjob).
+        flags = int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) | 0x00000004
+        return {"creationflags": flags}
     return {"start_new_session": True}
 
 
@@ -161,6 +164,7 @@ class _StageTree:
             try:
                 self.job = _winjob.create()
                 _winjob.assign(self.job, process)
+                _winjob.resume(process)
             except OSError:
                 # An unowned child is never used: stop it before any request exists.
                 with suppress(OSError):
