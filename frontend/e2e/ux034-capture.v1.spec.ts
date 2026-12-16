@@ -21,6 +21,8 @@ const masks = (page: Page): Locator[] => [
   page.locator("[data-testid='v1-recent-item'] .v-list-item-title:not(:has([data-testid='v1-recent-name']))"),
   page.getByTestId("v1-job-id"),
   page.getByTestId("v1-cancel-target"),
+  // Settings › presets prints the Preset/Policy ids (pre_…/pol_…).
+  page.getByTestId("preset-library").getByText(/\b(pre|pol)_[0-9a-f]{8,}/),
 ].map((locator) => locator.filter({ visible: true }));
 
 async function capture(page: Page, name: string, full = false): Promise<void> {
