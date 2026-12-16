@@ -1,0 +1,310 @@
+/* Layout tokens and the few rules Vuetify does not cover. No external fonts: system UI stack. */
+:root {
+  --u-font: system-ui, "Segoe UI", "Yu Gothic UI", "Meiryo UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  --u-gap: 12px;
+  --u-pane-min: 240px;
+}
+html,
+body,
+.v-application {
+  font-family: var(--u-font);
+}
+body {
+  margin: 0;
+}
+.u-page {
+  padding: var(--u-gap) calc(var(--u-gap) * 1.5);
+  max-width: 1100px;
+}
+.u-stack > * + * {
+  margin-top: var(--u-gap);
+}
+.u-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.u-heading {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin: 0;
+}
+.u-subheading {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin: 0;
+}
+/* Expert workspace: 23/45/32 three panes, 2 columns + bottom row, then one pane with tabs. */
+.u-expert-legacy .u-panes {
+  display: grid;
+  grid-template-columns: minmax(var(--u-pane-min), 23fr) minmax(320px, 45fr) minmax(var(--u-pane-min), 32fr);
+  gap: var(--u-gap);
+  padding: var(--u-gap);
+  align-items: start;
+}
+.u-expert-legacy .u-pane {
+  min-width: 0;
+  overflow: auto;
+}
+.u-expert-legacy .u-pane-switch {
+  display: none;
+}
+@media (max-width: 1279px) {
+  .u-expert-legacy .u-panes {
+    grid-template-columns: minmax(var(--u-pane-min), 1fr) minmax(320px, 2fr);
+  }
+  .u-expert-legacy .u-pane[data-pane="queue"] {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 1023px) {
+  .u-expert-legacy .u-panes {
+    grid-template-columns: 1fr;
+  }
+  .u-expert-legacy .u-pane-switch {
+    display: flex;
+    margin: 12px;
+  }
+  .u-expert-legacy .u-pane:not(.u-pane--current) {
+    display: none;
+  }
+}
+/* Keep keyboard focus visible on every interactive element. */
+:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: 2px;
+}
+.u-w-sm {
+  max-width: 320px;
+}
+.u-w-md {
+  max-width: 420px;
+}
+/* Business-app density: Alert titles at body size rather than Material's headline size. */
+.v-alert-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+/* Settings (UI-3 S1): short section cards, two columns when wide, one when narrow. */
+.u-card .v-card-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+.u-card .v-card-subtitle {
+  white-space: normal;
+}
+.u-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--u-gap);
+}
+/* A text field with its buttons beside it; the buttons wrap below on narrow windows. */
+.u-folder {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-start;
+}
+.u-folder__input {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.u-folder__actions {
+  padding-top: 2px;
+}
+/* Long Windows paths wrap instead of widening the page. */
+.u-path {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+/* UI-3 S2 environment: four-item summary that wraps, long device/model names that break. */
+.u-env-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px var(--u-gap);
+  margin: 0;
+}
+.u-env-summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.u-env-list {
+  margin: 0;
+  padding-left: 1.2em;
+  overflow-wrap: anywhere;
+}
+/* A previous result (not for the current selection) is dimmed in addition to its label. */
+.u-env-stale {
+  opacity: 0.6;
+}
+/* S3-A transcription form. */
+.u-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.u-notes {
+  margin: 0;
+  padding-left: 1.25em;
+}
+.u-break {
+  overflow-wrap: anywhere;
+}
+#input-drop-zone {
+  min-height: 100vh;
+}
+/* S3-B1 input list: a field with its button on one line (wraps on narrow screens). */
+.u-row--field {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+}
+.u-row--field > .v-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+@media (max-width: 599px) {
+  .u-row--field {
+    flex-wrap: wrap;
+  }
+}
+.u-input-list {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+/* Bundle D1 shell: brand, Normal app-bar navigation, Expert sidebar head. */
+.u-brand {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding-inline: 16px 8px;
+}
+.u-appbar-sep {
+  flex: none;
+  width: 1px;
+  height: 24px;
+  margin-inline: 4px 8px;
+  background: rgba(var(--v-border-color), var(--v-border-opacity));
+}
+.u-topnav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  min-width: 0;
+}
+.u-topnav__item--active {
+  box-shadow: inset 0 -2px 0 currentColor;
+}
+.u-no-shrink {
+  flex: none;
+}
+.u-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.u-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 48px;
+  padding-inline: 12px 4px;
+}
+.v-navigation-drawer--rail .u-sidebar-head {
+  justify-content: center;
+  padding-inline: 0;
+}
+/* Bundle D2-A: Expert queue page — table + detail side by side when the page is wide enough,
+   stacked otherwise (container width, not the window). No page-level horizontal scroll. */
+.u-page--wide {
+  max-width: 1440px;
+}
+.u-queue {
+  container-type: inline-size;
+  min-width: 0;
+}
+.u-queue-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.u-queue-toolbar__search {
+  flex: 1 1 16rem;
+  min-width: 12rem;
+}
+.u-queue-toolbar__select {
+  flex: 0 1 12rem;
+  min-width: 10rem;
+}
+.u-queue-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--u-gap);
+  align-items: start;
+}
+@container (min-width: 900px) {
+  .u-queue-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 24rem);
+  }
+}
+.u-queue-grid__list {
+  min-width: 0;
+}
+.u-queue-table table {
+  table-layout: fixed;
+  width: 100%;
+}
+.u-queue-table .v-table__wrapper {
+  overflow-x: hidden;
+}
+.u-queue-table__order {
+  width: 8.5rem;
+}
+.u-queue-table__status {
+  width: 9.5rem;
+}
+.u-queue-table__stage {
+  width: 6rem;
+}
+.u-queue-table td,
+.u-queue-table th {
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.u-queue-table__name {
+  min-width: 0;
+}
+.u-queue-row {
+  cursor: pointer;
+}
+.u-queue-row:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: -2px;
+}
+.u-queue-row--selected > td {
+  background: rgba(var(--v-theme-primary), 0.12);
+}
+.u-queue-row--selected > td:first-child {
+  box-shadow: inset 3px 0 0 rgb(var(--v-theme-primary));
+}
+.u-queue-detail-card {
+  min-width: 0;
+}
+.u-queue-dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 0.875rem;
+}
+.u-queue-dl dt {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+}
+.u-queue-dl dd {
+  margin: 0;
+  min-width: 0;
+}
