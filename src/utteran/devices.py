@@ -326,6 +326,8 @@ class FasterWhisperSelection:
     device_index: int
     compute_type: str
     note: str | None = None
+    # #128: compute types the runtime reports as supported for this device (None: unknown).
+    supported_compute_types: tuple[str, ...] | None = None
 
 
 def system_probes(
@@ -1349,7 +1351,7 @@ def select_faster_whisper_device(
             note = None
             if requested_compute_type == "auto" and compute != "float16":
                 note = f"CUDA float16 が利用できないため {compute} を使用します。"
-            return FasterWhisperSelection("cuda", cuda.index, compute, note)
+            return FasterWhisperSelection("cuda", cuda.index, compute, note, cuda.compute_types)
         compute = _choose_compute_type(
             requested_compute_type,
             runtime.cpu_compute_types,
@@ -1388,6 +1390,7 @@ def select_faster_whisper_device(
         "cuda",
         index,
         _choose_compute_type(requested_compute_type, device.compute_types, "cuda"),
+        supported_compute_types=device.compute_types,
     )
 
 

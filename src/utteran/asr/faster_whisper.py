@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from utteran.asr.base import ASRBackend
+from utteran.ctranslate2_compute import compute_type_accepted
 from utteran.devices import (
     attest_cuda_identities,
     preload_ctranslate2_cuda_libraries,
@@ -20,6 +21,7 @@ from utteran.devices import (
 from utteran.errors import (
     BackendUnavailableError,
     CancelledError,
+    ComputeTypeMismatchError,
     ModelNotFoundError,
     VramExhaustedError,
 )
@@ -47,6 +49,9 @@ class FasterWhisperBackend(ASRBackend):
         self._model: Any | None = None
         self._model_id = ""
         self._device = ""
+        # #128: the replica's own compute type and the runtime's supported types (last load).
+        self.effective_compute_type: str | None = None
+        self.supported_compute_types: tuple[str, ...] | None = None
 
     @classmethod
     def is_available(cls) -> bool:
@@ -113,6 +118,7 @@ class FasterWhisperBackend(ASRBackend):
         selected_device = selection.device
         device_index = selection.device_index
         selected_compute_type = selection.compute_type
+        supported_compute = selection.supported_compute_types
         cpu_threads = 0
         num_workers = 1
         if selection.note:
@@ -146,6 +152,7 @@ class FasterWhisperBackend(ASRBackend):
                 selected_device = fallback.device
                 device_index = fallback.device_index
                 selected_compute_type = fallback.compute_type
+                supported_compute = fallback.supported_compute_types
                 try:
                     self._model = WhisperModel(
                         model_source,
@@ -170,29 +177,47 @@ class FasterWhisperBackend(ASRBackend):
                     exc,
                     record_backend_failure(self.name, "モデル読み込み", exc),
                 )
+        # #128: what the replica reports, never the request copied over (None: not readable).
+        replica = getattr(self._model, "model", None)
+        observed_compute = getattr(replica, "compute_type", None)
+        effective_compute = observed_compute if isinstance(observed_compute, str) else None
         if self._local_only:
-            if self._model is None:
+            if self._model is None or replica is None:
                 raise BackendUnavailableError("CTranslate2 model did not load")
-            replica = self._model.model
-            accepted_compute = {selected_compute_type}
-            if (selected_device, selected_compute_type) == ("cpu", "int8"):
-                accepted_compute.add("int8_float32")
-            if (
-                replica.device != selected_device
-                or replica.compute_type not in accepted_compute
-                or (selected_device == "cuda" and tuple(replica.device_index) != (device_index,))
+            if replica.device != selected_device or (
+                selected_device == "cuda" and tuple(replica.device_index) != (device_index,)
             ):
                 self.unload()
                 raise BackendUnavailableError("CTranslate2 runtime route mismatch")
+            if not compute_type_accepted(
+                selected_device, selected_compute_type, effective_compute, supported_compute
+            ):
+                structured_event(
+                    "asr_compute_type_rejected",
+                    level=logging.WARNING,
+                    backend=self.name,
+                    device=selected_device,
+                    requested_compute_type=selected_compute_type,
+                    effective_compute_type=effective_compute,
+                )
+                self.unload()
+                raise ComputeTypeMismatchError(
+                    "CTranslate2 compute type mismatch: requested "
+                    f"{selected_compute_type}, loaded {effective_compute or 'unknown'}"
+                )
         load_duration = time.perf_counter() - load_started
         self._model_id = model_id
         self._device = f"cuda:{device_index}" if selected_device == "cuda" else selected_device
+        self.effective_compute_type = effective_compute
+        self.supported_compute_types = supported_compute
         structured_event(
             "asr_backend_resolved",
             backend=self.name,
             model=model_id,
             device=self._device,
             compute_type=selected_compute_type,
+            requested_compute_type=compute_type,
+            effective_compute_type=effective_compute,
             cpu_threads=cpu_threads,
             num_workers=num_workers,
             load_duration_seconds=round(load_duration, 3),

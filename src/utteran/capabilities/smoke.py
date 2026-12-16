@@ -64,6 +64,7 @@ from utteran.capabilities.evidence import (
 )
 from utteran.capabilities.fingerprints import current_fingerprints
 from utteran.capabilities.recipes import get_recipe
+from utteran.ctranslate2_compute import compute_type_accepted
 from utteran.diagnostics import capture_diagnostics
 from utteran.errors import ChildExitUnconfirmedError
 from utteran.models.catalog import get_model
@@ -87,13 +88,11 @@ OFFLINE_ENVIRONMENT = {
     "PYANNOTE_METRICS_ENABLED": "0",
 }
 
-# CTranslate2 reports the *effective* compute type. On CPU a requested ``int8`` runs as,
-# and is reported as, ``int8_float32`` (observed with CTranslate2 4.8.1 in the Cloud
-# code-path check). Only this explicit alias is accepted; every other difference,
-# including any CUDA difference, is a compute_mismatch (fail closed).
-EQUIVALENT_COMPUTE: dict[tuple[str, str], frozenset[str]] = {
-    ("cpu", "int8"): frozenset({"int8", "int8_float32"}),
-}
+# CTranslate2 reports the *effective* compute type. Which effective type satisfies the
+# requested one is decided by ``utteran.ctranslate2_compute`` (#128), the same rule the
+# backend load applies: the CPU ``int8`` alias, and on CUDA a generic ``int8`` concretised to
+# ``int8_float32``/``int8_float16`` only when the runtime reports it as supported for the
+# GPU. Every other difference is a compute_mismatch (fail closed).
 
 FIXTURE_RATE = 16_000
 FIXTURE_SECONDS = 3
@@ -322,6 +321,8 @@ class RuntimeReport:
     diarization_device: str | None = None
     diarization_required_memory_bytes: int | None = None
     diarization_available_memory_bytes: int | None = None
+    # #128: compute types the runtime reports as supported for the device (None: unknown).
+    supported_compute_types: tuple[str, ...] | None = None
 
 
 class SmokeFailure(Exception):
@@ -498,7 +499,12 @@ class FasterWhisperSmokeRuntime:
         settings: ProcessingSettings | None = None,
     ) -> RuntimeReport:
         from utteran.asr.faster_whisper import FasterWhisperBackend
-        from utteran.errors import BackendUnavailableError, ModelNotFoundError, VramExhaustedError
+        from utteran.errors import (
+            BackendUnavailableError,
+            ComputeTypeMismatchError,
+            ModelNotFoundError,
+            VramExhaustedError,
+        )
         from utteran.memory import measure_peak, read_memory
         from utteran.types import ASROptions
         from utteran_contracts.prompting import CURRENT_PROMPT_COMPILER, compile_prompt
@@ -525,6 +531,8 @@ class FasterWhisperSmokeRuntime:
                     raise SmokeFailure("out_of_memory") from None
                 except MemoryError:
                     raise SmokeFailure("out_of_memory") from None
+                except ComputeTypeMismatchError:
+                    raise SmokeFailure("compute_mismatch") from None
                 except BackendUnavailableError:
                     raise SmokeFailure("backend_unavailable") from None
                 except ModelNotFoundError:
@@ -571,6 +579,7 @@ class FasterWhisperSmokeRuntime:
             observed_device = getattr(replica, "device", None)
             observed_indices = getattr(replica, "device_index", None)
             observed_compute = getattr(replica, "compute_type", None)
+            supported = getattr(backend, "supported_compute_types", None)
         if isinstance(sampler, _VramPeak):
             # NVML reports N/A under some drivers (e.g. Windows WDDM) -> unknown, not guessed.
             gpu_used = sampler.peak
@@ -597,6 +606,11 @@ class FasterWhisperSmokeRuntime:
             duration_seconds=duration,
             required_memory_bytes=peak if device == "cpu" else gpu_used,
             available_memory_bytes=available,
+            supported_compute_types=(
+                tuple(supported)
+                if isinstance(supported, tuple) and all(isinstance(t, str) for t in supported)
+                else None
+            ),
         )
 
 
@@ -1077,10 +1091,9 @@ def _run_smoke(
             observed_encoder=None if report.route is None else report.route[0],
             observed_decoder=None if report.route is None else report.route[1],
         )
-    accepted = EQUIVALENT_COMPUTE.get(
-        (identity.device, identity.compute_type), frozenset({identity.compute_type})
-    )
-    if report.compute_type not in accepted:
+    if not compute_type_accepted(
+        identity.device, identity.compute_type, report.compute_type, report.supported_compute_types
+    ):
         _check_failed("compute_check")
         return failed("compute_mismatch")
     if not report.duration_seconds > 0:

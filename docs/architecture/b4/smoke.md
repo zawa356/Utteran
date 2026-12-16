@@ -37,8 +37,14 @@
   これは独立した2点の観測ではなく、**共通のモデル実行先から派生したattestation**である。whisper.cpp・OpenVINO等のcomponent分離配置には一般化しない。
   また、モデル全体のdevice情報は、個々のCUDA kernelがすべてGPUで実行されたことの証明ではない。
 - `compute_type`の実効値が要求と異なれば（CTranslate2の暗黙変換）、smokeを`failed`（`compute_mismatch`）とし証拠に採用しない。
-  例外は1つだけ: CPUで要求`int8`はCTranslate2が実効値`int8_float32`として返す（Cloud Linuxで実測、下記§7）。この別名だけを明示表で許容し、
-  CUDAを含む他の差は全て`compute_mismatch`。
+  例外は一般指定`int8`の具体化だけ（規則は`utteran.ctranslate2_compute`の1か所で、smokeの`compute_check`とWorker/Setupのモデル読込照合が共用）:
+  CPUで要求`int8`→実効`int8_float32`（Cloud Linuxで実測、下記§7）。CUDAで要求`int8`→実効`int8_float32`または`int8_float16`
+  （CTranslate2 4.8.1 `docs/quantization.md`の仕様。CC 6.1 の GTX 1070 Ti で`int8_float32`を実測、0.1.79/#128）。CUDAの具体化は、
+  同じruntimeが同じGPU序数について`get_supported_compute_types`で支持を報告した型に限り、支持が不明なら許容しない。
+  明示した具体型の変更、`int8`から`float32`/`float16`への非量子化、未知値・空値、device/序数/GPU識別の不一致は全て拒否
+  （読込時は`ComputeTypeMismatchError`→smoke`compute_mismatch`。route不一致は従来どおり`backend_unavailable`）。
+  証拠scope・校正scopeは要求値（設定）のまま。実効値はreplicaから読んだ値だけを`asr_backend_resolved`の`effective_compute_type`と
+  smoke traceの`observed_compute_type`に記録し、要求値で補わない。
 - 既存`FasterWhisperBackend.load()`は`device="auto"`のときだけCPUへfallbackする。smokeは常に明示device（`cpu`／`cuda:<index>`）で呼ぶため
   fallback経路に入らない。明示`cuda:N`が使えなければ既存実装が`BackendUnavailableError`を投げる（自動fallbackなし）。
 

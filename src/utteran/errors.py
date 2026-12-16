@@ -57,6 +57,10 @@ class BackendUnavailableError(DependencyError):
     """Raised when a selected inference backend is not installed."""
 
 
+class ComputeTypeMismatchError(BackendUnavailableError):
+    """The loaded model runs with a compute type the request does not allow (#128)."""
+
+
 class ChildExitUnconfirmedError(BackendUnavailableError):
     """A subprocess may still be active; the worker must surface uncertain ownership."""
 
