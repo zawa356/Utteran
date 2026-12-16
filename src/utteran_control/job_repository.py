@@ -391,10 +391,19 @@ class JobControlStore(ControlStore):
         message = f"jobs:v2:{snapshot_id}:{offset}:{limit}:filter={selected}:{scope}".encode()
         return hmac.new(self._secret, message, hashlib.sha256).hexdigest()
 
-    def _listed_jobs(self, db: sqlite3.Connection, visibility: str | None) -> tuple[str, list[str]]:
-        """(filter name, job ids in list order). Layouts before v7 have no visibility."""
+    def _list_filter(self, visibility: str | None) -> str:
+        """Validate the requested filter and return its name; reads no rows.
+
+        Cursor continuation needs only this (the filter is part of the cursor MAC), so it
+        never re-reads the job ids. Layouts before v7 have no visibility.
+        """
         if visibility not in (None, "all"):
             raise ControlError(E.REQUEST_INVALID)
+        return "all"
+
+    def _listed_jobs(self, db: sqlite3.Connection, visibility: str | None) -> tuple[str, list[str]]:
+        """(filter name, job ids in list order)."""
+        self._list_filter(visibility)
         rows = db.execute("SELECT operation_id FROM job_snapshots ORDER BY rowid").fetchall()
         return "all", [row[0] for row in rows]
 
@@ -434,8 +443,7 @@ class JobControlStore(ControlStore):
         if cursor is not None:
             # The filter is part of the cursor's MAC: a cursor is valid only with the
             # filter it was issued for (None = this layout's default).
-            with self._transaction(write=False) as db:
-                selected = self._listed_jobs(db, visibility)[0]
+            selected = self._list_filter(visibility)
             match = _CURSOR.fullmatch(cursor) if isinstance(cursor, str) else None
             if match is None:
                 raise ControlError(E.CURSOR_INVALID)

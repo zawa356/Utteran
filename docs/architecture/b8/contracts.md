@@ -13,7 +13,7 @@
 | `PlanContent`（hash対象） | 上記＋inventory_fingerprint、estimate、changes、steps、preserved_environment_ids、required_agreements、missing_credentials |
 | `SetupPlan` | id `plan_*`、revision、state（proposed/approved/consumed/expired）、inventory_revision、plan_hash、created_at/expires_at＋PlanContent |
 | `ApprovalRequest` / `Approval` | plan_hash、accepted_agreement_ids / id `apr_*`、plan_revision、expires_at |
-| `SetupStart` | plan_ref{id,revision}、approval_id |
+| `SetupStart` | plan_ref{id,revision}、approval_id、任意 first_run_dispatch（0.1.75、UX-021: 真の初回だけ開始と同時にdispatchを再開。条件はストアが判定し、不成立なら何も変えない） |
 | `SetupOperation` | id `setup_*`、revision、plan_ref、profile_kind、status、held、recovery_required、reason_code、waiting_reason、attempt_number（未dispatchはnull）、attempts、steps（StepProgress）、retry_of、error{code,step_id} |
 | `StepProgress` | step_id、kind、status（pending/running/succeeded/failed/interrupted/skipped）、reason_code、evidence{kind,observed_at}\|null |
 

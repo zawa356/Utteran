@@ -25,6 +25,7 @@ import { type ReadonlyStore, Store } from "../store";
 import type { FormState } from "../transcription";
 import { isFinished, type LogicalJob } from "./logicalJobs";
 import type { LibraryState } from "./library";
+import { resolveOutput } from "./outputFolder";
 import { canonical, clone, commonOverrides, effectiveSettings, fileOverrides } from "./settings";
 
 /** B7 `MAX_BATCH`. */
@@ -179,7 +180,7 @@ export class V1BatchController {
     if (rows.length === 0) issues.push({ field: "rows", problem: "none" });
     if (rows.length > V1_MAX_BATCH) issues.push({ field: "rows", problem: "too_many" });
     const defaultOutput = this.form.get().draft.outputDir;
-    const outputs = rows.map((row) => (row.output.kind === "custom" ? row.output.path : defaultOutput));
+    const outputs = rows.map((row) => resolveOutput(row, defaultOutput).dir);
     rows.forEach((row, index) => {
       const input = checkPath(row.inputPath, "input_file") ?? availabilityProblem(row);
       if (input) issues.push({ field: "input", rowId: row.clientFileId, problem: input });

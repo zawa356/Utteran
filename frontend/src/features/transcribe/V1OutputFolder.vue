@@ -23,8 +23,8 @@ const draft = computed(() => form.value.draft);
         :model-value="draft.outputDir"
         :readonly="form.picking === 'output_folder'"
         :maxlength="MAX_JOB_PATH_LENGTH + 1"
-        :hint="draft.outputSource === 'saved_default' ? t('tx.output.source.saved_default') : undefined"
-        :persistent-hint="draft.outputSource === 'saved_default'"
+        :hint="draft.outputSource === 'saved_default' ? t('tx.output.source.saved_default') : draft.outputDir === '' ? t('tx.output.autoHint') : undefined"
+        :persistent-hint="draft.outputSource === 'saved_default' || draft.outputDir === ''"
         hide-details="auto"
        
         autocomplete="off"

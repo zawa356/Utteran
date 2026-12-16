@@ -10,7 +10,7 @@
 import { bool, int, list, oneOf, optStr, record, ShapeError, str } from "./guards";
 import type { HttpClient } from "./http";
 import { IDEMPOTENCY_KEY_PATTERN, type MutationIntent } from "./idempotency";
-import { ifMatch } from "./v1";
+import { ifMatch } from "./ifMatch";
 import type { JsonObject } from "./v1Resources";
 
 export const SETUP_WRITE_TIMEOUT_MS = 30_000;

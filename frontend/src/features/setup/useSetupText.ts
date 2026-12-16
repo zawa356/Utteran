@@ -3,13 +3,28 @@ import { useI18n } from "../../composables/core";
 import type { MessageKey } from "../../i18n";
 import { ja } from "../../i18n/ja";
 
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * Local time with its UTC offset, e.g. `2026-12-16 10:00 (UTC+09:00)` (UX-031/032): GUI logs are
+ * UTC, so a person can correlate a shown time with a log line. Unparseable input is shown as is.
+ */
+export function formatLocalWithUtcOffset(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const off = -d.getTimezoneOffset();
+  const abs = Math.abs(off);
+  const zone = `UTC${off < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} (${zone})`;
+}
+
 /**
  * #96 Setup port: the short, natural labels shared by the setup pages (UX-023/025). Codes from the
  * server are translated when a text exists; an unknown code stays visible as itself (never hidden,
  * never guessed). Internal ids, reasons and evidence stay in the folded details.
  */
 export function useSetupText() {
-  const { t, language } = useI18n();
+  const { t } = useI18n();
   const known = (key: string): MessageKey | null => (key in ja ? (key as MessageKey) : null);
   /** `prefix.code` when it exists, otherwise the visible "unclassified (code)" text. */
   const code = (prefix: string, value: string | null | undefined, fallback: MessageKey = "fs.code.other"): string =>
@@ -50,10 +65,12 @@ export function useSetupText() {
     return gb >= 1 ? t("fs.size.gb", { n: gb.toFixed(1) }) : t("fs.size.mb", { n: Math.max(1, Math.round(value / 1024 ** 2)) });
   }
   const tri = (value: boolean | null | undefined) => (value === true ? t("fs.tri.yes") : value === false ? t("fs.tri.no") : t("fs.tri.unknown"));
-  const time = (iso: string | null | undefined) => {
-    if (!iso) return "";
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(language.value === "ja" ? "ja-JP" : "en-US");
-  };
-  return { t, known, code, profileName, assetName, stepName, stepStatus, stepTarget, bytes, tri, time };
+  const time = (iso: string | null | undefined) => (iso ? formatLocalWithUtcOffset(iso) : "");
+  /**
+   * Which memory a device's budget is about (UX-019/025/031/032). Only what the contract states:
+   * a CPU run is bounded by system RAM, CUDA by the card's VRAM; "gpu"/"npu"/unknown do not say
+   * whether the memory is dedicated or shared, so no kind is invented for them.
+   */
+  const memoryLabel = (device: string | null | undefined) => (device === "cpu" ? t("fs.mem.ram") : device === "cuda" ? t("fs.mem.vram") : t("fs.mem.unknown"));
+  return { t, known, code, profileName, assetName, stepName, stepStatus, stepTarget, bytes, tri, time, memoryLabel };
 }

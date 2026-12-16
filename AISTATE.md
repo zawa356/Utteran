@@ -1,5 +1,10 @@
 # AI 作業状態
 
+## 束H H3＋H4（2026-12-16 JST、開発版0.1.75）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/105#issuecomment-7754129935)。基点 #107 `50718b8`。UX-021（初回の開始1回、サーバー判定・fail closed）、UX-028/029/030/032/033、H1-13/14/19/20、Windows pytestの3分割。UX-014/016は契約変更が必要なため保留。[対応表・計測・CI](docs/architecture/program/h3-h4-ux-maintenance.md)
+- 実WebView2・GPU・Windows DPI/IME/D&Dは NOT_RUN（H6）。PRはDraft。H5/H6/H7は未着手。
+
 ## 束H H2-C（2026-12-15 JST、開発版0.1.74・#107に集約）
 
 - **オーナーレビュー限定修正（P1-1/P1-2/P2-1）**：メモリの推定は警告だけにした（`impossible` と事前のCPU退避を廃止）。校正はGPU個体とモデルのscopeに限定し、`memory-calibration-v3.json` に分離した（旧ファイルは読取専用）。GUIで選んだCUDA GPUはUUID digestで読込直前に再照合し、異なれば中止する。照合できないGPUは序数で表示する。v1・Vulkan・XPUの個体指定は NOT_SUPPORTED。[記録](docs/architecture/program/h2-diagnostics-reliability.md#h2-c-オーナーレビュー限定修正2026-12-15)

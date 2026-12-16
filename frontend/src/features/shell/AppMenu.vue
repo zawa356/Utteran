@@ -57,6 +57,13 @@ const groups = computed<Group[]>(() => {
   ];
 });
 
+const root = ref<HTMLElement | null>(null);
+/** The opening menu item is gone once the menu closed, so focus goes back to the menu (button) itself. */
+function restoreFocus() {
+  const target = root.value?.querySelector<HTMLElement>('[data-testid="menu-tools"], [data-testid="menu-button"]');
+  target?.focus();
+}
+
 function run(action: Action) {
   switch (action) {
     case "addFile":
@@ -93,7 +100,7 @@ function run(action: Action) {
 </script>
 
 <template>
-  <div class="u-appmenu" data-testid="app-menu" :data-style="asBar ? 'bar' : 'button'">
+  <div ref="root" class="u-appmenu" data-testid="app-menu" :data-style="asBar ? 'bar' : 'button'">
     <template v-if="asBar">
       <v-menu v-for="g in groups" :key="g.id" location="bottom start">
         <template #activator="{ props: menu }">
@@ -120,9 +127,10 @@ function run(action: Action) {
         </template>
       </v-list>
     </v-menu>
-    <v-dialog v-model="logsOpen" max-width="640" :aria-label="t('ui3.menu.logs')" data-testid="menu-logs-dialog">
-      <LogCard />
-      <div class="u-dialog-actions"><v-btn variant="text" data-testid="menu-logs-close" @click="logsOpen = false">{{ t("common.close") }}</v-btn></div>
+    <v-dialog v-model="logsOpen" max-width="640" scrollable :aria-label="t('ui3.menu.logs')" data-testid="menu-logs-dialog" @after-leave="restoreFocus">
+      <LogCard dialog>
+        <template #actions><v-btn variant="text" data-testid="menu-logs-close" @click="logsOpen = false">{{ t("common.close") }}</v-btn></template>
+      </LogCard>
     </v-dialog>
     <AboutDialog v-model="aboutOpen" />
   </div>
@@ -133,12 +141,6 @@ function run(action: Action) {
   display: flex;
   align-items: center;
   flex: none;
-}
-.u-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  padding: 4px 8px;
-  background: rgb(var(--v-theme-surface));
 }
 .u-appmenu :deep(.v-btn) {
   letter-spacing: normal;

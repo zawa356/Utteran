@@ -726,7 +726,8 @@ html.p-resizing * {
 }
 .p-dl {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  /* A long label (e.g. "RAM (system memory)") wraps before it squeezes the value column. */
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   gap: 4px 16px;
   margin: 0;
 }

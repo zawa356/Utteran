@@ -647,9 +647,61 @@ class SetupControlStore(JobControlStore):
                 (now, row[0]),
             )
             self._queue_changed(db, R.SUBMITTED)
+            if start.first_run_dispatch and self._first_run_dispatch_allowed(db, operation_id):
+                db.execute("UPDATE queue SET dispatch = 'running'")
+                self._queue_changed(db, R.QUEUE_RESUMED)
             if self._fault is not None:
                 self._fault("setup_before_replay")
             return self._remember_operation(db, scope, digest, 202, operation_id, location=True)
+
+    def _first_run_dispatch_allowed(self, db: sqlite3.Connection, operation_id: str) -> bool:
+        """UX-021: may the first-run Start also resume dispatch? Fail closed on any doubt.
+
+        Only when dispatch is paused, no lease is held, the new setup is the only queue item,
+        no other operation is unfinished or awaiting recovery, no job and no successful
+        operation ever existed in this store, and the pause in effect was made by startup
+        recovery (a pause by the person, or a compacted history, keeps the queue paused).
+        """
+        if db.execute("SELECT dispatch FROM queue").fetchone()[0] != "paused":
+            return False
+        if db.execute("SELECT 1 FROM leases LIMIT 1").fetchone() is not None:
+            return False
+        other_item = db.execute(
+            "SELECT 1 FROM queue_items WHERE operation_id != ? LIMIT 1", (operation_id,)
+        ).fetchone()
+        if other_item is not None:
+            return False
+        other_operation = db.execute(
+            "SELECT 1 FROM operations WHERE id != ? AND (kind = 'job' "
+            "OR recovery_required IS NOT NULL "
+            "OR status NOT IN ('failed', 'cancelled')) LIMIT 1",
+            (operation_id,),
+        ).fetchone()
+        if other_operation is not None:
+            return False
+        return self._pause_origin(db) == R.RECOVERY_PAUSED.value
+
+    def _pause_origin(self, db: sqlite3.Connection) -> str | None:
+        """Reason of the queue event that actually switched dispatch from running to paused.
+
+        Every queue event records the dispatch state after it, and recovery also emits
+        ``recovery_paused`` when it only holds waiting items under an existing pause, so the
+        newest such reason is not the origin (owner review P1). The origin is the oldest
+        event of the newest unbroken run of ``paused`` events; it is known only when the
+        event before it says ``running`` or, with no compaction ever, when it is the first
+        queue event (a fresh store starts running). Anything else is unknown (None).
+        """
+        origin: str | None = None
+        rows = db.execute(
+            "SELECT status, reason_code FROM outbox WHERE type = 'queue_changed' ORDER BY seq DESC"
+        )
+        for status, reason in rows:
+            if status == "running":
+                return origin
+            if status != "paused":
+                return None
+            origin = reason
+        return origin if self._epoch(db)[1] == 0 else None
 
     def _cas_setup(self, db: sqlite3.Connection, operation_id: str, expected: int) -> S:
         kind, status, revision, _ = self._row(db, operation_id)

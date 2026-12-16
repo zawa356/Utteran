@@ -14,7 +14,9 @@ import { useSetupText } from "./useSetupText";
  * what is happening, "n/m steps done", one line per step (short name with its model, status only;
  * a reused step says so), an indeterminate bar on the running step only (no byte or time
  * measurement exists, so no % and no ETA). A paused shared queue is explained in setup terms with
- * the explicit resume action (never resumed automatically). A failure names the step, the known
+ * the explicit resume action. UX-021: a true first installation is started by its Start alone
+ * (decided by the server); when the server kept the queue paused (other work, a pause by the
+ * person, recovery), the resume stays explicit and never runs anything implicitly. A failure names the step, the known
  * cause and the next action, with the #101 details (report on request, copy) and retry in the
  * footer. Internal ids, reasons and times are in the folded details.
  */
@@ -69,7 +71,7 @@ const queued = computed(() => op.value.status === "queued");
     </div>
 
     <div v-if="queued && state.queue.dispatch === 'paused'" class="p-notice" role="status" data-testid="fsetup-queue-paused">
-      <span class="text-body-medium">{{ firstRun ? t("fs.run.pausedFirst") : t("fs.run.paused") }}</span>
+      <span class="text-body-medium">{{ firstRun && state.queue.ahead === 0 ? t("fs.run.pausedFirst") : t("fs.run.paused") }}</span>
       <v-btn color="primary" variant="tonal" :loading="state.queue.phase === 'pending'" data-testid="fsetup-queue-resume" @click="setup.resumeDispatch()">{{ t("fs.run.resumeQueue") }}</v-btn>
     </div>
     <p v-else-if="queued && state.queue.ahead > 0" class="text-body-medium" data-testid="fsetup-queue-ahead">{{ t("fs.run.ahead", { n: state.queue.ahead }) }}</p>

@@ -15,7 +15,7 @@ import { ApiError } from "./errors";
 import { bool, int, list, oneOf, record, ShapeError, str } from "./guards";
 import type { HttpClient } from "./http";
 import { IDEMPOTENCY_KEY_PATTERN, type MutationIntent } from "./idempotency";
-import { ifMatch } from "./v1";
+import { ifMatch } from "./ifMatch";
 
 export type JsonObject = Record<string, unknown>;
 

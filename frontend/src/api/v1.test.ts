@@ -3,7 +3,8 @@ import { json, scriptedFetch } from "../test/fakeFetch";
 import { ApiError } from "./errors";
 import { createHttpClient } from "./http";
 import { IDEMPOTENCY_KEY_PATTERN, MutationIntent, newIdempotencyKey } from "./idempotency";
-import { createV1Api, ifMatch, parseEventEnvelope, parseSyncSnapshot } from "./v1";
+import { ifMatch } from "./ifMatch";
+import { createV1Api, parseEventEnvelope, parseSyncSnapshot } from "./v1";
 
 const EPOCH = "a".repeat(32);
 const JOB = "job_" + "1".repeat(32);

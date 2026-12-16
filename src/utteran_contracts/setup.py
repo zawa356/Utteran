@@ -290,6 +290,12 @@ class ApprovalRequest(VersionedContract):
 class SetupStart(VersionedContract):
     plan_ref: Ref
     approval_id: ApprovalId
+    # UX-021: the person's Start in the first-run wizard also asks to run this setup now.
+    # The store honours it only for a true first installation (no job and no succeeded
+    # operation ever, nothing else queued, active or awaiting recovery, and dispatch paused
+    # by startup recovery rather than by the person). Otherwise the queue is left as is and
+    # the explicit resume stays the only way to run it. Never resumes other work.
+    first_run_dispatch: StrictBool | None = None
 
 
 class SetupRetryRequest(VersionedContract):

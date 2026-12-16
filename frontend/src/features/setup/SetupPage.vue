@@ -46,7 +46,7 @@ onMounted(() => bootSetup(core));
 
 <template>
   <div class="u-setup-page" data-testid="section-setup">
-    <SetupWizard v-if="open" @close="manual = false" />
+    <SetupWizard v-if="open" @close="manual = false" @finished="core.shell.navigate('transcribe')" />
     <section v-else class="u-page p-page-wide u-stack" aria-labelledby="setup-heading" data-testid="setup-page">
       <div class="u-row">
         <h1 id="setup-heading" class="u-heading">{{ t("section.setup") }}</h1>

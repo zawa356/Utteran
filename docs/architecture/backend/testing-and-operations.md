@@ -30,7 +30,7 @@ Issue #27の方針を継承し、製品の検査jobは独立して実行する�
 | `linux-lint` | ubuntu | `ruff check`、`ruff format --check`（`src tests tools`） | — |
 | `linux-types` | ubuntu | `mypy`（strict）と`mypy --platform win32`（Windows専用分岐を型検査） | `tests/`は対象外（pyprojectの`packages`） |
 | `linux-tests` | ubuntu | `pytest -m "not requires_model"` | モデル・GPU・Windows専用test |
-| `windows-tests` | windows | 同上＋Job Object親死亡testを**毎回20回反復**＋B6 concurrent snapshot **10回反復**。本体は `--durations=20` で計測 | GPU・実モデル・installer |
+| `windows-tests`（matrix 1〜3/3） | windows | 同上をファイル単位3 shardに分割（`tools/ci_test_shards.py`が全`tests/**/test_*.py`を重複なく1 shardへ割当て、`--check`で欠落・重複を検出）＋Job Object親死亡testを**毎回20回反復**＋B6 concurrent snapshot **10回反復**（shard 3のみ）。本体は `--durations=20` で計測。job IDは不変で、gateは全shardの成功を要求 | GPU・実モデル・installer |
 | `windows-powershell` | windows | 全tracked `.ps1`のPS 5.1 AST parse、安全な起動allowlist | installer統合（下記） |
 | `contracts-python-3-11` / `contracts-python-3-12` | ubuntu 3.11/3.12 | 契約・境界・B5〜B9・**B7〜B9横断E2E**のtestとschema `--check` | — |
 | `powershell-bom` | ubuntu | 全tracked `.ps1`のUTF-8 BOM | — |
@@ -60,8 +60,9 @@ CIではrunnerごとに異なるloopback portと合成データrootを使い、�
 npm cacheはOS・architecture・Node／npm pin・lockfileに紐付くdownload cacheのみ。npm ciとuvのlocked installは常に実行する。
 
 基準のWindows pytestでは本体が約6分42秒〜10分47秒、競合反復の合計が約38〜52秒だった。
-反復だけを別runnerに移す効果が小さいため、今回は単一Windows jobを維持する。新しいdurationsの計測を、
-順序・子process・排他に配慮したファイル単位の分割を検討する材料にする。
+その後のdurations（run 49541940137）で`tests/test_eb_worksets.py`の2件が約173秒を占めると判明したため、
+pytest-xdistを使わずファイル単位で3 shardへ分割した（重みは`tools/ci_test_shards.py`の`WEIGHTS`、未登録の新ファイルは既定重みで必ずどこかに入る）。
+反復2種はshard 3に置き、その分をshard 3の予約重み（`--reserve-last 50`）として割当てに織り込む。
 失敗時はActionsでRe-run failed jobsを選ぶ。baseが更新されたときは最新mainを取り込み、
 新しいPR候補でfullを実行する。SHA・所要時間・runner-minutesの実測はIssue #84のDraft PRに記録する。
 

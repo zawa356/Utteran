@@ -3,7 +3,7 @@ import { ApiError } from "../../api/errors";
 import type { MutationIntent } from "../../api/idempotency";
 import type { Diagnostics, Readiness, SetupApi, SetupDefaults, SetupOperation, SetupPlan, SetupReport } from "../../api/setup";
 import type { JsonObject, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v1Resources";
-import { DIARIZATION_REF, defaultSettings, planRequest, readinessKey, reportKey, scopeKey, SetupController, verifyRefusal } from "./setup";
+import { DIARIZATION_REF, defaultSettings, goesHomeAfterDone, planRequest, readinessKey, reportKey, scopeKey, SetupController, verifyRefusal } from "./setup";
 
 const OP = "setup_" + "ab".repeat(16);
 const PLAN = "plan_" + "cd".repeat(16);
@@ -292,6 +292,27 @@ describe("SetupController", () => {
     expect(((body.verification_settings as JsonObject).diarization as JsonObject).enabled).toBe(false);
   });
 
+  it("UX-021: only the first-run Start asks the server to run it now; the flag is replayed, never a resume call", async () => {
+    const { api, controller } = make();
+    await controller.createPlan();
+    expect(await controller.confirmAndStart()).toBe(true);
+    let start = api.intents.filter((i) => "approval_id" in i.body).at(-1)!;
+    expect("first_run_dispatch" in start.body).toBe(false);
+
+    const first = make();
+    first.api.startFails.push(new ApiError({ kind: "timeout", outcomeUnknown: true }));
+    await first.controller.createPlan();
+    expect(await first.controller.confirmAndStart({ firstRun: true })).toBe(false);
+    expect(await first.controller.confirmAndStart({ firstRun: true })).toBe(true);
+    const starts = first.api.intents.filter((i) => "approval_id" in i.body);
+    expect(starts).toHaveLength(2);
+    expect(starts[0]!.body.first_run_dispatch).toBe(true);
+    expect(starts[1]!.key).toBe(starts[0]!.key); // same key: the server replays, no second change
+    expect(first.api.calls).not.toContain("setDispatch");
+    start = starts[1]!;
+    expect(start.body.first_run_dispatch).toBe(true);
+  });
+
   it("puts the main model first, adds diarization and needs the agreement before starting", async () => {
     const { api, controller } = make();
     controller.setMode("custom");
@@ -575,7 +596,8 @@ describe("SetupController", () => {
     api.diag = diagnostics("completed", "cpu");
     await controller.loadDiagnostics();
     expect(controller.store.get().plan.plan).not.toBeNull();
-    expect(controller.store.get().choice.profile).toBe("cuda");
+    // UX-033: the explicit profile survives the switch to the standard setup (it is not re-detected).
+    expect(controller.store.get().choice.profile).toBe("cpu");
   });
 
   it("failure → retry sends one new intent; an unknown action outcome re-reads instead of resending", async () => {
@@ -702,6 +724,28 @@ describe("SetupController", () => {
     expect(controller.store.get().mode).toBe("standard");
   });
 
+  it("UX-033: explicit models, main model and diarization survive standard <-> custom round trips", async () => {
+    const { api, controller } = make();
+    controller.setMode("custom");
+    controller.edit({ models: ["small", "large-v3"], primary: "large-v3", diarization: true });
+    controller.setMode("standard");
+    controller.setMode("custom");
+    expect(controller.store.get().choice).toMatchObject({ models: ["small", "large-v3"], primary: "large-v3", diarization: true });
+    controller.setMode("standard");
+    expect(controller.store.get().choice).toMatchObject({ primary: "large-v3", diarization: true });
+    expect(controller.store.get().plan.plan).toBeNull(); // a mode change still voids the plan
+    expect(api.calls).not.toContain("start");
+  });
+
+  it("UX-033: without an explicit choice the standard setup still follows the recommendation", async () => {
+    const { api, controller } = make();
+    api.diag = diagnostics("completed", "cuda");
+    await controller.loadDiagnostics();
+    controller.setMode("custom");
+    controller.setMode("standard");
+    expect(controller.store.get().choice).toMatchObject({ profile: "cuda", models: ["large-v3-turbo"], primary: "large-v3-turbo" });
+  });
+
   it("#96 review: a model chosen in the standard setup is never replaced by a later detection", async () => {
     const { api, controller } = make();
     controller.edit({ primary: "large-v3", models: ["large-v3"] });
@@ -776,5 +820,17 @@ describe("SetupController failure report (#101)", () => {
     controller.dismissResult();
     expect(controller.store.get().report).toEqual({ phase: "idle", data: null, error: null, key: null });
     controller.dispose();
+  });
+});
+
+describe("goesHomeAfterDone (UX-028)", () => {
+  it("only a succeeded, non-verification setup leads home", () => {
+    expect(goesHomeAfterDone(operation("succeeded"), "standard")).toBe(true);
+    expect(goesHomeAfterDone(operation("succeeded"), "custom")).toBe(true);
+    expect(goesHomeAfterDone(operation("succeeded"), "verify")).toBe(false);
+    for (const status of ["failed", "cancelled", "interrupted", "running", "queued", "waiting_user", "cancelling"]) {
+      expect(goesHomeAfterDone(operation(status), "standard")).toBe(false);
+    }
+    expect(goesHomeAfterDone(null, "standard")).toBe(false);
   });
 });

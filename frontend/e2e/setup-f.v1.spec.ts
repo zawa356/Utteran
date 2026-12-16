@@ -157,8 +157,10 @@ test("F-03 custom CPU: failed verification → retry succeeds; an additional set
   await runToEnd(app);
   await expect(app.getByTestId("fsetup-defaults-created")).toBeVisible();
   await expect(app.getByTestId("fsetup-ready-details")).toContainText("fw-cpu");
-  // A second, additional setup never rewrites the defaults. Done returns to the Setup page.
+  // A second, additional setup never rewrites the defaults. Done (UX-028) goes to the transcription home.
   await app.getByTestId("wizard-done").click();
+  await expect(app.getByTestId("content")).toHaveAttribute("data-section", "transcribe");
+  await app.getByTestId("nav-setup").click();
   await expect(app.getByTestId("setup-page")).toBeVisible();
   await expect(app.getByTestId("fsetup-ready-yes")).toBeVisible();
   await app.getByTestId("env-setup").click();
@@ -296,6 +298,8 @@ test("F-07 (#95 review P2) plan A finished → plan B is approved and started wi
   await startPlan(app);
   await runToEnd(app);
   await app.getByTestId("wizard-done").click();
+  await expect(app.getByTestId("content")).toHaveAttribute("data-section", "transcribe");
+  await app.getByTestId("nav-setup").click();
   await expect(app.getByTestId("setup-page")).toBeVisible();
   // Same choice, a new plan B: reviewed and started from the beginning.
   await app.getByTestId("env-setup").click();

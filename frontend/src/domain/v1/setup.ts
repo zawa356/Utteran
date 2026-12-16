@@ -110,6 +110,15 @@ export function reportKey(op: SetupOperation | null): string | null {
   return `${op.id}:${op.attempts.at(-1)?.id ?? "none"}`;
 }
 
+/**
+ * UX-028: "Done" leads to the transcription home only after a succeeded setup (first run, add
+ * or repair). A re-verification, a failure, a cancellation or anything still running keeps its
+ * own destination.
+ */
+export function goesHomeAfterDone(op: SetupOperation | null, mode: SetupMode): boolean {
+  return mode !== "verify" && op?.status === "succeeded";
+}
+
 const idle = { phase: "idle", error: null } as const;
 
 export function initialChoice(profile: ProfileKind = "cpu"): SetupChoice {
@@ -207,6 +216,11 @@ export class SetupController {
   private finished = new Set<string>();
   /** The person chose a profile themselves: a later detection never replaces it. */
   private profileTouched = false;
+  /**
+   * UX-033: the person made an explicit choice (profile, models, main model, diarization). Such a
+   * choice survives standard <-> custom round trips; without one the standard setup follows detection.
+   */
+  private explicitChoice = false;
   private readinessGeneration = 0;
   /**
    * #96 P1: the effective settings a re-verification is for (null = the selected Preset). B4
@@ -298,9 +312,12 @@ export class SetupController {
     if (this.busy() || this.startUnknown()) return;
     const recommended = this.store.get().diagnostics.data?.recommendation?.profile;
     const profile = recommended && VERIFIABLE_PROFILES.includes(recommended) ? recommended : "cpu";
-    if (mode === "standard") this.profileTouched = false; // the standard setup follows detection
+    // The standard setup follows detection only while nothing was chosen explicitly (UX-033):
+    // an explicit choice is never overwritten by switching modes. The plan is still re-made.
+    const follow = mode === "standard" && !this.explicitChoice;
+    if (follow) this.profileTouched = false;
     this.verifyTarget = null;
-    this.store.patch({ mode, choice: mode === "standard" ? initialChoice(profile) : this.store.get().choice });
+    this.store.patch({ mode, choice: follow ? initialChoice(profile) : this.store.get().choice });
     this.resetPlan();
   }
 
@@ -308,6 +325,7 @@ export class SetupController {
     if (this.busy() || this.startUnknown()) return;
     // A chosen profile or model is the person's: a later detection never replaces it.
     if (partial.profile !== undefined || partial.primary !== undefined || partial.models !== undefined) this.profileTouched = true;
+    if (partial.profile !== undefined || partial.primary !== undefined || partial.models !== undefined || partial.diarization !== undefined) this.explicitChoice = true;
     const current = this.store.get().choice;
     const next = { ...current, ...partial };
     if (partial.profile && partial.profile !== current.profile) {
@@ -412,8 +430,13 @@ export class SetupController {
     this.store.patch({ mode: "standard" });
   }
 
-  /** Confirmed by the person: approve the reviewed plan, then start the durable operation. */
-  async confirmAndStart(): Promise<boolean> {
+  /**
+   * Confirmed by the person: approve the reviewed plan, then start the durable operation.
+   * `firstRun` (UX-021): the first-run wizard's Start also asks the server to run this setup
+   * now. The server alone decides (true first installation, empty queue, pause from startup
+   * recovery only); otherwise the queue stays as it is and the explicit resume is offered.
+   */
+  async confirmAndStart(options: { firstRun?: boolean } = {}): Promise<boolean> {
     const state = this.store.get();
     const plan = state.plan.plan;
     if (!plan || state.start.phase === "pending" || this.busy()) return false;
@@ -432,6 +455,7 @@ export class SetupController {
         schema_version: 1,
         plan_ref: { id: approval.planId, revision: approval.planRevision },
         approval_id: approval.id,
+        ...(options.firstRun ? { first_run_dispatch: true } : {}),
       });
       const op = await this.api.start(this.startIntent);
       this.store.patch({ start: { phase: "done", error: null, unknown: false }, operation: op, operationError: null, defaults: idle, readiness: { phase: "idle", data: null, error: null, key: null } });

@@ -1,29 +1,14 @@
 <script setup lang="ts">
-import {
-  mdiAlertCircleOutline, mdiCancel, mdiCheckCircleOutline, mdiClockOutline, mdiInformationOutline,
-  mdiPauseCircleOutline, mdiPlayCircleOutline, mdiStopCircleOutline,
-} from "@mdi/js";
 import { computed } from "vue";
 import type { JobStatusV1 } from "../../api/v1Resources";
+import { jobStatusVisual } from "../statusVisual";
 
 /**
  * #96 port of the prototype's `components/JobStateChip.vue`: state = icon + label (+ colour as a
  * third cue). Presentational only: the caller passes the B7 status and its translated label.
  */
 const props = defineProps<{ status: JobStatusV1 | string; label: string }>();
-const VIEW: Record<string, { color?: string; icon: string }> = {
-  queued: { icon: mdiClockOutline },
-  held: { icon: mdiPauseCircleOutline, color: "warning" },
-  blocked: { icon: mdiAlertCircleOutline, color: "error" },
-  running: { icon: mdiPlayCircleOutline, color: "primary" },
-  waiting_user: { icon: mdiInformationOutline, color: "warning" },
-  cancelling: { icon: mdiStopCircleOutline, color: "warning" },
-  succeeded: { icon: mdiCheckCircleOutline, color: "success" },
-  failed: { icon: mdiAlertCircleOutline, color: "error" },
-  cancelled: { icon: mdiCancel, color: "secondary" },
-  interrupted: { icon: mdiPauseCircleOutline, color: "warning" },
-};
-const view = computed(() => VIEW[props.status] ?? { icon: mdiInformationOutline });
+const view = computed(() => jobStatusVisual(props.status));
 </script>
 
 <template>

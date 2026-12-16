@@ -3,7 +3,7 @@ import { mdiArrowLeft, mdiArrowRight, mdiPlay } from "@mdi/js";
 import { computed, onMounted, ref, watch } from "vue";
 import { useCore } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
-import { isTerminal } from "../../domain/v1/setup";
+import { goesHomeAfterDone, isTerminal } from "../../domain/v1/setup";
 import type { MessageKey } from "../../i18n";
 import { bootSetup } from "./bootSetup";
 import { useSetupText } from "./useSetupText";
@@ -33,7 +33,7 @@ import WizardWelcome from "./WizardWelcome.vue";
  * bottom right) closes it; it never exits the app.
  */
 const props = defineProps<{ firstRun?: boolean }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; finished: [] }>();
 const core = useCore();
 if (!core.v1) throw new Error("v1 core is not active");
 const setup = core.v1.setup;
@@ -145,7 +145,10 @@ async function close(): Promise<void> {
   emit("close");
 }
 function finish(): void {
+  // UX-028: "Done" exists only after a succeeded operation; a re-verification (verify) keeps its own destination.
+  const succeeded = goesHomeAfterDone(op.value, state.value.mode);
   setup.dismissResult();
+  if (succeeded) emit("finished");
   emit("close");
 }
 const closeDisabled = computed(() => !props.firstRun && (running.value || state.value.start.phase === "pending" || state.value.plan.phase === "pending"));
@@ -198,7 +201,7 @@ onMounted(() => {
       </template>
       <template v-else-if="current === 'review'">
         <v-btn variant="outlined" :prepend-icon="mdiArrowLeft" :disabled="state.start.phase === 'pending' || startUnknown || state.plan.phase === 'pending'" data-testid="fsetup-discard" @click="discard">{{ t("ui3.setup.back") }}</v-btn>
-        <v-btn color="primary" :prepend-icon="mdiPlay" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-start" @click="setup.confirmAndStart()">{{ t("fs.review.start") }}</v-btn>
+        <v-btn color="primary" :prepend-icon="mdiPlay" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-start" @click="setup.confirmAndStart({ firstRun })">{{ t("fs.review.start") }}</v-btn>
       </template>
       <template v-else-if="current === 'run' && op">
         <v-btn v-if="['queued', 'running', 'waiting_user', 'interrupted'].includes(op.status)" variant="outlined" :loading="acting" data-testid="fsetup-cancel" @click="setup.act('cancel')">{{ t("fs.op.cancel") }}</v-btn>
