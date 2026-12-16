@@ -48,9 +48,52 @@ export interface Diagnostics {
     vulkan?: Tri;
     openvinoGpu?: Tri;
     cudaDeviceCount: number | null;
+    /** #126: per-ordinal choices; only `selectable` ones (attested by UUID) carry a ref and name. */
+    cudaDevices?: CudaDeviceChoice[];
     attempts: number;
   } | null;
   recommendation: { profile: ProfileKind; reasonCodes: string[]; confident: boolean } | null;
+}
+
+/** #126: one CUDA GPU as offered by the diagnostics (opaque ref, physical name, total memory). */
+export interface CudaDeviceChoice {
+  index: number;
+  ref: string | null;
+  name: string | null;
+  memoryBytes: number | null;
+  selectable: boolean;
+}
+
+/** #126: the chosen GPU as sent in a plan request and stored in a Policy. */
+export interface CudaDeviceSelection {
+  ref: string;
+  name: string;
+  memoryBytes: number | null;
+}
+
+export const CUDA_DEVICE_REF = /^gpu-[0-9a-f]{24}$/;
+
+export function parseCudaSelection(raw: unknown, where: string): CudaDeviceSelection {
+  const r = record(raw, where);
+  const ref = str(r.ref, `${where}.ref`);
+  if (!CUDA_DEVICE_REF.test(ref)) throw new ShapeError(`${where}.ref`);
+  return { ref, name: str(r.name, `${where}.name`), memoryBytes: optInt(r.memory_bytes, `${where}.memory_bytes`) };
+}
+
+export function cudaSelectionWire(value: CudaDeviceSelection): JsonObject {
+  return { ref: value.ref, name: value.name, memory_bytes: value.memoryBytes };
+}
+
+function parseCudaChoices(raw: unknown): CudaDeviceChoice[] {
+  if (raw === undefined) return [];
+  return list(raw, "runtime.cuda_devices").map((item, i) => {
+    const where = `runtime.cuda_devices[${i}]`;
+    const c = record(item, where);
+    const selectable = bool(c.selectable, `${where}.selectable`);
+    const ref = c.ref === null ? null : str(c.ref, `${where}.ref`);
+    if (selectable !== (ref !== null) || (ref !== null && !CUDA_DEVICE_REF.test(ref))) throw new ShapeError(`${where}.ref`);
+    return { index: int(c.index, `${where}.index`), ref, name: optStr(c.name), memoryBytes: optInt(c.memory_bytes, `${where}.memory_bytes`), selectable };
+  });
 }
 
 export interface SetupStepView {
@@ -74,7 +117,7 @@ export interface SetupPlan {
   preserved: string[];
   requiredAgreements: string[];
   missingCredentials: string[];
-  verification: { recipeId: string; modelRef: string; settingsSha256: string } | null;
+  verification: { recipeId: string; modelRef: string; settingsSha256: string; cudaDevice?: CudaDeviceSelection | null } | null;
 }
 
 export interface SetupApproval {
@@ -338,6 +381,7 @@ export function parseDiagnostics(raw: unknown): Diagnostics {
       vulkan: tri(runtime.vulkan ?? null, "runtime.vulkan"),
       openvinoGpu: tri(runtime.openvino_gpu ?? null, "runtime.openvino"),
       cudaDeviceCount: optInt(runtime.cuda_device_count, "runtime.count"),
+      cudaDevices: parseCudaChoices(runtime.cuda_devices),
       attempts: int(runtime.attempts, "runtime.attempts"),
     },
     recommendation: rec && {
@@ -378,6 +422,7 @@ export function parsePlan(raw: unknown): SetupPlan {
       recipeId: str(verification.recipe_id, "verification.recipe"),
       modelRef: str(verification.model_ref, "verification.model"),
       settingsSha256: match(verification.settings_sha256, /^[0-9a-f]{64}$/, "verification.sha"),
+      cudaDevice: verification.cuda_device === undefined ? null : parseCudaSelection(verification.cuda_device, "verification.cuda_device"),
     },
   };
 }

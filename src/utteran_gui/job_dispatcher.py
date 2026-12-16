@@ -188,6 +188,16 @@ def plan_request(
     except ValueError:
         raise PlanError("worker_plan_unsupported") from None
     variant = spec.requested_route.native_variant
+    # #126: the frozen Policy's chosen GPU travels as its opaque reference; core resolves it
+    # and refuses a reordered or missing GPU. ASR carries the ordinal frozen at admission.
+    chosen = snapshot.policy.cuda_device
+    uses_cuda = spec.device == "cuda" or (
+        settings.diarization.enabled and spec.diarization_device == "cuda"
+    )
+    gpu_ref = chosen.ref if chosen is not None and uses_cuda else None
+    asr_device: str = variant if variant is not None else spec.device
+    if gpu_ref is not None and spec.device == "cuda":
+        asr_device = f"cuda:{spec.device_index}"
     if (
         worker_refusals(engine, settings, recipe_id=spec.recipe_id)
         or spec.worker_support != "supported"
@@ -220,7 +230,7 @@ def plan_request(
                 # B7 approved for that ID, which B3 alone loads (offline, no lookup).
                 "asr_model": spec.model_id,
                 "asr_model_dir": spec.worker_model_dir,
-                "asr_device": variant if variant is not None else spec.device,
+                "asr_device": asr_device,
                 # Unused while diarization is off; the frozen device otherwise.
                 "diarization_device": spec.diarization_device or "cpu",
                 "compute_type": spec.compute_type,
@@ -229,6 +239,7 @@ def plan_request(
                 # Artifacts share the job directory's stem; absent for old snapshots.
                 **({} if output_stem is None else {"output_stem": output_stem}),
                 **({} if variant is None else {"native_variant": variant}),
+                **({} if gpu_ref is None else {"cuda_device_ref": gpu_ref}),
             },
             "resume": snapshot.resume_mode != "fresh",
             "force": snapshot.resume_mode == "force",

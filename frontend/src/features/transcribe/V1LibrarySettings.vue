@@ -172,6 +172,7 @@ async function savePolicy() {
     <div v-if="policy" data-testid="v1-policy-frozen">
       <p class="text-body-2 u-break">{{ t("v1.lib.itemTitle", { name: policy.name, revision: policy.revision }) }}</p>
       <p class="text-caption">{{ t("v1.lib.policySummary", { mode: t(`v1.lib.mode.${policy.mode}` as MessageKey), profiles: policy.allowedProfileIds.join(", ") || t("v1.lib.anyProfile"), fallback: t(`v1.lib.fallback.${policy.fallback}` as MessageKey) }) }}</p>
+      <p v-if="policy.cudaDevice" class="text-caption u-break" data-testid="v1-policy-gpu">{{ t("v1.lib.policyGpu", { name: policy.cudaDevice.name }) }}</p>
       <v-alert v-if="library.policy.newerRevision !== null" type="info" data-testid="v1-policy-newer">
         {{ t("v1.lib.newer", { revision: library.policy.newerRevision }) }}
         <template #append>

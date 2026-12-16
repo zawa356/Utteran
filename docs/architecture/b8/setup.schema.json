@@ -179,6 +179,42 @@
       "title": "ApprovalRequest",
       "type": "object"
     },
+    "CudaDeviceSelection": {
+      "additionalProperties": false,
+      "description": "One explicitly chosen CUDA GPU: opaque reference plus its attested display facts.\n\n``name``/``memory_bytes`` are what the person saw; the B4 smoke re-checks both against\nNVML for the referenced GPU, so a label can never name another device. Unknown total\nmemory stays ``null`` (never guessed).",
+      "properties": {
+        "memory_bytes": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Memory Bytes"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "pattern": "^gpu-[0-9a-f]{24}$",
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "name",
+        "memory_bytes"
+      ],
+      "title": "CudaDeviceSelection",
+      "type": "object"
+    },
     "DiarizationSettings": {
       "additionalProperties": false,
       "properties": {
@@ -576,6 +612,9 @@
       "additionalProperties": false,
       "description": "Stored (private) verification target of a plan; never returned as is.",
       "properties": {
+        "cuda_device": {
+          "$ref": "#/$defs/CudaDeviceSelection"
+        },
         "model_ref": {
           "pattern": "^[a-z][a-z0-9-]{0,31}:[A-Za-z0-9][A-Za-z0-9_./-]{0,199}$",
           "title": "Model Ref",
@@ -607,6 +646,9 @@
     "PlanVerificationView": {
       "additionalProperties": false,
       "properties": {
+        "cuda_device": {
+          "$ref": "#/$defs/CudaDeviceSelection"
+        },
         "model_ref": {
           "pattern": "^[a-z][a-z0-9-]{0,31}:[A-Za-z0-9][A-Za-z0-9_./-]{0,199}$",
           "title": "Model Ref",
@@ -1292,7 +1334,8 @@
                 "smoke_out_of_memory",
                 "smoke_route_unverified",
                 "smoke_unsupported",
-                "smoke_failed"
+                "smoke_failed",
+                "smoke_gpu_selection"
               ],
               "type": "string"
             },
@@ -1527,7 +1570,8 @@
                 "smoke_out_of_memory",
                 "smoke_route_unverified",
                 "smoke_unsupported",
-                "smoke_failed"
+                "smoke_failed",
+                "smoke_gpu_selection"
               ],
               "type": "string"
             },
@@ -2280,6 +2324,9 @@
           "title": "Apply Defaults",
           "type": "boolean"
         },
+        "cuda_device": {
+          "$ref": "#/$defs/CudaDeviceSelection"
+        },
         "diarization_enabled": {
           "title": "Diarization Enabled",
           "type": "boolean"
@@ -2522,7 +2569,8 @@
                 "smoke_out_of_memory",
                 "smoke_route_unverified",
                 "smoke_unsupported",
-                "smoke_failed"
+                "smoke_failed",
+                "smoke_gpu_selection"
               ],
               "type": "string"
             },

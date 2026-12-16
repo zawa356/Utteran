@@ -172,6 +172,14 @@ class CapabilityInventoryAdapter:
 
 
 def _known(code: str) -> str:
-    if code in {"bridge_invalid", "probe_error", "ffmpeg_missing", "ffmpeg_unavailable"}:
+    if code in {
+        "bridge_invalid",
+        "probe_error",
+        "ffmpeg_missing",
+        "ffmpeg_unavailable",
+        # #126: several NVIDIA GPUs and no choice / the chosen GPU is not identifiable.
+        "cuda_selection_required",
+        "cuda_selection_unavailable",
+    }:
         return code
     return "bridge_invalid"

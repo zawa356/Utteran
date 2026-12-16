@@ -138,6 +138,9 @@ class PyannoteBackend(DiarizationBackend):
             model_to_completed = False
             offline_verification: Literal["passed", "failed", "not_run"] = "not_run"
             _apply_debug_memory_fraction(torch, selected_device)
+            from utteran.diarization.community import verify_bound_cuda_before_load
+
+            verify_bound_cuda_before_load(selected_device)
             if self._offline:
                 from utteran.diarization.community import load_pipeline, verify_pipeline_device
 

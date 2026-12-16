@@ -10,6 +10,7 @@
  * - The effective settings are computed like B5 (`preset.settings → common → file`, leaf replace);
  *   the controller sends nothing unless the server's `POST /validations` answer is identical.
  */
+import { type CudaDeviceSelection, cudaSelectionWire } from "../../api/setup";
 import type { JsonObject, OutputFormatV1, PresetV1 } from "../../api/v1Resources";
 import { OUTPUT_FORMATS_V1 } from "../../api/v1Resources";
 import type { InputRow } from "../inputCollection";
@@ -100,6 +101,14 @@ export function policyBody(name: string): JsonObject {
     fallback: "none",
     execution_deadline_seconds: null,
   };
+}
+
+/**
+ * #127 P2-1: a new automatic CUDA Policy on one chosen GPU (the GPU verified by a Setup run).
+ * An existing Policy is never changed: choosing another GPU makes a new Policy.
+ */
+export function cudaPolicyBody(name: string, gpu: CudaDeviceSelection): JsonObject {
+  return { ...policyBody(name.trim().slice(0, 120)), allowed_profile_ids: ["cuda"], cuda_device: cudaSelectionWire(gpu) };
 }
 
 export function leaf(settings: JsonObject, path: string): unknown {

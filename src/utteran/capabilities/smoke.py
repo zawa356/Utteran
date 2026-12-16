@@ -74,6 +74,7 @@ from utteran_contracts.base import VersionedContract
 from utteran_contracts.capabilities import CapabilityObservation, ExecutionIdentity, ModelID
 from utteran_contracts.diagnostics import WORKER_CHILD_EXIT_UNCONFIRMED, Diagnostic
 from utteran_contracts.redaction import redact_text
+from utteran_contracts.settings import CudaDeviceSelection
 from utteran_paths import DataPaths, resolve_data_paths
 
 REQUEST_LIMIT = 1024 * 1024
@@ -119,6 +120,9 @@ SmokeOutcome = Literal[
     "evidence_write_failed",
     "evidence_limit",
     "internal_error",
+    # #126: several NVIDIA GPUs and none chosen, or the chosen GPU is not identifiable (or
+    # its label does not match it). Refused before any inference; no evidence is written.
+    "gpu_selection_invalid",
 ]
 SMOKE_OUTCOMES: frozenset[str] = frozenset(get_args(SmokeOutcome))
 
@@ -296,9 +300,12 @@ class SmokeRequest(VersionedContract):
 
     profile_id: Literal["cpu", "cuda", "intel", "vulkan"]
     recipe_id: Literal["fw-cpu", "fw-cuda", "wc-vulkan", "wc-ov", "wc-ov-vk"]
+    nonnullable_optional = frozenset({"cuda_device"})
     model_id: ModelID
     settings: ProcessingSettings
     work_dir: Annotated[StrictStr, Field(min_length=1, max_length=4096)]
+    # #126: the chosen GPU of a host with several (opaque reference + the label shown).
+    cuda_device: CudaDeviceSelection | None = None
 
 
 @dataclass(frozen=True)
@@ -398,19 +405,20 @@ def write_fixture(path: Path) -> str:
 
 
 def _attested_gpu(ordinal: int) -> str | None:
-    """UUID of the GPU this smoke runs on, only where that is provable (PR #91 P2-2).
+    """UUID of the GPU this smoke runs on, only where that is provable (PR #91 P2-2, #126).
 
-    Accepted only for ordinal 0 on a host with exactly one NVIDIA GPU and no CUDA
-    visibility/order variables (``fingerprints.single_cuda_gpu``), and only when the CUDA
-    driver API in this very process reports that same UUID for the ordinal. Otherwise the
-    VRAM values stay unknown, so the evaluator keeps the candidate unknown (never ready).
+    Accepted only for the ordinal of ``fingerprints.cuda_target`` (the single NVIDIA GPU at
+    ordinal 0, or the chosen GPU at the ordinal the CUDA driver API reports for it), with no
+    CUDA visibility/order variables, and only when the driver API in this very process
+    reports that same UUID for the ordinal. Otherwise the VRAM values stay unknown, so the
+    evaluator keeps the candidate unknown (never ready).
     """
-    from utteran.capabilities.fingerprints import single_cuda_gpu
+    from utteran.capabilities.fingerprints import cuda_target
 
-    expected = single_cuda_gpu()
-    if ordinal != 0 or expected is None:
+    expected = cuda_target()
+    if expected is None or ordinal != expected.ordinal:
         return None
-    return expected.uuid if nvml.cuda_ordinal_uuid(ordinal) == expected.uuid else None
+    return expected.gpu.uuid if nvml.cuda_ordinal_uuid(ordinal) == expected.gpu.uuid else None
 
 
 class _VramPeak:
@@ -657,9 +665,10 @@ def _diarization_smoke(
     settings: ProcessingSettings,
     model_root: Path,
 ) -> RuntimeReport:
-    from utteran.capabilities.fingerprints import available_memory
+    from utteran.capabilities.fingerprints import available_memory, selected_cuda_ref
+    from utteran.devices import verify_expected_cuda_identity
     from utteran.diarization.pyannote import PyannoteBackend
-    from utteran.errors import ModelNotFoundError, VramExhaustedError
+    from utteran.errors import BackendUnavailableError, ModelNotFoundError, VramExhaustedError
     from utteran.memory import measure_peak, read_process_tree_memory
     from utteran.types import DiarizationOptions
 
@@ -674,10 +683,21 @@ def _diarization_smoke(
     model = ModelManager(model_root).managed_path(
         get_model(identity.diarization_model, backend="pyannote")
     )
-    target = device if device == "cpu" else f"{device}:0"
+    index = identity.diarization_device_index or 0
+    target = device if device == "cpu" else f"{device}:{index if device == 'cuda' else 0}"
     backend = PyannoteBackend(offline=True)
     # Sample after ASR unload. Only compare readings in the same memory domain.
-    gpu_uuid = _attested_gpu(0) if device == "cuda" else None
+    gpu_uuid = _attested_gpu(index) if device == "cuda" else None
+    if device == "cuda" and selected_cuda_ref() is not None:
+        # #126: the chosen GPU must be attested in this process before anything is loaded;
+        # never load the diarization model onto a GPU that cannot be proven to be it.
+        if gpu_uuid is None:
+            _check_failed("runtime_check")
+            raise SmokeFailure("runtime_mismatch")
+        try:
+            verify_expected_cuda_identity("diarization", target)
+        except BackendUnavailableError:
+            raise SmokeFailure("backend_unavailable") from None
     available = available_memory(device)
     baseline = (
         read_process_tree_memory(os.getpid())
@@ -800,6 +820,73 @@ def run_smoke(
     repo_root: Path,
     fingerprints: Fingerprints = current_fingerprints,
 ) -> SmokeResult:
+    """One smoke, with the chosen GPU (#126) bound for every CUDA identity read in it."""
+    from utteran.capabilities.fingerprints import cuda_selection
+
+    ref = None if request.cuda_device is None else request.cuda_device.ref
+    with cuda_selection(ref):
+        return _run_smoke(
+            request,
+            runtime=runtime,
+            now=now,
+            paths=paths,
+            profile_root=profile_root,
+            repo_root=repo_root,
+            fingerprints=fingerprints,
+        )
+
+
+def _gpu_selection_refusal(request: SmokeRequest, identity: ExecutionIdentity) -> bool:
+    """#126: refuse before inference when the CUDA GPU of this smoke is not the chosen one.
+
+    Several NVIDIA GPUs need an explicit choice; a choice must resolve to exactly one GPU now
+    and its label (name, total memory) must be that GPU's. Visibility/order variables keep
+    the earlier behaviour (unknown identity -> runtime_mismatch at load).
+    """
+    from utteran.capabilities.fingerprints import cuda_selection_state, cuda_target
+
+    if "cuda" not in {identity.device, identity.diarization_device}:
+        return False
+    state = cuda_selection_state()
+    if state == "required" or (request.cuda_device is not None and state == "unavailable"):
+        return True
+    target = cuda_target()
+    chosen = request.cuda_device
+    return (
+        chosen is not None
+        and target is not None
+        and (target.gpu.name != chosen.name or target.gpu.memory_total != chosen.memory_bytes)
+    )
+
+
+@contextlib.contextmanager
+def _bound_gpu(identity: ExecutionIdentity) -> Iterator[None]:
+    """Bind the expected GPU identity (P1-2) so every load re-checks it in this process."""
+    from utteran.capabilities.fingerprints import cuda_target, selected_cuda_ref
+    from utteran.devices import cuda_identity_digest, expect_cuda_identities
+
+    target = cuda_target()
+    if target is None or selected_cuda_ref() is None:
+        yield
+        return
+    binding = (f"cuda:{target.ordinal}", cuda_identity_digest(target.gpu.uuid))
+    with expect_cuda_identities(
+        asr=binding if identity.device == "cuda" else None,
+        diarization=binding if identity.diarization_device == "cuda" else None,
+    ):
+        yield
+
+
+def _run_smoke(
+    request: SmokeRequest,
+    *,
+    runtime: SmokeRuntime,
+    now: Callable[[], datetime],
+    paths: DataPaths,
+    profile_root: Path,
+    repo_root: Path,
+    fingerprints: Fingerprints,
+) -> SmokeResult:
     trace = _TRACE.get()
     directory = evidence_directory(paths)
     if directory is None:
@@ -887,6 +974,9 @@ def run_smoke(
     if identity is None or (identity.device == "gpu" and identity.hardware_fingerprint is None):
         _check_failed("identity")
         return SmokeResult("recipe_unavailable", "none")
+    if request.profile_id == "cuda" and _gpu_selection_refusal(request, identity):
+        _check_failed("identity")
+        return SmokeResult("gpu_selection_invalid", "none")
     model_dir = ModelManager(paths.models).managed_path(
         get_model(request.model_id, backend=recipe.backend)
     )
@@ -946,39 +1036,40 @@ def run_smoke(
         return SmokeResult(cast(SmokeOutcome, outcome), "invalidated")
 
     language = settings.asr.language.strip()
-    try:
-        if recipe.backend == "whisper-cpp":
-            report = _native_smoke(identity, model_dir, audio, settings)
-        else:
-            runtime_args = dict(
-                model_dir=model_dir,
-                device=identity.device,
-                device_index=identity.device_index,
-                compute_type=identity.compute_type,
-                audio=audio,
-                language=None if language.casefold() in {"", "auto"} else language,
-                beam_size=settings.asr.beam_size,
-            )
-            if isinstance(runtime, FasterWhisperSmokeRuntime):
-                report = runtime.run(**runtime_args, settings=settings)  # type: ignore[arg-type]
+    with _bound_gpu(identity):
+        try:
+            if recipe.backend == "whisper-cpp":
+                report = _native_smoke(identity, model_dir, audio, settings)
             else:
-                report = runtime.run(**runtime_args)  # type: ignore[arg-type]
-        if settings.diarization.enabled:
-            report = _diarization_smoke(report, identity, audio, settings, paths.models)
-    except ChildExitUnconfirmedError as exc:
-        if trace is not None:
-            trace.record_exception(exc)
-        return replace(failed("backend_unavailable"), outcome="child_exit_unconfirmed")
-    except SmokeFailure as failure:
-        _check_failed("native_load" if recipe.backend == "whisper-cpp" else "asr_load")
-        if trace is not None:
-            trace.record_exception(failure)
-        return failed(failure.outcome)
-    except Exception as exc:
-        _check_failed("native_load" if recipe.backend == "whisper-cpp" else "asr_load")
-        if trace is not None:
-            trace.record_exception(exc)
-        return failed("inference_failed")
+                runtime_args = dict(
+                    model_dir=model_dir,
+                    device=identity.device,
+                    device_index=identity.device_index,
+                    compute_type=identity.compute_type,
+                    audio=audio,
+                    language=None if language.casefold() in {"", "auto"} else language,
+                    beam_size=settings.asr.beam_size,
+                )
+                if isinstance(runtime, FasterWhisperSmokeRuntime):
+                    report = runtime.run(**runtime_args, settings=settings)  # type: ignore[arg-type]
+                else:
+                    report = runtime.run(**runtime_args)  # type: ignore[arg-type]
+            if settings.diarization.enabled:
+                report = _diarization_smoke(report, identity, audio, settings, paths.models)
+        except ChildExitUnconfirmedError as exc:
+            if trace is not None:
+                trace.record_exception(exc)
+            return replace(failed("backend_unavailable"), outcome="child_exit_unconfirmed")
+        except SmokeFailure as failure:
+            _check_failed("native_load" if recipe.backend == "whisper-cpp" else "asr_load")
+            if trace is not None:
+                trace.record_exception(failure)
+            return failed(failure.outcome)
+        except Exception as exc:
+            _check_failed("native_load" if recipe.backend == "whisper-cpp" else "asr_load")
+            if trace is not None:
+                trace.record_exception(exc)
+            return failed("inference_failed")
     if trace is not None:
         trace.set_execution(
             observed_device=report.device or None,

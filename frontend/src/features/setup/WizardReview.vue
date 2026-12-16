@@ -91,6 +91,7 @@ const tokenPresent = computed(() => token.value.status?.configured === true);
         </tbody>
       </v-table>
       <p v-if="native" class="text-body-small" data-testid="fsetup-native-tools">{{ t("fs.review.nativeTools") }}</p>
+      <p v-if="plan.verification?.cudaDevice" class="text-body-medium" data-testid="fsetup-review-gpu">{{ t("fs.review.gpu", { name: plan.verification.cudaDevice.name }) }}</p>
 
       <div v-if="needsCredential || needsTerms">
         <dl class="p-dl text-body-medium" data-testid="fsetup-requirements">

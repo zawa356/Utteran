@@ -5,6 +5,7 @@ import ErrorAlert from "../../components/ErrorAlert.vue";
 import { useCore } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
 import { isTerminal, VERIFIABLE_PROFILES, type SetupMode } from "../../domain/v1/setup";
+import CudaDevicePicker from "./CudaDevicePicker.vue";
 import MachineFacts from "./MachineFacts.vue";
 import { useSetupText } from "./useSetupText";
 import WizardModels from "./WizardModels.vue";
@@ -97,8 +98,12 @@ const hint = (p: ProfileKind) => t(p === "cpu" ? "ui3.setup.cpuHint" : "ui3.setu
           </template>
         </v-radio>
       </v-radio-group>
+      <CudaDevicePicker />
       <WizardModels />
     </div>
-    <WizardModels v-else />
+    <template v-else>
+      <CudaDevicePicker />
+      <WizardModels />
+    </template>
   </div>
 </template>

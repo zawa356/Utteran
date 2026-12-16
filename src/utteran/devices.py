@@ -627,6 +627,12 @@ def expect_cuda_identities(
             _EXPECTED_CUDA_IDENTITIES.update(previous)
 
 
+def expected_cuda_identity(target: IdentityTarget) -> tuple[str, str] | None:
+    """The bound ``(cuda:N, digest)`` of ``target`` in this process, if any (private)."""
+    with _EXPECTED_CUDA_IDENTITIES_LOCK:
+        return _EXPECTED_CUDA_IDENTITIES.get(target)
+
+
 def verify_expected_cuda_identity(target: IdentityTarget, device: str) -> None:
     """Fail closed unless ``device`` is the bound physical GPU for ``target``.
 

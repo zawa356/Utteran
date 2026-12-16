@@ -16,7 +16,7 @@ from pydantic import AwareDatetime, Field, StrictBool, StrictInt, StrictStr
 
 from utteran_contracts.base import Contract, VersionedContract
 from utteran_contracts.control import Reason, Revision, Status
-from utteran_contracts.settings import ProcessingSettings, Ref
+from utteran_contracts.settings import CudaDeviceSelection, ProcessingSettings, Ref
 
 ProfileKind = Literal["cpu", "cuda", "intel", "vulkan"]
 PROFILE_KINDS: tuple[ProfileKind, ...] = ("cpu", "cuda", "intel", "vulkan")
@@ -79,6 +79,8 @@ StepReason = Literal[
     "smoke_route_unverified",
     "smoke_unsupported",
     "smoke_failed",
+    # 0.1.78 (#126): several NVIDIA GPUs and no (or no longer identifiable) chosen GPU.
+    "smoke_gpu_selection",
 ]
 EvidenceKind = Literal[
     "profile_manifest_verified",
@@ -287,7 +289,7 @@ ASR_BACKENDS: frozenset[str] = frozenset({"faster-whisper", "whisper-cpp", "open
 
 
 class SetupPlanRequest(VersionedContract):
-    nonnullable_optional = frozenset({"verification_settings", "apply_defaults"})
+    nonnullable_optional = frozenset({"verification_settings", "apply_defaults", "cuda_device"})
 
     profile_kind: ProfileKind
     model_refs: Annotated[tuple[ModelRef, ...], Field(min_length=1, max_length=MAX_MODEL_REFS)]
@@ -301,6 +303,10 @@ class SetupPlanRequest(VersionedContract):
     # verified settings if the settings store is empty". Stored in the hashed plan so a
     # reload, a retry or a second window recovers it; a re-verification never sets it.
     apply_defaults: StrictBool | None = None
+    # 0.1.78 (#126): the CUDA GPU the verification (and the default Policy) is for. Only
+    # with ``verification_settings`` on the cuda profile; required on a host with several
+    # NVIDIA GPUs (the smoke refuses an unchosen or unidentifiable GPU).
+    cuda_device: CudaDeviceSelection | None = None
 
 
 class ApprovalRequest(VersionedContract):
@@ -358,15 +364,21 @@ class SetupStep(Contract):
 class PlanVerification(Contract):
     """Stored (private) verification target of a plan; never returned as is."""
 
+    nonnullable_optional = frozenset({"cuda_device"})
     recipe_id: VerificationRecipe
     model_ref: ModelRef
     settings: ProcessingSettings
+    # Absent without a chosen GPU, so earlier plan hashes are unchanged.
+    cuda_device: CudaDeviceSelection | None = None
 
 
 class PlanVerificationView(Contract):
+    nonnullable_optional = frozenset({"cuda_device"})
     recipe_id: VerificationRecipe
     model_ref: ModelRef
     settings_sha256: Digest
+    # Opaque reference + display name only (never the private identity).
+    cuda_device: CudaDeviceSelection | None = None
 
 
 class PlanContent(VersionedContract):

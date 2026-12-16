@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import type { APIRequestContext, Page } from "@playwright/test";
 import { expect, normalShell, SESSION } from "./fixtures";
 import { test } from "./isolatedV1";
@@ -325,4 +325,91 @@ test("F-07 (#95 review P2) plan A finished → plan B is approved and started wi
   expect(starts[1]!.key).not.toBe(starts[0]!.key);
   expect((starts[1]!.body.plan_ref as { id: string }).id).not.toBe((starts[0]!.body.plan_ref as { id: string }).id);
   expect(starts[1]!.body.approval_id).not.toBe(starts[0]!.body.approval_id);
+});
+
+test("F-126 two CUDA GPUs: the GPU is chosen explicitly and carried to the plan and the default Policy", async ({ app, backend, request }) => {
+  trigger(backend.root, "profile-cuda");
+  trigger(backend.root, "two-gpus");
+  await openSetup(app);
+  await detect(app);
+  // Same name on both: told apart by memory and position, never automatically chosen.
+  await expect(app.getByTestId("fsetup-cuda-device")).toBeVisible();
+  await expect(app.getByTestId("fsetup-cuda-device-0")).toContainText("NVIDIA Synthetic GPU");
+  await expect(app.getByTestId("fsetup-cuda-device-1")).toContainText("16.0");
+  await expect(app.getByTestId("fsetup-cuda-device-required")).toBeVisible();
+  await expect(app.getByTestId("fsetup-next")).toBeDisabled();
+  await app.getByTestId("fsetup-cuda-device-1").getByRole("radio").check();
+  await expect(app.getByTestId("fsetup-cuda-device-required")).toHaveCount(0);
+  await plan(app);
+  await expect(app.getByTestId("fsetup-review-gpu")).toContainText("NVIDIA Synthetic GPU");
+  await startPlan(app);
+  await runToEnd(app);
+  await expect(app.getByTestId("fsetup-defaults-created")).toBeVisible();
+  const policies = (await (await request.get("/api/v1/execution-policies", { headers: AUTH })).json()) as {
+    items: { cuda_device?: { ref: string; name: string; memory_bytes: number | null } }[];
+  };
+  expect(policies.items).toHaveLength(1);
+  const chosen = policies.items[0]!.cuda_device!;
+  expect(chosen.ref).toMatch(/^gpu-[0-9a-f]{24}$/);
+  expect(chosen.memory_bytes).toBe(16 * 2 ** 30);
+  // The opaque reference is not the identity digest the probe reported.
+  expect(JSON.stringify(policies)).not.toContain("b2".repeat(8));
+});
+
+test("F-127a several GPUs found only after the runtime exists: the stopped verification leads to a new choice and plan", async ({ app, backend, request }) => {
+  trigger(backend.root, "two-gpus");
+  await openSetup(app);
+  await detect(app);
+  // No CUDA runtime yet: the GPUs cannot be identified, so nothing is offered or required.
+  await expect(app.getByTestId("fsetup-cuda-device")).toHaveCount(0);
+  await plan(app);
+  await startPlan(app);
+  await runToEnd(app, "failed");
+  await expect(app.getByTestId("fsetup-op-status")).toContainText("簡易試験");
+  // A retry would run the same plan without a GPU: the way forward is a new choice instead.
+  await expect(app.getByTestId("fsetup-retry")).toHaveCount(0);
+  await app.getByTestId("fsetup-gpu-reselect").click();
+  await expect(app.getByTestId("fsetup")).toHaveAttribute("data-step", "environment");
+  await expect(app.getByTestId("fsetup-detecting")).toHaveCount(0);
+  await expect(app.getByTestId("fsetup-cuda-device-required")).toBeVisible();
+  await app.getByTestId("fsetup-cuda-device-0").getByRole("radio").check();
+  await plan(app);
+  await expect(app.getByTestId("fsetup-review-gpu")).toContainText("NVIDIA Synthetic GPU");
+  await startPlan(app);
+  await runToEnd(app);
+  await expect(app.getByTestId("fsetup-defaults-created")).toBeVisible();
+  const policies = (await (await request.get("/api/v1/execution-policies", { headers: AUTH })).json()) as {
+    items: { cuda_device?: { memory_bytes: number | null } }[];
+  };
+  expect(policies.items.map((p) => p.cuda_device?.memory_bytes)).toEqual([8 * 2 ** 30]);
+});
+
+test("F-127b an existing Policy is kept; the verified GPU gets a new CUDA Policy only on request", async ({ app, backend, request }) => {
+  // Existing processing settings (e.g. from an earlier version): never changed by a new Setup.
+  const auth = { ...AUTH, Origin: backend.url };
+  const settings = JSON.parse(readFileSync(new URL("../src/domain/v1/presetTemplate.json", import.meta.url), "utf8"));
+  expect((await request.post("/api/v1/presets", { headers: { ...auth, "Idempotency-Key": "f127b-preset-0001" }, data: { schema_version: 1, name: "Existing", settings } })).status()).toBe(201);
+  const old = { schema_version: 1, name: "Existing CUDA", mode: "auto", fixed_candidate_id: null, allowed_profile_ids: ["cuda"], objective: "balanced", max_memory_bytes: null, fallback: "none", execution_deadline_seconds: null };
+  expect((await request.post("/api/v1/execution-policies", { headers: { ...auth, "Idempotency-Key": "f127b-policy-0001" }, data: old })).status()).toBe(201);
+  trigger(backend.root, "profile-cuda");
+  trigger(backend.root, "two-gpus");
+  await app.reload();
+  await openSetup(app);
+  await detect(app);
+  await app.getByTestId("fsetup-cuda-device-1").getByRole("radio").check();
+  await plan(app);
+  await startPlan(app);
+  await runToEnd(app);
+  await expect(app.getByTestId("fsetup-defaults-kept")).toBeVisible();
+  await app.getByTestId("fsetup-gpu-policy-create").click();
+  await expect(app.getByTestId("fsetup-gpu-policy-created")).toContainText("NVIDIA Synthetic GPU");
+  type Item = { name: string; revision: number; cuda_device?: { memory_bytes: number | null } };
+  const policies = (await (await request.get("/api/v1/execution-policies", { headers: AUTH })).json()) as { items: Item[] };
+  expect(policies.items).toHaveLength(2);
+  const kept = policies.items.find((p) => p.name === "Existing CUDA")!;
+  expect(kept.revision).toBe(1);
+  expect(kept.cuda_device).toBeUndefined();
+  const created = policies.items.find((p) => p.name !== "Existing CUDA")!;
+  expect(created.cuda_device?.memory_bytes).toBe(16 * 2 ** 30);
+  await expect(app.getByTestId("fsetup-gpu-policy-create")).toHaveCount(0);
 });

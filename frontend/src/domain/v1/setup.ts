@@ -1,6 +1,9 @@
 import type { ApiError } from "../../api/errors";
 import { MutationIntent } from "../../api/idempotency";
 import {
+  type CudaDeviceChoice,
+  type CudaDeviceSelection,
+  cudaSelectionWire,
   type Diagnostics,
   type ProfileKind,
   type Readiness,
@@ -87,6 +90,25 @@ export interface SetupChoice {
   variant?: NativeVariant;
   diarizationDevice?: DiarizationDevice;
   numSpeakers?: number | null;
+  /** #126: the chosen GPU on a host with several NVIDIA GPUs (null/absent: none chosen). */
+  cudaDevice?: CudaDeviceSelection | null;
+}
+
+/** #126: the CUDA GPUs the last diagnostics offered (empty: none or not detected yet). */
+export function cudaChoices(diagnostics: Diagnostics | null): CudaDeviceChoice[] {
+  return diagnostics?.runtime?.cudaDevices ?? [];
+}
+
+/**
+ * #126: a CUDA setup on a host with several NVIDIA GPUs needs an explicit choice (never automatic).
+ * One GPU keeps the earlier behaviour (no choice is sent).
+ */
+export function cudaChoiceRequired(choice: SetupChoice, diagnostics: Diagnostics | null): boolean {
+  return choice.profile === "cuda" && cudaChoices(diagnostics).length > 1;
+}
+
+export function toSelection(choice: CudaDeviceChoice): CudaDeviceSelection | null {
+  return choice.selectable && choice.ref && choice.name ? { ref: choice.ref, name: choice.name, memoryBytes: choice.memoryBytes } : null;
 }
 
 export interface SetupState {
@@ -194,6 +216,7 @@ export function planRequest(choice: SetupChoice, settings: JsonObject, applyDefa
     diarization_enabled: choice.diarization,
     verification_settings: settings,
     ...(applyDefaults ? { apply_defaults: true } : {}),
+    ...(choice.profile === "cuda" && choice.cudaDevice ? { cuda_device: cudaSelectionWire(choice.cudaDevice) } : {}),
   };
 }
 
@@ -297,6 +320,12 @@ export class SetupController {
 
   private applyDiagnostics(data: Diagnostics): void {
     this.patchDiag({ phase: data.phase === "running" ? "pending" : "done", data, error: null });
+    // #126: a chosen GPU that a new detection no longer offers (removed, unidentifiable) is
+    // dropped before any plan is made; the person chooses again.
+    const chosen = this.store.get().choice.cudaDevice;
+    if (chosen && data.runtime && !this.busy() && !cudaChoices(data).some((c) => c.selectable && c.ref === chosen.ref)) {
+      this.store.patch({ choice: { ...this.store.get().choice, cudaDevice: null } });
+    }
     const recommended = data.recommendation?.profile;
     const state = this.store.get();
     // Follow the recommendation only while nothing was chosen or planned: a reviewed plan is
@@ -360,6 +389,7 @@ export class SetupController {
       next.primary = defaults.primary;
       next.variant = "vulkan";
       next.diarizationDevice = "auto";
+      next.cudaDevice = null;
     }
     if (!next.models.includes(next.primary)) next.models = [next.primary, ...next.models];
     if (!next.diarization) next.agreementAccepted = false;
@@ -401,9 +431,13 @@ export class SetupController {
       if (verifyRefusal(target) !== null || !target) return false;
       settings = target;
       const model = String((settings.asr as JsonObject).model);
-      choice = { ...choice, models: [model], primary: model, diarization: (settings.diarization as JsonObject).enabled === true };
+      // #126: a re-verification is for the selected Policy's GPU (never another one).
+      const cudaDevice = this.hooks.selection?.().policy?.cudaDevice ?? null;
+      choice = { ...choice, models: [model], primary: model, diarization: (settings.diarization as JsonObject).enabled === true, cudaDevice };
     } else {
       settings = defaultSettings(choice.primary, choice);
+      // #126: several NVIDIA GPUs: no plan until one GPU was chosen.
+      if (cudaChoiceRequired(choice, state.diagnostics.data) && !choice.cudaDevice) return false;
     }
     if (!this.planIntent || state.plan.phase !== "error" || !state.plan.unknown) {
       // First setup / additional setup: ask the server to create defaults if (and only if)

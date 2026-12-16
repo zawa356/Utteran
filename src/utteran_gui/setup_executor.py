@@ -101,6 +101,7 @@ SMOKE_REASONS: dict[str, StepReason] = {
     "recipe_unavailable": "smoke_unsupported",
     "profile_incompatible": "smoke_unsupported",
     "dev_root_invalid": "smoke_unsupported",
+    "gpu_selection_invalid": "smoke_gpu_selection",
 }
 
 
@@ -1198,6 +1199,12 @@ class SetupExecutor:
                     "model_id": model.model_id,
                     "settings": verification.settings.to_wire(),
                     "work_dir": str(workdir),
+                    # #126: the chosen GPU (opaque reference + attested label), if any.
+                    **(
+                        {}
+                        if verification.cuda_device is None
+                        else {"cuda_device": verification.cuda_device.to_wire()}
+                    ),
                 }
             ).encode("utf-8")
             result = self._child(

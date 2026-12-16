@@ -1971,6 +1971,19 @@
           "title": "Compute Type",
           "type": "string"
         },
+        "cuda_device_ref": {
+          "anyOf": [
+            {
+              "pattern": "^gpu-[0-9a-f]{24}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cuda Device Ref"
+        },
         "diarization_device": {
           "title": "Diarization Device",
           "type": "string"

@@ -596,6 +596,42 @@
       "title": "CapabilityRecipe",
       "type": "object"
     },
+    "CudaDeviceSelection": {
+      "additionalProperties": false,
+      "description": "One explicitly chosen CUDA GPU: opaque reference plus its attested display facts.\n\n``name``/``memory_bytes`` are what the person saw; the B4 smoke re-checks both against\nNVML for the referenced GPU, so a label can never name another device. Unknown total\nmemory stays ``null`` (never guessed).",
+      "properties": {
+        "memory_bytes": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Memory Bytes"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "pattern": "^gpu-[0-9a-f]{24}$",
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "name",
+        "memory_bytes"
+      ],
+      "title": "CudaDeviceSelection",
+      "type": "object"
+    },
     "DeploymentInventory": {
       "additionalProperties": false,
       "properties": {
@@ -1758,6 +1794,9 @@
           },
           "title": "Allowed Profile Ids",
           "type": "array"
+        },
+        "cuda_device": {
+          "$ref": "#/$defs/CudaDeviceSelection"
         },
         "execution_deadline_seconds": {
           "anyOf": [

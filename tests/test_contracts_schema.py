@@ -53,6 +53,11 @@ def test_phase_a_wire_shape_matches_implemented_subset() -> None:
             # Compare their conditional semantics separately, never globally drop allOf.
             actual.pop("allOf")
             expected.pop("allOf")
+        if name in {"Policy", "PolicyWrite"}:
+            # 0.1.78 (#126) adds one optional, non-nullable chosen CUDA GPU (opaque ref).
+            cuda = normalize(actual["properties"].pop("cuda_device"))
+            assert cuda == {"$ref": "CudaDeviceSelection"}
+            assert "cuda_device" not in actual.get("required", [])
         if name == "WhisperCppSettings":
             # Bundle G adds an optional explicit native route to newer presets.
             variant = normalize(actual["properties"].pop("variant"))

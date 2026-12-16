@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from utteran_contracts.diagnostics import Diagnostic
+from utteran_contracts.settings import CUDA_DEVICE_REF_PATTERN
 
 PROTOCOL_VERSION = 1
 REQUEST_LIMIT = 16 * 1024 * 1024
@@ -99,6 +100,12 @@ class WorkerExecutionContext(IPCModel):
     diarization_device: str
     compute_type: str
     native_variant: Literal["cpu", "openvino", "vulkan", "openvino_vulkan"] | None = None
+    # #126: opaque reference of the chosen CUDA GPU (Policy.cuda_device.ref). Core resolves
+    # it to the GPU's current ordinal, refuses a reordered/missing GPU and re-checks the
+    # identity right before each CUDA load. Absent: the single-GPU rule (ordinal 0).
+    cuda_device_ref: Annotated[str, Field(strict=True, pattern=CUDA_DEVICE_REF_PATTERN)] | None = (
+        None
+    )
     # Prompt compiler frozen in the job snapshot (utteran_contracts.prompting). A worker
     # that does not know the field or the value refuses the request; it never guesses.
     prompt_compiler: PromptCompiler = "b2-verbatim"

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import subprocess
 import sys
 import threading
@@ -30,6 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from utteran_contracts.settings import cuda_device_ref
 from utteran_gui import hardware
 from utteran_gui.cli import CliAdapter, CliError, CliTimeout, as_json_dict
 
@@ -110,6 +112,66 @@ def _read_vcredist_registry() -> tuple[int | None, str | None]:  # pragma: no co
     return (int(installed) if isinstance(installed, int) else None), text
 
 
+_IDENTITY_DIGEST = re.compile(r"^[0-9a-f]{16}$")
+
+
+@dataclass(frozen=True)
+class CudaChoice:
+    """One CUDA ordinal of the probe as a choice (#126). Only an identity attested by UUID in
+    both runtimes the profile uses (CTranslate2 and, where it lists the ordinal, PyTorch) is
+    selectable; it is offered by its opaque reference, physical name and total memory."""
+
+    index: int
+    ref: str | None
+    name: str | None
+    memory_bytes: int | None
+
+    def to_wire(self) -> dict[str, Any]:
+        return {
+            "index": self.index,
+            "ref": self.ref,
+            "name": self.name,
+            "memory_bytes": self.memory_bytes,
+            "selectable": self.ref is not None,
+        }
+
+
+def cuda_choices(ct2: dict[str, Any], torch: dict[str, Any]) -> tuple[CudaChoice, ...]:
+    torch_by_index = {
+        d.get("index"): d for d in torch.get("cuda_devices", []) if isinstance(d, dict)
+    }
+    choices = []
+    for device in ct2.get("cuda_devices", []):
+        if not isinstance(device, dict) or not isinstance(device.get("index"), int):
+            continue
+        index, name, memory = device["index"], device.get("name"), device.get("memory_bytes")
+        digest = device.get("identity_digest")
+        other = torch_by_index.get(index)
+        verified = (
+            device.get("identity_verified") is True
+            and isinstance(digest, str)
+            and _IDENTITY_DIGEST.fullmatch(digest) is not None
+            and isinstance(name, str)
+            and 0 < len(name.strip()) <= 120
+            and (
+                other is None
+                or (
+                    other.get("identity_verified") is True
+                    and other.get("identity_digest") == digest
+                )
+            )
+        )
+        choices.append(
+            CudaChoice(
+                index,
+                cuda_device_ref(digest) if verified else None,  # type: ignore[arg-type]
+                name.strip() if verified else None,  # type: ignore[union-attr]
+                memory if verified and isinstance(memory, int) and memory > 0 else None,
+            )
+        )
+    return tuple(sorted(choices, key=lambda c: c.index)[:16])
+
+
 @dataclass(frozen=True)
 class RuntimeReport:
     profile: str | None
@@ -124,6 +186,8 @@ class RuntimeReport:
     torch_xpu: Tri = None
     vulkan: Tri = None
     openvino_gpu: Tri = None
+    # #126: per-ordinal choices (opaque reference, name, memory); never a digest or UUID.
+    cuda_devices: tuple[CudaChoice, ...] = ()
 
     def to_wire(self) -> dict[str, Any]:
         return {
@@ -138,6 +202,7 @@ class RuntimeReport:
             "vulkan": self.vulkan,
             "openvino_gpu": self.openvino_gpu,
             "cuda_device_count": self.cuda_device_count,
+            "cuda_devices": [choice.to_wire() for choice in self.cuda_devices],
             "attempts": self.attempts,
             "probes": [{"name": n, "status": s} for n, s in self.probes],
         }
@@ -206,6 +271,7 @@ def parse_devices(profile: str, payload: dict[str, Any], attempts: int) -> Runti
             if isinstance(ov, dict) and ov.get("status") == "completed"
             else None
         ),
+        cuda_devices=cuda_choices(ct2, torch) if ct2.get("cuda_status") == "completed" else (),
     )
 
 
@@ -222,6 +288,9 @@ def recommend(gpu: hardware.GpuReport, runtime: RuntimeReport | None) -> dict[st
         reasons.append("runtime_cuda_confirmed")
         if runtime.torch_cuda is not True:
             reasons.append("diarization_cuda_unconfirmed")
+        if len(runtime.cuda_devices) > 1:
+            # #126: several NVIDIA GPUs: the person chooses the one to use (never automatic).
+            reasons.append("cuda_selection_required")
         return {"profile": "cuda", "reason_codes": reasons, "confident": True}
     nvidia = [a for a in gpu.adapters if a.vendor == "nvidia"]
     # (runtime comes from the cuda profile only; None/unknown keeps the NVIDIA recommendation)

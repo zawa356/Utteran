@@ -16,6 +16,7 @@ import { bool, int, list, oneOf, record, ShapeError, str } from "./guards";
 import type { HttpClient } from "./http";
 import { IDEMPOTENCY_KEY_PATTERN, type MutationIntent } from "./idempotency";
 import { ifMatch } from "./ifMatch";
+import { type CudaDeviceSelection, parseCudaSelection } from "./setup";
 
 export type JsonObject = Record<string, unknown>;
 
@@ -119,6 +120,8 @@ export interface PolicyV1 {
   allowedProfileIds: string[];
   objective: "quality" | "speed" | "balanced";
   fallback: "none" | "preapproved";
+  /** #126: the one CUDA GPU this policy runs on (absent: the single-GPU rule). */
+  cudaDevice?: CudaDeviceSelection | null;
 }
 
 /** Minimal shape check; B5 already validated the full contract when it was saved. */
@@ -154,6 +157,7 @@ export function parsePolicy(raw: unknown): PolicyV1 {
     allowedProfileIds: list(r.allowed_profile_ids, "policy.allowed_profile_ids").map((p, i) => id(p, `policy.allowed_profile_ids[${i}]`)),
     objective: oneOf(r.objective, ["quality", "speed", "balanced"] as const, "policy.objective"),
     fallback: oneOf(r.fallback, ["none", "preapproved"] as const, "policy.fallback"),
+    cudaDevice: r.cuda_device === undefined ? null : parseCudaSelection(r.cuda_device, "policy.cuda_device"),
   };
 }
 
