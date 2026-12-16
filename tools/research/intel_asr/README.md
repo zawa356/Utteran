@@ -39,7 +39,8 @@ D3-A（#108、pyannote XPU）と #8（native配布）の担当ファイルには
 - **CPU実測（版差）**: base・FAで、master/v1.9.6はv1.9.2より約1.6倍速くなりました。未patchのv1.9.2でも同じ傾向だったため、差はUtteranのpatchではなく上流ggmlの改善によるものです。
 - **Utteran patchの互換性**: Utteranの4つのpatch（token JSON、private CLI、routes、build layout）は**v1.9.6にそのまま適用でき**、CPUとVulkan（Mesa llvmpipe、機能確認のみ）でビルド・実行・JSON変換まで通りました。masterでは、#4170がCLIのJSON出力を変更したため、token JSON patchのアンカーが一致しません。
 - **上流（master、未リリース）**: [#4170](https://github.com/ggml-org/whisper.cpp/pull/4170) により `t_dtw_start` と、VAD使用時に元音声へ写像したDTW時刻のAPIが追加されました。DTWとFAの併用は今もlibrary側で無効化されます（`dtw_token_timestamps is not supported with flash_attn`。v1.9.2/v1.9.6/masterで警告を確認）。
-- **次の判断材料**（実装は別承認）: (a) word timestampでもDTWを外してFAを維持する（出力不変はCPUで確認済み、Arc実機で速度を測る）。(b) 次のreleaseで#4170を取り込み、DTW時刻を実際に使う（品質評価が必要）。どちらもfixed upstream版の更新と、#8配布資産の再作成が前提です。
+- **上流（未マージPR）**: [#3704](https://github.com/ggml-org/whisper.cpp/pull/3704)（2026-03-11作成、2026-12-16時点でmasterに未取込み。関連issue #3662）は、DTWを有効にしたままencoder側のFAを維持する変更です（`src/whisper.cpp`の+11/−4行）。並行して行われた検証（#122、master＋#3704、CPU、base）では、DTW時刻は全語で同一で、ASR時間は4.04秒から3.24秒に短縮されました。未マージのpatchを製品に入れると恒久forkに相当するため、指示書に従い採用せず、追跡のみとします。
+- **次の判断材料**（実装は別承認）: (a) word timestampでもDTWを外してFAを維持する（出力不変はCPUで確認済み、Arc実機で速度を測る）。(b) 次のreleaseで#4170を取り込み、DTW時刻を実際に使う（品質評価が必要。#3704がマージされればFAとの両立も可能）。どちらもfixed upstream版の更新と、#8配布資産の再作成が前提です。
 
 ### 保留・不採用
 
@@ -128,7 +129,7 @@ peak memoryはWindowsでは取得できない（`null`）ため、Task Manager�
 
 ## 出典（確認日 2026-12-16）
 
-- whisper.cpp: tags v1.9.2–v1.9.6（v1.9.6 = 2026-11-23）、master `c331e9ca30b539cb5104150cabd654b6d6cd011c`（2026-12-11）。[README_sycl.md](https://github.com/ggml-org/whisper.cpp/blob/master/README_sycl.md)、[#4170](https://github.com/ggml-org/whisper.cpp/pull/4170)、[#4127](https://github.com/ggml-org/whisper.cpp/pull/4127)（FAのpadding修正、v1.9.6に含まれる）
+- whisper.cpp: tags v1.9.2–v1.9.6（v1.9.6 = 2026-11-23）、master `c331e9ca30b539cb5104150cabd654b6d6cd011c`（2026-12-11）。[#3704](https://github.com/ggml-org/whisper.cpp/pull/3704)（未マージ）。[README_sycl.md](https://github.com/ggml-org/whisper.cpp/blob/master/README_sycl.md)、[#4170](https://github.com/ggml-org/whisper.cpp/pull/4170)、[#4127](https://github.com/ggml-org/whisper.cpp/pull/4127)（FAのpadding修正、v1.9.6に含まれる）
 - llama.cpp [docs/backend/SYCL.md](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/SYCL.md)（Windows対応、built-in Arc（MTL/ARL/LNL）の検証、`GGML_SYCL_SUPPORT_XMX`）
 - OpenVINO GenAI: tags 2026.2.1.0 / 2026.4.0.0 / 2026.5.1.0、[#4131](https://github.com/openvinotoolkit/openvino.genai/pull/4131)、`src/cpp/src/whisper/word_level_timestamps.cpp`、[WhisperPipeline API](https://docs.openvino.ai/2026/api/genai_api/_autosummary/openvino_genai.WhisperPipeline.html)
 - Arc 140T（Xe-LPG Plus、XMX）: [Notebookcheck](https://www.notebookcheck.net/Intel-Arc-Graphics-140T-analysis-Arrow-Lake-H-iGPU-gains-frame-generation-support.960242.0.html)
