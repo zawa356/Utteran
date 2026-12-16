@@ -20,7 +20,7 @@ const core = useCore();
 const setup = core.v1!.setup;
 const state = useStore(setup.store);
 const library = useStore(core.v1!.library.store);
-const { t, code, profileName } = useSetupText();
+const { t, code, profileName, memoryLabel } = useSetupText();
 const selection = computed(() => (library.value.preset.item && library.value.policy.item ? true : false));
 const readiness = computed(() =>
   state.value.readiness.key !== null && state.value.readiness.key === readinessKey(library.value.preset.item, library.value.policy.item) ? state.value.readiness.data : null,
@@ -37,9 +37,18 @@ const recoveryUnknown = computed(() => {
 const issues = computed(() => {
   const r = readiness.value;
   if (!r || r.state === "ready") return [];
-  const codes = [...new Set([...r.candidates.flatMap((c) => c.issues.map((i) => i.split(":")[1] ?? i)), ...r.reasonCodes])];
-  return codes.map((c) => code("fs.issue", c, "fs.code.other"));
+  // Memory issues name which memory (RAM / VRAM / unknown) from the candidate's device.
+  const entries = [
+    ...r.candidates.flatMap((c) => c.issues.map((i) => ({ kind: i.includes(":") ? i.split(":")[0] : "", code: i.split(":")[1] ?? i, device: c.device }))),
+    ...r.reasonCodes.map((c) => ({ kind: c.startsWith("memory_") ? "memory" : "", code: c, device: r.selected?.device ?? null })),
+  ];
+  const text = entries.map((e) => {
+    const base = code("fs.issue", e.code, "fs.code.other");
+    return e.kind === "memory" ? t("fs.issue.withMemory", { kind: memoryLabel(e.device), text: base }) : base;
+  });
+  return [...new Set(text)];
 });
+const memoryWarning = computed(() => t("fs.ready.memoryWarning", { kind: memoryLabel(readiness.value?.selected?.device) }));
 /**
  * #103 P2-2: the wizard opens first, so planning, a failed plan (with retry) and its review are shown
  * in one place; nothing starts until the person presses Start there.
@@ -75,7 +84,7 @@ async function verify(): Promise<void> {
     </div>
     <p v-else-if="state.readiness.phase !== 'error'" class="text-body-medium" data-testid="fsetup-ready-unknown">{{ t("fs.ready.notChecked") }}</p>
     <p v-if="readiness?.state === 'ready' && readiness.reasonCodes.includes('memory_unknown')" class="p-reason text-body-medium" data-testid="gsetup-memory-warning">
-      <v-icon :icon="mdiAlertOutline" size="small" color="warning" aria-hidden="true" />{{ t("fs.ready.memoryWarning") }}
+      <v-icon :icon="mdiAlertOutline" size="small" color="warning" aria-hidden="true" />{{ memoryWarning }}
     </p>
     <ErrorAlert v-if="state.readiness.phase === 'error' && state.readiness.error" :error="state.readiness.error" :title="t('fs.ready.failed')" testid="fsetup-ready-error" />
     <div v-if="selection" class="u-row">

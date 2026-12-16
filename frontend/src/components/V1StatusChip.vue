@@ -1,27 +1,12 @@
 <script setup lang="ts">
-import {
-  mdiAlertCircleOutline, mdiCheckCircleOutline, mdiClockOutline, mdiInformationOutline,
-  mdiPauseCircleOutline, mdiPlayCircleOutline, mdiStopCircleOutline,
-} from "@mdi/js";
 import { computed } from "vue";
 import type { JobStatusV1 } from "../api/v1Resources";
 import { useCodeText } from "../composables/v1";
+import { jobStatusVisual } from "./statusVisual";
 
 const props = defineProps<{ value: JobStatusV1 }>();
 const { status } = useCodeText();
-const marker: Record<JobStatusV1, { color?: string; icon: string }> = {
-  queued: { icon: mdiClockOutline },
-  held: { icon: mdiPauseCircleOutline, color: "warning" },
-  blocked: { icon: mdiAlertCircleOutline, color: "error" },
-  running: { icon: mdiPlayCircleOutline, color: "primary" },
-  waiting_user: { icon: mdiInformationOutline, color: "warning" },
-  cancelling: { icon: mdiStopCircleOutline, color: "warning" },
-  succeeded: { icon: mdiCheckCircleOutline, color: "success" },
-  failed: { icon: mdiAlertCircleOutline, color: "error" },
-  cancelled: { icon: mdiStopCircleOutline },
-  interrupted: { icon: mdiPauseCircleOutline, color: "warning" },
-};
-const appearance = computed(() => marker[props.value] ?? { icon: mdiInformationOutline });
+const appearance = computed(() => jobStatusVisual(props.value));
 </script>
 
 <template>

@@ -5,6 +5,8 @@ import { useStore } from "../../composables/useStore";
 import { errorMessage } from "../../i18n";
 
 /** Log location and raw-log state from GET /api/settings (read-only); open = server log_dir only. */
+const props = defineProps<{ dialog?: boolean }>();
+const dialog = computed(() => props.dialog === true);
 const { logs, settings } = useCore();
 const state = useStore(logs.store);
 const settingsState = useStore(settings.store);
@@ -20,8 +22,8 @@ const errorText = computed(() => {
 </script>
 
 <template>
-  <v-card :title="t('log.title')" class="u-card" data-testid="log-card">
-    <v-card-text v-if="log" class="u-stack">
+  <v-card :title="t('log.title')" :variant="dialog ? 'elevated' : undefined" class="u-card u-logcard" data-testid="log-card">
+    <v-card-text v-if="log" class="u-stack" :class="{ 'u-logcard__scroll': dialog }">
       <div>
         <div class="text-body-2">{{ t("log.dir") }}</div>
         <div class="u-path" data-testid="log-dir">{{ log.dir ?? t("log.dirUnknown") }}</div>
@@ -44,5 +46,21 @@ const errorText = computed(() => {
       </div>
       <v-alert v-if="errorText" type="error" role="alert" data-testid="log-open-error">{{ errorText }}</v-alert>
     </v-card-text>
+    <!-- Dialog use: the close action sits on the same surface as the content (UX-030). -->
+    <v-card-actions v-if="$slots.actions"><v-spacer /><slot name="actions" /></v-card-actions>
   </v-card>
 </template>
+
+<style scoped>
+.u-logcard {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  min-width: 0;
+}
+.u-logcard__scroll {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  min-height: 0;
+}
+</style>
