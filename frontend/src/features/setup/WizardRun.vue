@@ -91,7 +91,7 @@ const queued = computed(() => op.value.status === "queued");
 
     <div v-if="op.status === 'failed' || op.error" class="u-stack u-tight" role="alert" data-testid="fsetup-op-error">
       <p v-if="cause" class="text-body-medium">{{ cause }}</p>
-      <p class="text-body-medium">{{ t("fs.run.nextFailed") }}</p>
+      <p v-if="failedStep?.reasonCode !== 'smoke_gpu_selection'" class="text-body-medium">{{ t("fs.run.nextFailed") }}</p>
     </div>
     <p v-else-if="op.status === 'interrupted'" class="text-body-medium" data-testid="fsetup-op-interrupted">{{ t("fs.run.nextInterrupted") }}</p>
     <p v-else-if="op.status === 'cancelled'" class="text-body-medium">{{ t("fs.run.nextCancelled") }}</p>

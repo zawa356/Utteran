@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { mdiArrowLeft, mdiArrowRight, mdiPlay } from "@mdi/js";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useCore } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
 import { cudaChoiceRequired, goesHomeAfterDone, isTerminal } from "../../domain/v1/setup";
@@ -109,6 +109,19 @@ const canStart = computed(() => {
 
 /** #126: several NVIDIA GPUs and none chosen yet: the environment step cannot be left forward. */
 const gpuMissing = computed(() => state.value.mode !== "verify" && cudaChoiceRequired(state.value.choice, state.value.diagnostics.data) && !state.value.choice.cudaDevice);
+/**
+ * #127 P2-1: a verification stopped because the GPU was not chosen or not provable (e.g. a first
+ * run whose CUDA runtime did not exist yet when the GPUs were detected). A retry would run the
+ * same plan again, so the way forward is: detect again, choose the GPU, review a new plan.
+ */
+const gpuReselect = computed(() => op.value?.status === "failed" && op.value.steps.some((s) => s.status === "failed" && s.reasonCode === "smoke_gpu_selection"));
+async function reselectGpu(): Promise<void> {
+  if (!gpuReselect.value || setup.startUnknown()) return;
+  setup.dismissResult();
+  await nextTick();
+  uiStep.value = "environment";
+  await setup.redetect(true);
+}
 function next(): void {
   if (current.value === "environment" && gpuMissing.value) return;
   if (current.value === "welcome") uiStep.value = "environment";
@@ -209,7 +222,8 @@ onMounted(() => {
       <template v-else-if="current === 'run' && op">
         <v-btn v-if="['queued', 'running', 'waiting_user', 'interrupted'].includes(op.status)" variant="outlined" :loading="acting" data-testid="fsetup-cancel" @click="setup.act('cancel')">{{ t("fs.op.cancel") }}</v-btn>
         <v-btn v-if="['waiting_user', 'interrupted'].includes(op.status)" color="primary" :loading="acting" data-testid="fsetup-resume" @click="setup.act('resume')">{{ t("fs.op.resume") }}</v-btn>
-        <v-btn v-if="['failed', 'cancelled'].includes(op.status)" color="primary" :loading="acting" data-testid="fsetup-retry" @click="setup.act('retry')">{{ t("fs.op.retry") }}</v-btn>
+        <v-btn v-if="gpuReselect" color="primary" :disabled="acting" data-testid="fsetup-gpu-reselect" @click="reselectGpu">{{ t("fs.gpu.reselect") }}</v-btn>
+        <v-btn v-else-if="['failed', 'cancelled'].includes(op.status)" color="primary" :loading="acting" data-testid="fsetup-retry" @click="setup.act('retry')">{{ t("fs.op.retry") }}</v-btn>
       </template>
       <v-btn v-else-if="current === 'done'" color="primary" :loading="state.defaults.phase === 'pending'" data-testid="wizard-done" @click="finish">{{ t("ui3.setup.finish") }}</v-btn>
     </footer>

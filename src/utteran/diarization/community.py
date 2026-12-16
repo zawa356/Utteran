@@ -142,6 +142,20 @@ def verify_torch_cuda_identity(index: int, expected_digest: str) -> None:
         raise BackendUnavailableError("community-1 CUDA device unverified")
 
 
+def verify_bound_cuda_before_load(device: str) -> None:
+    """#126: with a bound diarization GPU, check the target ordinal in the CUDA driver API and
+    in PyTorch *before* any weights are loaded or moved, so a wrong GPU never receives them.
+    No binding (single GPU, CPU, XPU, explicit CLI): nothing changes here."""
+    from utteran.devices import expected_cuda_identity
+
+    bound = expected_cuda_identity("diarization")
+    if bound is None:
+        return
+    if device != bound[0]:
+        raise BackendUnavailableError("community-1 GPU ordinal mismatch")
+    verify_torch_cuda_identity(int(device.partition(":")[2]), bound[1])
+
+
 def verify_pipeline_device(pipeline: Any, device: Any) -> None:
     """Check both learned components after the SDK moves them."""
     if device.type in {"cuda", "xpu"}:

@@ -3,7 +3,7 @@
 ## #126 複数CUDA GPUの単一GPU明示選択（2026-12-16 JST、開発版0.1.78）
 
 - [正式指示](https://github.com/zawa356/Utteran/issues/126)。基点 #124 `d28ddc7`。複数NVIDIA GPU機で、Setupで明示選択した1台をv1の計画→smoke→既定Policy→resolve→B7 prestart→Workerまで不透明参照 `gpu-<24hex>` で伝搬。旧UIの `cuda_identity_digest`・`expect_cuda_identities`/`verify_expected_cuda_identity`・`nvml.cuda_ordinal_uuid` を再利用。単一GPU機・可視性変数拒否・Vulkan/XPU/CPUは従来どおり。DB migrationなし。
-- 合成試験のみ（`tests/test_multi_cuda_selection_126.py`、frontend単体）。GTX 1050＋1070 Ti 実機の H6-C 再受入は NOT_RUN（レビュー/CI後の別工程）。既存Policyの使用GPUを後から変えるUIはない（Setup初回の既定Policyのみ）。PRはDraft、オーナー最終レビュー待ち。
+- 合成試験のみ（`tests/test_multi_cuda_selection_126.py`、frontend単体）。GTX 1050＋1070 Ti 実機の H6-C 再受入は NOT_RUN（レビュー/CI後の別工程）。既存Policyは変更せず、SetupでGPUを照合した後に［この GPU の実行ポリシーを作成して使う］で新規CUDA Policyを作成・選択できる（#127 P2-1）。初回で `smoke_gpu_selection` に止まった場合は［GPU を選び直す］→再検出→選択→新plan。話者分離は選択GPUの識別を読込・転送前に照合（#127 P2-2）。PRはDraft、オーナー修正レビュー待ち。
 
 ## 0.1.77 統合候補（2026-12-16 JST、開発版0.1.77）
 

@@ -1,10 +1,11 @@
 import type { ApiError } from "../../api/errors";
 import { MutationIntent } from "../../api/idempotency";
+import type { CudaDeviceSelection } from "../../api/setup";
 import type { CollectionKind, JsonObject, OutputFormatV1, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v1Resources";
 import { classifyStartFailure } from "../admission";
 import { toApiError } from "../operation";
 import { Store } from "../store";
-import { canonical, COMMON_DEDICATED, leaf, type LeafValue, type PresetDraft, presetBody, policyBody, type ScreenDifferences } from "./settings";
+import { canonical, COMMON_DEDICATED, leaf, type LeafValue, type PresetDraft, cudaPolicyBody, presetBody, policyBody, type ScreenDifferences } from "./settings";
 
 /**
  * S5-A: saved B5 Presets/Policies (id + revision) and the screen's differences from the Preset.
@@ -215,6 +216,11 @@ export class V1LibraryController {
 
   async createPolicy(name: string): Promise<boolean> {
     return this.create("policy", new MutationIntent(policyBody(name)));
+  }
+
+  /** #127 P2-1: a new CUDA Policy on the GPU a Setup run verified; it is then selected. */
+  async createCudaPolicy(name: string, gpu: CudaDeviceSelection): Promise<boolean> {
+    return this.create("policy", new MutationIntent(cudaPolicyBody(name, gpu)));
   }
 
   /** Explicit re-check of an unknown create: the same key and the same body, once. */

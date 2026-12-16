@@ -639,3 +639,93 @@ def _explicit(worker_runtime: Any, request: Any, tmp_path: Any, monkeypatch: Any
         parents=True, exist_ok=True
     )
     return worker_runtime.explicit_config(request)
+
+
+# --------------------------------------------------------------------------- #127 review P2-2
+
+
+def _speaker_identity() -> Any:
+    return SimpleNamespace(
+        diarization_device="cuda",
+        diarization_model="community-1",
+        diarization_fingerprint="synthetic",
+        diarization_device_index=1,
+    )
+
+
+@pytest.mark.parametrize("swap", ["unattested", "driver_mismatch"])
+def test_speaker_smoke_never_loads_on_an_unproven_chosen_gpu(
+    host, monkeypatch, tmp_path, swap
+) -> None:
+    """#127 P2-2: the chosen GPU is proven before the diarization model is loaded or moved."""
+    from utteran.capabilities import smoke
+    from utteran.diarization import pyannote
+
+    loads: list[str] = []
+
+    class Backend:
+        def __init__(self, **_kwargs: Any) -> None: ...
+
+        def load(self, _model: str, target: str) -> None:
+            loads.append(target)
+
+        def unload(self) -> None: ...
+
+    monkeypatch.setattr(pyannote, "PyannoteBackend", Backend)
+    monkeypatch.setattr(smoke, "ModelManager", lambda _root: SimpleNamespace(managed_path=str))
+    monkeypatch.setattr(smoke, "get_model", lambda *_a, **_k: tmp_path)
+    digest = cuda_identity_digest(GPU_A[0])
+    if swap == "unattested":
+        # The chosen GPU (A) is not at ordinal 1 in this process: no attestation.
+        host["order"] = [GPU_A[0], GPU_B[0]]
+        binding = ("cuda:1", digest)
+    else:
+        # Attested by NVML, but the bound identity in this process is another GPU.
+        binding = ("cuda:1", cuda_identity_digest(GPU_B[0]))
+    report = SimpleNamespace()
+    with (
+        fingerprints.cuda_selection(ref_of(GPU_A)),
+        expect_cuda_identities(diarization=binding),
+        pytest.raises(smoke.SmokeFailure),
+    ):
+        monkeypatch.setattr(
+            "utteran.devices.runtime_cuda_identity_digest",
+            lambda index: cuda_identity_digest(host["order"][index]),
+        )
+        smoke._diarization_smoke(report, _speaker_identity(), tmp_path, None, tmp_path)  # type: ignore[arg-type]
+    assert loads == []
+
+
+def test_pyannote_refuses_a_bound_gpu_before_loading_or_moving(host, monkeypatch, tmp_path) -> None:
+    """#127 P2-2: PyTorch's view of the bound ordinal is checked before load_pipeline/.to()."""
+    import sys
+
+    from utteran.diarization import community, pyannote
+    from utteran.errors import BackendUnavailableError
+
+    props = {1: SimpleNamespace(uuid=GPU_B[0].removeprefix("GPU-"))}  # torch sees B at 1
+    torch = SimpleNamespace(
+        cuda=SimpleNamespace(get_device_properties=lambda index: props[index]),
+        device=lambda name: name,
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "pyannote.audio", SimpleNamespace(Pipeline=None))
+    monkeypatch.setattr(pyannote.PyannoteBackend, "is_available", classmethod(lambda cls: True))
+    monkeypatch.setattr(pyannote, "_select_device", lambda device, _torch: device)
+    monkeypatch.setattr(pyannote, "_apply_debug_memory_fraction", lambda *_a: None)
+    loaded: list[Any] = []
+    monkeypatch.setattr(community, "load_pipeline", lambda path: loaded.append(path))
+    monkeypatch.setattr(
+        "utteran.devices.runtime_cuda_identity_digest",
+        lambda index: cuda_identity_digest(host["order"][index]),
+    )
+    digest = cuda_identity_digest(GPU_A[0])
+    backend = pyannote.PyannoteBackend(offline=True)
+    with expect_cuda_identities(diarization=("cuda:1", digest)):
+        with pytest.raises(BackendUnavailableError):
+            backend.load(str(tmp_path), "cuda:1")
+        with pytest.raises(BackendUnavailableError):  # another ordinal than the bound one
+            backend.load(str(tmp_path), "cuda:0")
+    assert loaded == []
+    # Unbound (single GPU, CPU, explicit CLI): the pre-load check does nothing.
+    community.verify_bound_cuda_before_load("cuda:0")

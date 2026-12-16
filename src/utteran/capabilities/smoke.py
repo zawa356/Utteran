@@ -665,9 +665,10 @@ def _diarization_smoke(
     settings: ProcessingSettings,
     model_root: Path,
 ) -> RuntimeReport:
-    from utteran.capabilities.fingerprints import available_memory
+    from utteran.capabilities.fingerprints import available_memory, selected_cuda_ref
+    from utteran.devices import verify_expected_cuda_identity
     from utteran.diarization.pyannote import PyannoteBackend
-    from utteran.errors import ModelNotFoundError, VramExhaustedError
+    from utteran.errors import BackendUnavailableError, ModelNotFoundError, VramExhaustedError
     from utteran.memory import measure_peak, read_process_tree_memory
     from utteran.types import DiarizationOptions
 
@@ -687,6 +688,16 @@ def _diarization_smoke(
     backend = PyannoteBackend(offline=True)
     # Sample after ASR unload. Only compare readings in the same memory domain.
     gpu_uuid = _attested_gpu(index) if device == "cuda" else None
+    if device == "cuda" and selected_cuda_ref() is not None:
+        # #126: the chosen GPU must be attested in this process before anything is loaded;
+        # never load the diarization model onto a GPU that cannot be proven to be it.
+        if gpu_uuid is None:
+            _check_failed("runtime_check")
+            raise SmokeFailure("runtime_mismatch")
+        try:
+            verify_expected_cuda_identity("diarization", target)
+        except BackendUnavailableError:
+            raise SmokeFailure("backend_unavailable") from None
     available = available_memory(device)
     baseline = (
         read_process_tree_memory(os.getpid())

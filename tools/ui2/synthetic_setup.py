@@ -18,7 +18,8 @@ File triggers (tests write them under ``<root>/setup``):
                         synthetic token and path that must be redacted) and exits 2 (#101)
 * ``hold-download``     a model download waits until the file is removed (reload/cancel tests)
 * ``runtime-timeout``   the first runtime probe of a pass times out (#89: next one succeeds)
-* ``two-gpus``          the CUDA probe reports two attested GPUs of the same name (#126)
+* ``two-gpus``          the CUDA probe reports two attested GPUs of the same name (#126); a CUDA
+                        verification without a chosen GPU stops as ``gpu_selection_invalid`` (#127)
 """
 
 from __future__ import annotations
@@ -189,11 +190,24 @@ class SyntheticSetupRunner:
                 (Path(request["work_dir"]) / CHILD_TRACE_NAME).write_text(
                     json.dumps(trace), encoding="utf-8"
                 )
+            elif (
+                (self.root / "two-gpus").exists()
+                and request.get("profile_id") == "cuda"
+                and "cuda_device" not in request
+            ):
+                # #127: like the B4 child on a host with several GPUs and none chosen.
+                outcome = "gpu_selection_invalid"
             else:
                 settings = ProcessingSettings.model_validate(request["settings"])
                 self.verified[settings_digest(settings)] = request["profile_id"]
                 outcome = "passed"
-            evidence = "recorded" if outcome == "passed" else "invalidated"
+            evidence = (
+                "recorded"
+                if outcome == "passed"
+                else "none"
+                if outcome == "gpu_selection_invalid"
+                else "invalidated"
+            )
             status = json.dumps({"schema_version": 1, "outcome": outcome, "evidence": evidence})
         return ChildResult(code, status if capture_status else None)
 
