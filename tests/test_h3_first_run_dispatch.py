@@ -179,3 +179,26 @@ def test_a_rejected_start_leaves_the_queue_untouched(store, world) -> None:
     assert excinfo.value.code is ErrorCode.INVENTORY_STALE
     after = store.queue()
     assert (after.dispatch, after.revision, after.items) == ("paused", before.revision, ())
+
+
+def test_a_pause_by_the_person_survives_a_later_recovery_hold(store, world) -> None:
+    """Owner review P1: recovery re-emits recovery_paused when it only holds waiting items."""
+    store.set_dispatch(store.queue().revision, "paused")  # fresh store: the person pauses
+    earlier = queued_setup(store, world)  # waits behind the pause
+    _restart(store)  # holds it and records recovery_paused, dispatch already paused
+    view = store.get_setup(earlier.body["id"])
+    store.cancel_setup(
+        view.id,
+        view.revision,
+        IdempotencyScope(f"/api/v1/setup-operations/{view.id}/cancel", key("can")),
+    )
+    _start(store, world, first_run=True)
+    assert store.queue().dispatch == "paused"
+
+
+def test_a_resume_before_the_restart_still_counts_as_recovery_pause(store, world) -> None:
+    store.set_dispatch(store.queue().revision, "paused")
+    store.set_dispatch(store.queue().revision, "running")  # the person resumed it again
+    _restart(store)
+    _start(store, world, first_run=True)
+    assert store.queue().dispatch == "running"

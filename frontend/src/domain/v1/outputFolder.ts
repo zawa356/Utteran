@@ -12,12 +12,15 @@ import { checkPath } from "../paths";
 export type OutputSource = "row" | "common" | "input" | "none";
 
 /**
- * The folder part of an absolute input path, cut at the last `\` or `/` and otherwise unchanged
- * (no normalisation). `null` when it is not knowable (relative / folder-like / unusable path).
+ * The folder part of an absolute input path, otherwise unchanged (no normalisation). A Windows
+ * path (drive letter or UNC) is cut at the last `\` or `/`; a POSIX path only at the last `/`,
+ * because `\` is an ordinary file-name character there (owner review P2). `null` when it is not
+ * knowable (relative / folder-like / unusable path).
  */
 export function parentFolder(inputPath: string): string | null {
   if (checkPath(inputPath, "input_file") !== null) return null;
-  const cut = Math.max(inputPath.lastIndexOf("\\"), inputPath.lastIndexOf("/"));
+  const windows = /^[A-Za-z]:[\\/]/.test(inputPath) || /^[\\/]{2}[^\\/]/.test(inputPath);
+  const cut = windows ? Math.max(inputPath.lastIndexOf("\\"), inputPath.lastIndexOf("/")) : inputPath.lastIndexOf("/");
   if (cut < 0) return null;
   let parent = inputPath.slice(0, cut);
   // Roots keep their separator: `/a.wav` -> `/`, `C:\a.wav` -> `C:\`.

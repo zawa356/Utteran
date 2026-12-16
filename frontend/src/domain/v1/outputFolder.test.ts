@@ -16,6 +16,9 @@ describe("UX-029 parentFolder / resolveOutput", () => {
     expect(parentFolder(win("synthetic", "x.wav"))).toBe(win("synthetic"));
     expect(parentFolder("C:\\x.wav")).toBe("C:\\");
     expect(parentFolder("C:/synthetic/x.wav")).toBe("C:/synthetic");
+    // Owner review P2: on POSIX a backslash is part of the file name, never a separator.
+    expect(parentFolder("/synthetic/audio/a\\b.wav")).toBe("/synthetic/audio");
+    expect(parentFolder("\\\\server\\share\\x.wav")).toBe("\\\\server\\share");
     expect(parentFolder("x.wav")).toBeNull();
     expect(parentFolder(posix("synthetic", ""))).toBeNull();
     expect(parentFolder("")).toBeNull();

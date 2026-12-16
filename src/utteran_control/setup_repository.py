@@ -659,8 +659,8 @@ class SetupControlStore(JobControlStore):
 
         Only when dispatch is paused, no lease is held, the new setup is the only queue item,
         no other operation is unfinished or awaiting recovery, no job and no successful
-        operation ever existed in this store, and the newest dispatch change is the startup
-        recovery pause (a pause by the person, or a compacted history, keeps the queue paused).
+        operation ever existed in this store, and the pause in effect was made by startup
+        recovery (a pause by the person, or a compacted history, keeps the queue paused).
         """
         if db.execute("SELECT dispatch FROM queue").fetchone()[0] != "paused":
             return False
@@ -679,12 +679,29 @@ class SetupControlStore(JobControlStore):
         ).fetchone()
         if other_operation is not None:
             return False
-        last = db.execute(
-            "SELECT reason_code FROM outbox WHERE type = 'queue_changed' "
-            "AND reason_code IN (?, ?, ?) ORDER BY seq DESC LIMIT 1",
-            (R.RECOVERY_PAUSED.value, R.QUEUE_PAUSED.value, R.QUEUE_RESUMED.value),
-        ).fetchone()
-        return last is not None and last[0] == R.RECOVERY_PAUSED.value
+        return self._pause_origin(db) == R.RECOVERY_PAUSED.value
+
+    def _pause_origin(self, db: sqlite3.Connection) -> str | None:
+        """Reason of the queue event that actually switched dispatch from running to paused.
+
+        Every queue event records the dispatch state after it, and recovery also emits
+        ``recovery_paused`` when it only holds waiting items under an existing pause, so the
+        newest such reason is not the origin (owner review P1). The origin is the oldest
+        event of the newest unbroken run of ``paused`` events; it is known only when the
+        event before it says ``running`` or, with no compaction ever, when it is the first
+        queue event (a fresh store starts running). Anything else is unknown (None).
+        """
+        origin: str | None = None
+        rows = db.execute(
+            "SELECT status, reason_code FROM outbox WHERE type = 'queue_changed' ORDER BY seq DESC"
+        )
+        for status, reason in rows:
+            if status == "running":
+                return origin
+            if status != "paused":
+                return None
+            origin = reason
+        return origin if self._epoch(db)[1] == 0 else None
 
     def _cas_setup(self, db: sqlite3.Connection, operation_id: str, expected: int) -> S:
         kind, status, revision, _ = self._row(db, operation_id)
