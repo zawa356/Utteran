@@ -19,6 +19,11 @@ speaker timeline and reference text are computed from those placed sample counts
 `manifest.json` records `content.repeated_for_load` and `scene_order`, so repeated audio is
 never mistaken for 60 minutes of distinct speech.
 
+`short` is always scene `sc01` placed once; it is never padded with other scenes. If a tier's
+measured length falls outside its range (for example a fast TTS voice making `sc01` shorter than
+60 s), `manifest.json` sets `tier.within_range: false`, the command prints `OUT_OF_RANGE` and
+exits 1. Such output is not a valid tier.
+
 ## Generate (Windows, local TTS)
 
 ```powershell

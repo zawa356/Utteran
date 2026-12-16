@@ -165,3 +165,19 @@ def test_cli_reports_not_run_without_windows_tts(
     monkeypatch.setattr(corpus.sys, "platform", "linux")
     assert corpus.main(["--tier", "short"]) == 2
     assert "NOT_RUN" in capsys.readouterr().err
+
+
+def test_short_tier_is_sc01_once_and_reports_out_of_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tone = corpus.synthetic_clip("短い", 0)
+    monkeypatch.setattr(corpus, "synthetic_clip", lambda _text, _index: tone)
+
+    code = corpus.main(["--engine", "synthetic", "--tier", "short", "--output-dir", str(tmp_path)])
+
+    manifest = json.loads((tmp_path / "short-synthetic" / "manifest.json").read_text("utf-8"))
+    assert code == 1
+    assert "OUT_OF_RANGE: short" in capsys.readouterr().err
+    assert manifest["content"]["scene_order"] == ["sc01"]
+    assert manifest["tier"]["within_range"] is False
+    assert set(manifest["speakers"]) == {"S1", "S2", "S3"}

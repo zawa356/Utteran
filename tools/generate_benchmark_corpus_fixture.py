@@ -59,13 +59,13 @@ class Tier:
     name: str
     minimum: float
     maximum: float
-    shuffle: bool
+    fixed_scenes: tuple[str, ...] = ()  # placed once in this order; otherwise seeded cycles
 
 
 TIERS = {
-    "short": Tier("short", 60.0, 120.0, shuffle=False),
-    "10min": Tier("10min", 600.0, 720.0, shuffle=True),
-    "60min": Tier("60min", 3600.0, 3900.0, shuffle=True),
+    "short": Tier("short", 60.0, 120.0, fixed_scenes=("sc01",)),
+    "10min": Tier("10min", 600.0, 720.0),
+    "60min": Tier("60min", 3600.0, 3900.0),
 }
 
 
@@ -275,19 +275,34 @@ class Composition:
 def compose(
     tier: Tier, scenes: Sequence[Scene], clips: dict[str, np.ndarray], seed: int
 ) -> Composition:
-    """Place utterance clips on one timeline until the tier's minimum length is reached."""
+    """Place utterance clips on one timeline.
+
+    A tier with ``fixed_scenes`` places exactly those scenes once, whatever the resulting
+    length (an out-of-range length is reported, never padded with other scenes). Other tiers
+    repeat seeded shuffles of *scenes* until the tier's minimum length is reached.
+    """
     rng = random.Random(f"{seed}:{tier.name}")
     order: list[Scene] = []
     placements: list[Placement] = []
     occurrences: dict[str, int] = {}
     cursor = round(LEAD_SILENCE * SAMPLE_RATE)
     previous: Placement | None = None
-    while cursor < tier.minimum * SAMPLE_RATE:
-        cycle = list(scenes)
-        if tier.shuffle:
+    if tier.fixed_scenes:
+        by_id = {scene.id: scene for scene in scenes}
+        missing = [scene_id for scene_id in tier.fixed_scenes if scene_id not in by_id]
+        if missing:
+            raise ValueError(f"{tier.name} tier needs scenes {', '.join(missing)}")
+        cycles: list[list[Scene]] = [[by_id[scene_id] for scene_id in tier.fixed_scenes]]
+    else:
+        cycles = []
+    while cycles or (not tier.fixed_scenes and cursor < tier.minimum * SAMPLE_RATE):
+        if cycles:
+            cycle = cycles.pop()
+        else:
+            cycle = list(scenes)
             rng.shuffle(cycle)
         for scene in cycle:
-            if cursor >= tier.minimum * SAMPLE_RATE:
+            if not tier.fixed_scenes and cursor >= tier.minimum * SAMPLE_RATE:
                 break
             occurrence = occurrences.get(scene.id, 0)
             occurrences[scene.id] = occurrence + 1
@@ -653,14 +668,24 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    out_of_range = False
     for manifest in manifests:
+        tier = manifest["tier"]
         print(
-            f"{manifest['tier']['name']}: {manifest['audio']['duration_seconds']:.1f}s, "
+            f"{tier['name']}: {manifest['audio']['duration_seconds']:.1f}s, "
             f"{len(manifest['speakers'])} speakers, "
             f"repeated_for_load={manifest['content']['repeated_for_load']}, "
             f"corpus.wav sha256={manifest['files']['corpus.wav']}"
         )
-    return 0
+        if not tier["within_range"]:
+            out_of_range = True
+            print(
+                f"OUT_OF_RANGE: {tier['name']} is {manifest['audio']['duration_seconds']:.1f}s, "
+                f"outside {tier['minimum_seconds']:g}-{tier['maximum_seconds']:g}s; "
+                "do not use it as a valid tier (manifest tier.within_range=false).",
+                file=sys.stderr,
+            )
+    return 1 if out_of_range else 0
 
 
 if __name__ == "__main__":
