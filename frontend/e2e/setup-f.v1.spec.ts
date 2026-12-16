@@ -142,6 +142,15 @@ test("F-03 custom CPU: failed verification → retry succeeds; an additional set
   await app.getByRole("option", { name: /Intel/ }).click();
   await expect(app.getByTestId("gsetup-variant")).toContainText("Vulkan");
   await expect(app.getByTestId("fsetup-model-base").locator("input")).toBeChecked();
+  // UX-007: every multilingual whisper.cpp quantization, with its quantization and size; no English-only model.
+  await expect(app.getByTestId("fsetup-models").locator('[data-testid^="fsetup-model-detail-"]')).toHaveCount(17);
+  await expect(app.getByTestId("fsetup-model-detail-medium-q5_0")).toContainText(/q5_0 · \d+/);
+  await expect(app.getByTestId("fsetup-model-detail-large-v3-turbo")).toContainText(/f16 · \d/);
+  await expect(app.getByTestId("fsetup-model-medium.en")).toHaveCount(0);
+  // The plan limit (B8 MAX_MODEL_REFS, with room for VAD and diarization): 6 native models at once.
+  for (const m of ["tiny", "small", "medium", "large-v3", "large-v3-turbo"]) await app.getByTestId(`fsetup-model-${m}`).locator("input").check();
+  await expect(app.getByTestId("fsetup-models-limit")).toContainText("6");
+  await expect(app.getByTestId("fsetup-model-small-q8_0").locator("input")).toBeDisabled();
   await app.getByTestId("fsetup-profile").click();
   await app.getByRole("option", { name: /^CPU/ }).click();
   await app.getByTestId("fsetup-model-small").locator("input").check();
