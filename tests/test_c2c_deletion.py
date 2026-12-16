@@ -506,6 +506,30 @@ def test_list_cursors_issued_before_a_deletion_expire(tmp_path: Path) -> None:
     assert error.value.code is E.LIST_CURSOR_EXPIRED
 
 
+def test_list_continuation_does_not_reread_job_ids_and_keeps_filter_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = V8(tmp_path)
+    ids = [env.finished(f"{i}.wav") for i in range(3)]
+    env.store.set_visibility(ids[0], 0, True)
+    first = env.store.list_jobs(limit=1)  # default filter: visible
+    assert first.next_cursor is not None
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("continuation must not re-read job ids")
+
+    monkeypatch.setattr(env.store, "_listed_jobs", forbidden)
+    rest = env.store.list_jobs(first.next_cursor, limit=1)
+    assert [j.id for j in rest.items] == [ids[2]]
+    # The cursor stays bound to its filter and the filter is still validated.
+    with pytest.raises(ControlError) as error:
+        env.store.list_jobs(first.next_cursor, limit=1, visibility="all")
+    assert error.value.code is E.CURSOR_INVALID
+    with pytest.raises(ControlError) as error:
+        env.store.list_jobs(first.next_cursor, limit=1, visibility="bogus")
+    assert error.value.code is E.REQUEST_INVALID
+
+
 def test_measured_residue_db_journal_replays_and_backup(tmp_path: Path) -> None:
     seen: dict[str, bool] = {}
     holder: list[V8] = []

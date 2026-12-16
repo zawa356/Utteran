@@ -13,7 +13,7 @@
 import { bool, int, list, oneOf, record, ShapeError, str } from "./guards";
 import type { HttpClient } from "./http";
 import { IDEMPOTENCY_KEY_PATTERN, type MutationIntent } from "./idempotency";
-import { ifMatch } from "./v1";
+import { ifMatch } from "./ifMatch";
 import { OUTPUT_FORMATS_V1, type OutputFormatV1, type Ref } from "./v1Resources";
 
 export const WORKSET_TIMEOUT_MS = 30_000;

@@ -100,10 +100,14 @@ class HistoryControlStore(ManagedControlStore):
             )
             return self._visibility(db, job_id)
 
-    def _listed_jobs(self, db: sqlite3.Connection, visibility: str | None) -> tuple[str, list[str]]:
+    def _list_filter(self, visibility: str | None) -> str:
         selected = "visible" if visibility is None else visibility
         if selected not in ("visible", "hidden", "all"):
             raise ControlError(E.REQUEST_INVALID)
+        return selected
+
+    def _listed_jobs(self, db: sqlite3.Connection, visibility: str | None) -> tuple[str, list[str]]:
+        selected = self._list_filter(visibility)
         clause = {
             "all": "",
             "hidden": "WHERE operation_id IN (SELECT operation_id FROM job_visibility "
