@@ -171,11 +171,12 @@ export async function openNormalDetails(page: Page): Promise<void> {
   const details = page.getByTestId("normal-details-toggle");
   const toggle = page.getByTestId("normal-library-toggle");
   const content = page.getByTestId("v1-settings");
-  // Nothing opens by itself; the "change" link sits inside "詳細" (open that first).
+  // Nothing opens by itself; the "change" link sits inside "詳細" (open that first). A restored
+  // workset may still replace the card's reason by the Preset line: short clicks, then retry.
   await expect(async () => {
     if (await content.isVisible()) return;
-    if (await toggle.isVisible()) await toggle.click();
-    else if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+    if (await toggle.isVisible()) await toggle.click({ timeout: 1000 });
+    else if ((await details.getAttribute("aria-expanded")) !== "true") await details.click({ timeout: 1000 });
     await expect(content).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout: 10_000 });
 }
