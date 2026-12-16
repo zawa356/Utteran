@@ -63,14 +63,14 @@ const rows = computed(() => props.op.steps.map((s) => ({ ...s, target: stepTarge
         <thead>
           <tr>
             <th>{{ t("fs.detail.step") }}</th>
-            <th>{{ t("fs.detail.status") }}</th>
+            <th class="text-no-wrap">{{ t("fs.detail.status") }}</th>
             <th>{{ t("fs.detail.ids") }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="s in rows" :key="s.stepId" :data-step="s.kind" :data-status="s.status">
             <td>{{ stepName(s.kind, s.target) }}</td>
-            <td>{{ stepStatus(s) }}</td>
+            <td class="text-no-wrap">{{ stepStatus(s) }}</td>
             <td>
               <code class="u-break">{{ s.stepId }} · {{ s.kind }}<template v-if="s.target"> · {{ s.target }}</template> · {{ s.status }}<template v-if="s.reasonCode"> · {{ s.reasonCode }}</template><template v-if="s.evidence"> · {{ s.evidence }}</template></code>
             </td>

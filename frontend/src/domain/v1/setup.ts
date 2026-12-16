@@ -110,6 +110,15 @@ export function reportKey(op: SetupOperation | null): string | null {
   return `${op.id}:${op.attempts.at(-1)?.id ?? "none"}`;
 }
 
+/**
+ * UX-028: "Done" leads to the transcription home only after a succeeded setup (first run, add
+ * or repair). A re-verification, a failure, a cancellation or anything still running keeps its
+ * own destination.
+ */
+export function goesHomeAfterDone(op: SetupOperation | null, mode: SetupMode): boolean {
+  return mode !== "verify" && op?.status === "succeeded";
+}
+
 const idle = { phase: "idle", error: null } as const;
 
 export function initialChoice(profile: ProfileKind = "cpu"): SetupChoice {

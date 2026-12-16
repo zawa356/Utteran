@@ -3,7 +3,7 @@ import { mdiArrowLeft, mdiArrowRight, mdiPlay } from "@mdi/js";
 import { computed, onMounted, ref, watch } from "vue";
 import { useCore } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
-import { isTerminal } from "../../domain/v1/setup";
+import { goesHomeAfterDone, isTerminal } from "../../domain/v1/setup";
 import type { MessageKey } from "../../i18n";
 import { bootSetup } from "./bootSetup";
 import { useSetupText } from "./useSetupText";
@@ -146,7 +146,7 @@ async function close(): Promise<void> {
 }
 function finish(): void {
   // UX-028: "Done" exists only after a succeeded operation; a re-verification (verify) keeps its own destination.
-  const succeeded = !verifying.value && op.value?.status === "succeeded";
+  const succeeded = goesHomeAfterDone(op.value, state.value.mode);
   setup.dismissResult();
   if (succeeded) emit("finished");
   emit("close");

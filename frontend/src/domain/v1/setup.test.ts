@@ -3,7 +3,7 @@ import { ApiError } from "../../api/errors";
 import type { MutationIntent } from "../../api/idempotency";
 import type { Diagnostics, Readiness, SetupApi, SetupDefaults, SetupOperation, SetupPlan, SetupReport } from "../../api/setup";
 import type { JsonObject, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v1Resources";
-import { DIARIZATION_REF, defaultSettings, planRequest, readinessKey, reportKey, scopeKey, SetupController, verifyRefusal } from "./setup";
+import { DIARIZATION_REF, defaultSettings, goesHomeAfterDone, planRequest, readinessKey, reportKey, scopeKey, SetupController, verifyRefusal } from "./setup";
 
 const OP = "setup_" + "ab".repeat(16);
 const PLAN = "plan_" + "cd".repeat(16);
@@ -820,5 +820,17 @@ describe("SetupController failure report (#101)", () => {
     controller.dismissResult();
     expect(controller.store.get().report).toEqual({ phase: "idle", data: null, error: null, key: null });
     controller.dispose();
+  });
+});
+
+describe("goesHomeAfterDone (UX-028)", () => {
+  it("only a succeeded, non-verification setup leads home", () => {
+    expect(goesHomeAfterDone(operation("succeeded"), "standard")).toBe(true);
+    expect(goesHomeAfterDone(operation("succeeded"), "custom")).toBe(true);
+    expect(goesHomeAfterDone(operation("succeeded"), "verify")).toBe(false);
+    for (const status of ["failed", "cancelled", "interrupted", "running", "queued", "waiting_user", "cancelling"]) {
+      expect(goesHomeAfterDone(operation(status), "standard")).toBe(false);
+    }
+    expect(goesHomeAfterDone(null, "standard")).toBe(false);
   });
 });

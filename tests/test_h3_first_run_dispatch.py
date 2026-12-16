@@ -17,6 +17,7 @@ from test_b7_jobs import Clock
 from test_b8_setup import World, approve, key, make_store, plan, queued_setup, run_once
 from utteran_contracts.control import ProcessIdentity
 from utteran_contracts.setup import SetupStart
+from utteran_control.errors import ControlError, ErrorCode
 from utteran_control.recovery import Liveness
 from utteran_control.store import IdempotencyScope
 
@@ -156,3 +157,25 @@ def test_unknown_pause_origin_fails_closed(store, world) -> None:
         db.execute("DELETE FROM outbox WHERE type = 'queue_changed'")
     _start(store, world, first_run=True)
     assert store.queue().dispatch == "paused"
+
+
+def test_a_rejected_start_leaves_the_queue_untouched(store, world) -> None:
+    _restart(store)
+    approval = approve(store, world, plan(store, world))
+    body: dict[str, Any] = {
+        "schema_version": 1,
+        "plan_ref": {"id": approval.body["plan_id"], "revision": approval.body["plan_revision"]},
+        "approval_id": approval.body["id"],
+        "first_run_dispatch": True,
+    }
+    before = store.queue()
+    with pytest.raises(ControlError) as excinfo:  # inventory changed since the review
+        store.start_operation(
+            IdempotencyScope("/api/v1/setup-operations", key("stale")),
+            store.setup_digest(body),
+            SetupStart.model_validate(body),
+            fingerprint="0" * 64,
+        )
+    assert excinfo.value.code is ErrorCode.INVENTORY_STALE
+    after = store.queue()
+    assert (after.dispatch, after.revision, after.items) == ("paused", before.revision, ())
