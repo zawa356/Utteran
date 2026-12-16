@@ -38,7 +38,8 @@ async function api<T>(request: APIRequestContext, path: string): Promise<T> {
 }
 
 /** Rows of the auxiliary list "jobs on the server (v1)" that name one internal job id. */
-const recentItem = (page: Page, id: string) => page.getByTestId("v1-recent-item").filter({ hasText: id });
+// #100 UX-034: Normal lists file/state/time; the job id is the row's attribute, not its text.
+const recentItem = (page: Page, id: string) => page.locator(`[data-testid="v1-recent-item"][data-job-id="${id}"]`);
 
 /** Read the auxiliary list on request (the user's own button), and wait for the server's answer. */
 async function loadRecent(page: Page): Promise<void> {

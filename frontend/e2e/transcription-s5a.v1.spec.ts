@@ -321,7 +321,12 @@ test("PR #48 P2: with more than 100 durable jobs the list reads every cursor pag
   await openSingleJobTools(app);
   await app.getByTestId("v1-recent-reload").click();
   await expect(app.getByTestId("v1-recent-item")).toHaveCount(20);
-  await expect(app.getByTestId("v1-recent-item").first()).toContainText(last);
+  await expect(app.getByTestId("v1-recent-item").first()).toHaveAttribute("data-job-id", last);
+  // #100 UX-034: Normal lists file/state/time; a job not added on this page is not given a guessed name.
+  if ((await app.locator("[data-mode]").first().getAttribute("data-mode")) !== "expert") {
+    await expect(app.getByTestId("v1-recent-item").first()).not.toContainText(last);
+    await expect(app.getByTestId("v1-recent-name").first()).toHaveText(/./);
+  }
   const listGets = seen.filter((r) => r.method() === "GET" && new URL(r.url()).pathname === "/api/v1/jobs");
   expect(listGets.length).toBeGreaterThanOrEqual(2);
   expect(new URL(listGets[1]!.url()).searchParams.get("cursor")).toMatch(/^j2\./);

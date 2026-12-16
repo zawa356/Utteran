@@ -100,6 +100,10 @@ test("D4-C shows the real B5/B7 lifecycle from submission to results", async ({ 
     const url = new URL(request.url());
     if (url.pathname.startsWith("/api/") && request.method() !== "GET" && !isWorksetPath(url.pathname)) writes.push(`${request.method()} ${url.pathname}`);
   });
+  // #100 UX-034: Normal names what is missing and opens the library only on request.
+  await expect(call("normal-library-needed")).toHaveAttribute("data-reason", "ui3.normal.need.presetEmpty");
+  await expect(call("v1-settings")).toBeHidden();
+  await call("normal-library-toggle").click();
   await expect(call("v1-presets-empty")).toBeVisible();
   await capture(app, "product-normal-empty-ja-light-blue-1280");
   await call("v1-preset-create-open").click();
