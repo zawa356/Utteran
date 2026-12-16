@@ -18,6 +18,7 @@ File triggers (tests write them under ``<root>/setup``):
                         synthetic token and path that must be redacted) and exits 2 (#101)
 * ``hold-download``     a model download waits until the file is removed (reload/cancel tests)
 * ``runtime-timeout``   the first runtime probe of a pass times out (#89: next one succeeds)
+* ``two-gpus``          the CUDA probe reports two attested GPUs of the same name (#126)
 """
 
 from __future__ import annotations
@@ -219,11 +220,26 @@ def synthetic_setup(
                 trigger.unlink()  # the first (cold) probe times out once, the next one answers
         if cold:
             raise subprocess.TimeoutExpired("devices", 200)
+        if (setup_root / "two-gpus").exists():
+            # #126: synthetic identity digests only (no real UUID); same name, different memory.
+            devices: list[dict[str, Any]] = [
+                {
+                    "index": index,
+                    "usable": True,
+                    "name": "NVIDIA Synthetic GPU",
+                    "memory_bytes": memory * 2**30,
+                    "identity_verified": True,
+                    "identity_digest": digest,
+                }
+                for index, memory, digest in ((0, 8, "a1" * 8), (1, 16, "b2" * 8))
+            ]
+        else:
+            devices = [{"usable": True}]
         return {
             "ctranslate2": {
                 "cuda_status": "completed",
-                "cuda_device_count": 1,
-                "cuda_devices": [{"usable": True}],
+                "cuda_device_count": len(devices),
+                "cuda_devices": devices,
             },
             "pytorch": {"cuda_status": "completed", "cuda_available": True},
             "probes": [{"name": "ctranslate2_cuda_count", "status": "completed"}],

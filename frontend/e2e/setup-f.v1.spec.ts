@@ -326,3 +326,32 @@ test("F-07 (#95 review P2) plan A finished → plan B is approved and started wi
   expect((starts[1]!.body.plan_ref as { id: string }).id).not.toBe((starts[0]!.body.plan_ref as { id: string }).id);
   expect(starts[1]!.body.approval_id).not.toBe(starts[0]!.body.approval_id);
 });
+
+test("F-126 two CUDA GPUs: the GPU is chosen explicitly and carried to the plan and the default Policy", async ({ app, backend, request }) => {
+  trigger(backend.root, "profile-cuda");
+  trigger(backend.root, "two-gpus");
+  await openSetup(app);
+  await detect(app);
+  // Same name on both: told apart by memory and position, never automatically chosen.
+  await expect(app.getByTestId("fsetup-cuda-device")).toBeVisible();
+  await expect(app.getByTestId("fsetup-cuda-device-0")).toContainText("NVIDIA Synthetic GPU");
+  await expect(app.getByTestId("fsetup-cuda-device-1")).toContainText("16.0");
+  await expect(app.getByTestId("fsetup-cuda-device-required")).toBeVisible();
+  await expect(app.getByTestId("fsetup-next")).toBeDisabled();
+  await app.getByTestId("fsetup-cuda-device-1").getByRole("radio").check();
+  await expect(app.getByTestId("fsetup-cuda-device-required")).toHaveCount(0);
+  await plan(app);
+  await expect(app.getByTestId("fsetup-review-gpu")).toContainText("NVIDIA Synthetic GPU");
+  await startPlan(app);
+  await runToEnd(app);
+  await expect(app.getByTestId("fsetup-defaults-created")).toBeVisible();
+  const policies = (await (await request.get("/api/v1/execution-policies", { headers: AUTH })).json()) as {
+    items: { cuda_device?: { ref: string; name: string; memory_bytes: number | null } }[];
+  };
+  expect(policies.items).toHaveLength(1);
+  const chosen = policies.items[0]!.cuda_device!;
+  expect(chosen.ref).toMatch(/^gpu-[0-9a-f]{24}$/);
+  expect(chosen.memory_bytes).toBe(16 * 2 ** 30);
+  // The opaque reference is not the identity digest the probe reported.
+  expect(JSON.stringify(policies)).not.toContain("b2".repeat(8));
+});

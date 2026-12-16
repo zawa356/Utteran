@@ -7,3 +7,4 @@ playwright-report/
 *.tsbuildinfo
 ui3-recovery/
 ux034-shots/
+issue126-shots/
