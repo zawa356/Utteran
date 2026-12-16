@@ -231,3 +231,26 @@ def test_cli_reports_errors_with_exit_code(
     assert native_dist.main(["verify", str(packed), "--variant", "cpu"]) == 0
     assert native_dist.main(["verify", str(packed), "--variant", "vulkan"]) == 1
     assert "variant mismatch" in capsys.readouterr().err
+
+
+def test_smoke_uses_absolute_paths_for_relative_extract_target(
+    packed: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[list[str], Path]] = []
+
+    def fake_run(command: list[str], *, cwd: Path, **_: Any) -> Any:
+        calls.append((command, cwd))
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(native_dist.subprocess, "run", fake_run)
+    assert (
+        native_dist.main(
+            ["verify", str(packed), "--variant", "cpu", "--extract-to", "install", "--smoke"]
+        )
+        == 0
+    )
+    [(command, cwd)] = calls
+    assert cwd == tmp_path.resolve() / "install"
+    assert Path(command[0]).is_absolute()
+    assert Path(command[0]).parent == cwd and Path(command[0]).is_file()

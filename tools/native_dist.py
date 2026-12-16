@@ -382,6 +382,8 @@ def verify(
 
 def smoke(extracted: Path, manifest: Mapping[str, Any], variant: str) -> None:
     """Run ``whisper-cli --help`` from a verified extraction to catch missing DLLs."""
+    # Absolute, so a relative --extract-to does not resolve again against cwd.
+    extracted = extracted.resolve()
     executable = extracted / manifest["backends"][variant]["executable"]
     env = dict(os.environ)
     if not sys.platform.startswith("win"):
