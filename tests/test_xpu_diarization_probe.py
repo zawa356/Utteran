@@ -263,3 +263,28 @@ def test_probe_keeps_product_entry_points_it_reuses() -> None:
     assert callable(community.load_pipeline)
     assert community.SDK_VERSION == "4.0.7"
     assert callable(pyannote._load_pcm_waveform)
+
+
+def test_quality_errors_are_recorded_and_results_survive_in_caller_list() -> None:
+    def broken_der(_reference: Any, _hypothesis: Any) -> float:
+        raise ValueError("metric failed for data/ref.rttm")
+
+    collected: list[dict[str, Any]] = []
+    returned = run_matrix(
+        FakePipeline(),
+        {},
+        10.0,
+        build_configs(1, 1, [], [8], []),
+        Runtime(),
+        warmup=0,
+        repeat=1,
+        der=broken_der,
+        clock=Clock(),
+        results=collected,
+    )
+    assert returned is collected
+    assert [entry["status"] for entry in collected] == ["ok", "ok"]
+    assert collected[1]["quality"]["error"] == {
+        "type": "ValueError",
+        "message": "metric failed for <path>",
+    }

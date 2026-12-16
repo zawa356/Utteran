@@ -371,7 +371,7 @@ def sanitize_error(error: BaseException, secrets: Sequence[str] = ()) -> dict[st
     for secret in secrets:
         if secret:
             message = message.replace(secret, "<path>")
-    message = re.sub(r"([A-Za-z]:)?[\\/][^\s'\"]*[\\/][^\s'\"]+", "<path>", message)
+    message = re.sub(r"[A-Za-z]:[\\/][^\s'\"]*|[^\s'\"]*[\\/][^\s'\"]+", "<path>", message)
     return {"type": type(error).__name__, "message": message[:200]}
 
 
@@ -450,9 +450,13 @@ def run_matrix(
     clock: Callable[[], float] = time.perf_counter,
     dtype_probe: Callable[[], dict[str, str | None]] | None = None,
     log: Callable[[str], None] = lambda _message: None,
+    results: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Run every configuration; failures are recorded and the sweep continues."""
-    results: list[dict[str, Any]] = []
+    """Run every configuration; failures are recorded and the sweep continues.
+
+    Entries are appended to ``results`` as they finish so an interrupt keeps them.
+    """
+    results = [] if results is None else results
     baseline_turns: list[Turn] | None = None
     cold_done = False
     for config in configs:
@@ -488,6 +492,8 @@ def run_matrix(
                     timer.begin()
                     output = pipeline(dict(audio), hook=timer)
                     record.stages = timer.finish()
+                turns = _annotation_turns(output.speaker_diarization)
+                exclusive = _annotation_turns(output.exclusive_speaker_diarization)
             except Exception as exc:
                 record.error = sanitize_error(exc, secrets)
                 record.memory = runtime.memory()
@@ -502,10 +508,9 @@ def run_matrix(
             record.segmentation_chunks = timer.totals.get("segmentation")
             record.embedding_batches = timer.totals.get("embeddings")
             entry["runs"].append(asdict(record))
-            turns = _annotation_turns(output.speaker_diarization)
             if first_output is None:
                 first_output = turns
-                first_exclusive = _annotation_turns(output.exclusive_speaker_diarization)
+                first_exclusive = exclusive
                 if dtype_probe is not None:
                     entry["observed_output_dtype"] = dtype_probe()
             elif turns != first_output:
@@ -513,18 +518,21 @@ def run_matrix(
             if kind == "cold":
                 cold_done = True
         if first_output is not None and first_exclusive is not None:
+            if baseline_turns is None and config.baseline:
+                baseline_turns = first_output
             quality: dict[str, Any] = {
                 "regular": turn_statistics(first_output),
                 "exclusive": turn_statistics(first_exclusive),
                 "repeats_identical": repeat_identical,
             }
-            if baseline_turns is None and config.baseline:
-                baseline_turns = first_output
-            if baseline_turns is not None and not config.baseline:
-                quality["der_vs_baseline"] = der(baseline_turns, first_output)
-                quality["identical_to_baseline"] = first_output == baseline_turns
-            if reference is not None:
-                quality["der_vs_reference"] = der(reference, first_output)
+            try:
+                if baseline_turns is not None and not config.baseline:
+                    quality["der_vs_baseline"] = der(baseline_turns, first_output)
+                    quality["identical_to_baseline"] = first_output == baseline_turns
+                if reference is not None:
+                    quality["der_vs_reference"] = der(reference, first_output)
+            except Exception as exc:
+                quality["error"] = sanitize_error(exc, secrets)
             entry["quality"] = quality
         timed = [run for run in entry["runs"] if run["kind"] == "timed" and not run["error"]]
         entry["summary"] = {
@@ -697,14 +705,24 @@ def command_run(args: argparse.Namespace) -> int:
     if not args.opt_in:
         raise ProbeError("run requires --opt-in (local, offline, explicitly requested)")
     device = parse_device(args.device)
-    if args.output.exists():
-        raise ProbeError("output already exists; choose a new file")
+    if args.output.exists() or not args.output.parent.is_dir():
+        raise ProbeError("output must be a new file in an existing directory")
+    if args.synthetic_audio_seconds is not None and not 0 < args.synthetic_audio_seconds <= 3600:
+        raise ProbeError("--synthetic-audio-seconds must be within (0, 3600]")
     if args.synthetic_models == (args.model_dir is not None):
         raise ProbeError("give exactly one of --model-dir or --synthetic-models")
     if (args.audio is None) == (args.synthetic_audio_seconds is None):
         raise ProbeError("give exactly one of --audio or --synthetic-audio-seconds")
-    reference = read_rttm(args.reference_rttm) if args.reference_rttm else None
-    secrets = [str(path) for path in (args.model_dir, args.audio, args.reference_rttm) if path]
+    secrets = [
+        form
+        for path in (args.model_dir, args.audio, args.reference_rttm, args.output)
+        if path
+        for form in (str(path), str(path.resolve()), path.name)
+    ]
+    try:
+        reference = read_rttm(args.reference_rttm) if args.reference_rttm else None
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise ProbeError(f"reference RTTM unreadable ({type(exc).__name__})") from None
 
     _set_offline_environment()
     import torch
@@ -753,7 +771,10 @@ def command_run(args: argparse.Namespace) -> int:
         if args.audio is not None:
             from utteran.diarization.pyannote import _load_pcm_waveform
 
-            audio = _load_pcm_waveform(args.audio)
+            try:
+                audio = _load_pcm_waveform(args.audio)
+            except Exception as exc:
+                raise ProbeError(f"audio unreadable ({type(exc).__name__})") from None
             report["audio_sha256_prefix"] = _audio_identity(args.audio)
         else:
             audio = _synthetic_audio(args.synthetic_audio_seconds, torch)
@@ -769,7 +790,7 @@ def command_run(args: argparse.Namespace) -> int:
             args.max_configs,
         )
         try:
-            report["results"] = run_matrix(
+            run_matrix(
                 pipeline,
                 audio,
                 audio_seconds,
@@ -781,19 +802,24 @@ def command_run(args: argparse.Namespace) -> int:
                 secrets=secrets,
                 dtype_probe=_dtype_probe(pipeline, runtime),
                 log=lambda message: print(message, file=sys.stderr, flush=True),
+                results=report["results"],
             )
             report["status"] = "completed"
         except KeyboardInterrupt:
             report["status"] = "interrupted"
             raise
         finally:
-            if report["status"] == "completed" and runtime.kind != "cpu":
-                peaks = [
-                    (entry.get("summary") or {}).get("max_device_peak_allocated_bytes")
-                    for entry in report["results"]
-                ]
-                # Device evidence: verified parameters plus nonzero accelerator allocation.
-                report["device_allocation_observed"] = any(peaks)
+            # Device evidence: verified parameters plus nonzero accelerator allocation.
+            # None means unknown (CPU, or the allocator exposes no statistics).
+            peaks = [
+                run["memory"].get("device_max_memory_allocated_bytes")
+                for entry in report["results"]
+                for run in entry["runs"]
+            ]
+            known = [peak for peak in peaks if peak is not None]
+            report["device_allocation_observed"] = (
+                None if runtime.kind == "cpu" or not known else any(peak > 0 for peak in known)
+            )
             args.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(render_table([report]))
     return 0 if all(entry["status"] == "ok" for entry in report["results"]) else 1
