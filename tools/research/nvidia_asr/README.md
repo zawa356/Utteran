@@ -18,9 +18,10 @@
 ## 1. 結論
 
 **推奨1: 現行の faster-whisper / CTranslate2 CUDA 経路を維持し、その中で最適化する。**
-GTX 10xx（Pascal, SM 6.1）から RTX 50xx（Blackwell, SM 12.0）まで、比較対象の中で
-最も広い世代を1つの配布物でカバーできるのはこの経路だけだった（B）。改善候補は次の3点で、
-いずれも実機比較の後に別承認で判断する。
+CTranslate2 4.9.3 は比較対象の中で最も広いネイティブ SASS（sm_53〜sm_120）を収録しており（B）、
+現行経路の維持が最も低コストである。なお whisper.cpp CUDA や旧 ORT も PTX 経由で Pascal〜Blackwell の
+多くを含む（一部世代は除外、§3）。fatbin の収録集合は個々の kernel や依存全体の動作保証ではなく、
+JIT と実互換は未検証（?）。改善候補は次の3点で、いずれも実機比較の後に別承認で判断する。
 
 1. **CTranslate2 を 4.9.1 以降へ上げる**: 基点の 4.8.1 は SM 12.0 用のネイティブコードを持たず、
    RTX 50xx では PTX（compute_86）の JIT コンパイルで動く（B）。4.9.3 は sm_100/sm_120 を
@@ -59,8 +60,9 @@ zip は 701 MiB、展開後 約1.3 GB。内訳は ggml-cuda.dll 650 MiB と cuBL
   ただし **CTranslate2 4.8.1 は cuDNN を参照しない**（B: Windows の `ctranslate2.dll` が取り込む
   `*64_*.dll` は `cublas64_12.dll` のみで、"cudnn" という文字列もない。Linux の `.so` も
   `libcublas.so.12` のみ）。CT2 4.6.3 で conv1d が純 CUDA 実装になり、cuDNN は任意になった（U）。
-  ASR 単独の worker（D1-B）では、cuDNN（Windows wheel 660 MiB）を外せる可能性がある。
-  pyannote/torch 側では引き続き必要。
+  ASR 単独の worker（D1-B）では、cuDNN を外せる可能性がある。660 MiB は ASR 環境単体で見た
+  圧縮 wheel 相当の値であり、pyannote/torch 側の依存が残る限り、製品全体が 660 MiB 減るとは限らない。
+  D1-B で実依存を分離した後に判断する。
 - whisper.cpp は v1.9.2（`306c88f`）をソースからビルドし、Vulkan と OpenVINO の variant を持つ（C）。
   Vulkan 経路は、GPU が1台で Windows のアダプタ名と一致することを確認して fail closed にしている。
   このため iGPU と NVIDIA dGPU が併存するノート PC では拒否される可能性がある（C、実機は ?）。
@@ -76,6 +78,8 @@ zip は 701 MiB、展開後 約1.3 GB。内訳は ggml-cuda.dll 650 MiB と cuBL
 | Ada 8.9 | RTX 40xx | native（sm_86 SASS） | native | native | native | native | native | 可 |
 | Blackwell 12.0 | RTX 50xx | **PTX JIT** | native | **PTX JIT** | PTX JIT | PTX JIT | native | 可 |
 
+- この表は fatbin に収録されたアーキテクチャ集合からの判定であり、個々の kernel や依存ライブラリ全体の
+  動作保証ではない。
 - 判定規則（`compat.binary_compatibility`）: SASS `sm_XY` は同じ major で minor が X.Y 以上の GPU で動く。
   PTX `compute_XY` は X.Y 以上の GPU でドライバが JIT コンパイルする。JIT には初回の遅延がある。
   キャッシュ（`CUDA_CACHE_MAXSIZE`）が足りないと、起動のたびに再コンパイルされうる（?）。
@@ -148,10 +152,14 @@ zip は 701 MiB、展開後 約1.3 GB。内訳は ggml-cuda.dll 650 MiB と cuBL
    Linux の `.so` では `cuobjdump -lelf -lptx`（CUDA 13 の `nvidia-cuda-cuobjdump` wheel）と結果が一致することを確認した。
 2. **GPU と CT2 の観測**（CUDA 機、CUDA profile の venv）:
    ```bash
-   CUDA_DEVICE_ORDER=PCI_BUS_ID uv run --extra cuda python -m tools.research.nvidia_asr.probe --json probe.json
+   uv run --extra cuda python -m tools.research.nvidia_asr.probe --json probe.json
    ```
-   GPU名、SM、VRAM、ドライバ、CT2 が実際に報告する compute type と上流規則の一致、
-   現行 `auto` の選択を出力する。GPU がない環境では `status: NOT_RUN` になる。
+   CUDA ordinal ごとに、ドライバ API の UUID で nvidia-smi の行と照合した物理 GPU（名前、SM、VRAM）、
+   CT2 が実際に報告する compute type と上流規則の一致、現行 `auto` の選択を出力する。
+   CUDA の論理 ordinal は `CUDA_VISIBLE_DEVICES` や `CUDA_DEVICE_ORDER` で番号が変わり、nvidia-smi の
+   index（PCI 順）とは一致しないことがあるため、番号では照合しない。照合できない ordinal は
+   名前、SM、VRAM を unknown とし、全体の status を `UNVERIFIED` にする。UUID は出力しない。
+   GPU がない環境では `status: NOT_RUN` になる。
 3. **faster-whisper のマトリクス計測**（ローカルの CT2 モデルディレクトリを指定）:
    ```bash
    uv run --extra cuda python -m tools.research.nvidia_asr.bench_fw \
@@ -160,8 +168,12 @@ zip は 701 MiB、展開後 約1.3 GB。内訳は ggml-cuda.dll 650 MiB と cuBL
        --word-timestamps --out fw.jsonl
    ```
    条件ごとに子プロセスで実行する。load、cold、warm の中央値、speed（音声秒 / 推論秒）、
-   VRAM ピーク（デバイス全体の使用量の増分、`nvidia-smi -lms 100`）、CER、時刻検査、
-   OOM を記録する。転写本文は保存しない。Pascal では `--compute-types int8,float32` を指定する。
+   VRAM ピーク（デバイス全体の使用量の増分、UUID 指定の `nvidia-smi -lms 100`）、CER、時刻検査、
+   失敗の分類を記録する。モデルディレクトリに `model.bin`、`tokenizer.json`、`config.json`、
+   `preprocessor_config.json` が揃っていなければ開始しない。子プロセスは Hugging Face の offline
+   モードで実行するため、取得は起きない。親と子の双方で CUDA ordinal の UUID を照合し、一致しない場合は
+   GPU 識別と VRAM を unknown にする。転写本文、パス、生の stderr は保存しない（失敗は
+   `out_of_memory` / `model_incomplete` / `failed` と例外クラス名のみ）。Pascal では `--compute-types int8,float32` を指定する。
 4. **whisper.cpp CUDA**（基点と同じ v1.9.2 `306c88f` を想定）:
    ```bash
    cmake -B build-cuda -DGGML_CUDA=ON -DGGML_NATIVE=OFF \
@@ -173,8 +185,11 @@ zip は 701 MiB、展開後 約1.3 GB。内訳は ggml-cuda.dll 650 MiB と cuBL
        --beams 1,5 --flash-attn on,off --out cpp.jsonl
    ```
    `120-real` には CUDA 12.8 以上が必要。Pascal を対象に含めるには CUDA 12.x が必要（§3）。
-   初回の実行は `first_run` として別に記録し、JIT とロードの影響を分ける。
-   比較用に、既存の Vulkan ビルドの `whisper-cli` も同じコマンドで測れる（device 行は CUDA 形式のみ解析する）。
+   初回の実行は `first_run` として別に記録し、JIT とロードの影響を分ける。各 run は専用の出力ディレクトリを使う。
+   exit 0、その run 自身の JSON 出力、ggml の `using CUDA<n> backend` の3つがそろった run だけを成功として
+   CER と速度に使う。ggml の `Device <n>` 行の名前と SM が UUID で照合した GPU と一致しない場合、
+   GPU 識別と VRAM は unknown にする。Vulkan ビルドは CUDA 計測として数えず、Vulkan の ordinal から
+   CUDA の index を推測しない。
 
 ## 8. 実測 / NOT_RUN
 
@@ -182,16 +197,16 @@ zip は 701 MiB、展開後 約1.3 GB。内訳は ggml-cuda.dll 650 MiB と cuBL
 |---|---|
 | CT2 4.8.1/4.9.3、ORT-GPU 1.26.0/1.32.0、cuBLAS cu12 12.6.4.1、whisper.cpp b5907 Windows CUDA 12.4 の SM 収録 | **実測（B）** `results/fatbin_audit_2026-12-16.json` |
 | CT2 4.8.1 が cuDNN を参照しないこと（Windows/Linux） | **実測（B）**、ただし実行時の挙動は ? |
-| probe / bench ツールの純ロジック | `tests/test_research_nvidia_asr.py`（22件 pass、GPU 不要） |
+| probe / bench ツールの純ロジック | `tests/test_research_nvidia_asr.py`（34件 pass、GPU 不要。ordinal ずれ、識別不能、失敗 run の代表ケースを含む） |
 | 実 GPU での compute type 一覧、速度、VRAM、CER、時刻 | **NOT_RUN**（GPU なし） |
-| CPU での共通 fixture 比較 | **NOT_RUN**（モデルの取得には承認が必要なため実施していない） |
+| CPU での共通 fixture 比較 | **NOT_RUN**（ローカルに利用条件を確認済みの完全なモデルがなく、新たな取得は承認されていない） |
 | PTX JIT の初回遅延とキャッシュ | **NOT_RUN** |
 
 ## 9. 次期設計（D1-B / D2 / D3）への最小接続点
 
 - **D1-B（モジュール分離）**: ASR worker を torch/pyannote と別の venv に分ければ、次が可能になる。
   (a) cuBLAS を torch の cu126 固定から切り離して 12.8 以上にする（Blackwell native）。
-  (b) cuDNN 依存を外す（約 660 MiB 削減）。
+  (b) ASR 環境から cuDNN 依存を外す（ASR 環境単体で圧縮 wheel 約 660 MiB。製品全体の削減量は依存分離後に判断）。
   (c) CT2 を 4.9.x に上げる。
   いずれも共有 lock の変更なので、別承認とする。
 - **D2（並列）**: batch 推論は VRAM を多く使う（上流で int8 2.9 GB → batch 8 で 4.5 GB）。

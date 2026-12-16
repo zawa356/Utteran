@@ -16,6 +16,7 @@ from tools.research.nvidia_asr import compat  # noqa: E402
 from tools.research.nvidia_asr.bench_whispercpp import parse_whispercpp_log  # noqa: E402
 from tools.research.nvidia_asr.common import (  # noqa: E402
     VramSample,
+    match_identity,
     peak_delta_mib,
     timestamp_checks,
 )
@@ -163,18 +164,121 @@ def test_fatbin_scanner_reads_sass_and_ptx_entries_from_any_binary_image() -> No
     assert scan_fatbins(b"no device code here") == (set(), set(), 0)
 
 
-def test_probe_with_pascal_gpu_compares_observed_and_expected_types() -> None:
+_UUID_A = "GPU-" + "a" * 8 + "-0000-0000-0000-" + "0" * 12
+_UUID_B = "GPU-" + "b" * 8 + "-0000-0000-0000-" + "0" * 12
+# nvidia-smi rows (uuid, name, compute_cap, memory.total) in PCI order.
+_SMI = [
+    [_UUID_A, "NVIDIA GeForce RTX 4090", "8.9", "24564"],
+    [_UUID_B, "NVIDIA GeForce GTX 1070 Ti", "6.1", "8192"],
+]
+
+
+def test_identity_joins_by_uuid_not_by_matching_index() -> None:
+    # CUDA ordinal 0 is the second nvidia-smi row (e.g. CUDA_VISIBLE_DEVICES=1 or FASTEST_FIRST).
+    identity = match_identity(_UUID_B, _SMI)
+    assert identity.verified
+    assert identity.public()["name"] == "NVIDIA GeForce GTX 1070 Ti"
+    assert identity.compute_cap == (6, 1)
+    assert "uuid" not in identity.public()
+
+
+@pytest.mark.parametrize(
+    ("uuid", "rows", "reason"),
+    [
+        (None, _SMI, "cuda_ordinal_uuid_unavailable"),
+        ("GPU-" + "c" * 8 + "-0000-0000-0000-" + "0" * 12, _SMI, "uuid_not_in_nvidia_smi"),
+        (_UUID_A, [_SMI[0], _SMI[0]], "duplicate_nvidia_smi_uuid"),
+        (_UUID_A, None, "nvidia_smi_unavailable"),
+    ],
+)
+def test_identity_is_unknown_when_it_cannot_be_proven(
+    uuid: str | None, rows: list[list[str]] | None, reason: str
+) -> None:
+    identity = match_identity(uuid, rows)
+    assert not identity.verified
+    assert identity.reason == reason
+    assert identity.public()["name"] is None
+    assert identity.public()["memory_total_mib"] is None
+
+
+def test_probe_reports_shifted_ordinal_as_its_real_gpu_and_unknown_as_unknown() -> None:
     from tools.research.nvidia_asr.probe import build_report
 
-    smi = [["0", "NVIDIA GeForce GTX 1070 Ti", "6.1", "8192", "580.00", "00000000:01:00.0"]]
     ct2 = {
         "version": "4.8.1",
-        "devices": [{"index": 0, "compute_types": ["float32", "int8", "int8_float32"]}],
+        "devices": [
+            {"index": 0, "compute_types": ["float32", "int8", "int8_float32"]},
+            {"index": 1, "compute_types": ["float16", "float32", "int8"]},
+        ],
     }
-    gpu = build_report(nvidia_smi=smi, ct2=ct2)["gpus"][0]
-    assert gpu["ct2_matches_upstream_rules"] is True
-    assert gpu["utteran_auto_compute_type"] == "int8"
-    assert gpu["memory_total_mib"] == 8192
+    report = build_report(nvidia_smi=_SMI, ct2=ct2, ordinal_uuids={0: _UUID_B, 1: None})
+    first, second = report["cuda_ordinals"]
+    assert first["name"] == "NVIDIA GeForce GTX 1070 Ti"
+    assert first["ct2_matches_upstream_rules"] is True
+    assert first["utteran_auto_compute_type"] == "int8"
+    assert second["identity"] == "unknown"
+    assert second["memory_total_mib"] is None
+    assert "ct2_expected_compute_types" not in second
+    assert report["status"] == "UNVERIFIED"
+    assert _UUID_B not in json.dumps(report)
+
+
+def test_bench_fw_requires_complete_local_model_and_publishes_only_fixed_failures(
+    tmp_path: Path,
+) -> None:
+    from tools.research.nvidia_asr.bench_fw import classify_failure, missing_model_files
+
+    (tmp_path / "model.bin").write_bytes(b"")
+    (tmp_path / "config.json").write_text("{}", "utf-8")
+    assert missing_model_files(tmp_path) == ["tokenizer.json", "preprocessor_config.json"]
+    secret_path = str(tmp_path / "private" / "model.bin")
+    result = classify_failure(f"Traceback\n  File {secret_path}\nRuntimeError: CUDA failed\n")
+    assert result == {"error": "failed", "exception": "RuntimeError"}
+    assert secret_path not in json.dumps(result)
+    oom = classify_failure("RuntimeError: CUDA failed with error out of memory")
+    assert oom["error"] == "out_of_memory"
+
+
+def test_bench_fw_drops_identity_when_child_runtime_saw_another_gpu() -> None:
+    from tools.research.nvidia_asr.bench_fw import confirm_identity
+
+    parent = match_identity(_UUID_A, _SMI)
+    assert confirm_identity(parent, _UUID_A).verified
+    assert confirm_identity(parent, _UUID_B).reason == "child_uuid_mismatch"
+    assert confirm_identity(parent, None).verified is False
+
+
+@pytest.mark.parametrize(
+    ("rc", "has_output", "backend", "device_name", "ok", "reason", "verified"),
+    [
+        (0, True, "CUDA0", "NVIDIA GeForce GTX 1070 Ti", True, "ok", True),
+        (0, True, "CUDA0", "NVIDIA GeForce RTX 4090", True, "ok", False),
+        (0, True, "Vulkan0", "NVIDIA GeForce GTX 1070 Ti", False, "gpu_backend_unconfirmed", False),
+        (0, False, "CUDA0", "NVIDIA GeForce GTX 1070 Ti", False, "no_output", False),
+        (1, True, "CUDA0", "NVIDIA GeForce GTX 1070 Ti", False, "exit_nonzero", False),
+    ],
+)
+def test_whispercpp_run_counts_only_fresh_cuda_output_on_proven_device(
+    rc: int,
+    has_output: bool,
+    backend: str,
+    device_name: str,
+    ok: bool,
+    reason: str,
+    verified: bool,
+) -> None:
+    from tools.research.nvidia_asr.bench_whispercpp import assess_run
+
+    parsed = {
+        "gpu_backend": backend,
+        "cuda_devices": [{"index": 0, "name": device_name, "compute_capability": "6.1"}],
+    }
+    identity = match_identity(_UUID_B, _SMI)
+    assert assess_run(rc, has_output, parsed, 0, identity) == {
+        "ok": ok,
+        "reason": reason,
+        "device_verified": verified,
+    }
 
 
 def test_probe_without_gpu_reports_not_run() -> None:
