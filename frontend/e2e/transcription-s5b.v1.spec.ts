@@ -1,6 +1,6 @@
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import type { APIRequestContext, Page, Request } from "@playwright/test";
-import { choose, expect, openSingleJobTools, SESSION, shot, isWorksetPath, revealLibrary, fillOutput, inspectorCategory } from "./fixtures";
+import { choose, expect, openSingleJobTools, SESSION, shot, isWorksetPath, revealLibrary, fillOutput, inspectorCategory, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -83,7 +83,7 @@ async function library(page: Page, request: APIRequestContext): Promise<void> {
 }
 
 async function addInput(page: Page, path: string): Promise<void> {
-  await page.getByTestId("tx-input-path").locator("input").fill(path);
+  await (await pathInput(page)).fill(path);
   await page.getByTestId("tx-input-add-typed").click();
 }
 

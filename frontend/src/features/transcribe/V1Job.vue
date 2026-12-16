@@ -225,8 +225,9 @@ watch(needsRecords, (needed) => {
         <div class="u-row">
           <span class="text-body-large font-weight-medium u-break" data-testid="v1-tracked-input">{{ previousInput ? t("v1.job.previousInput", { file: trackedName }) : trackedName }}</span>
           <span role="status" aria-live="polite" data-testid="v1-status"><V1StatusChip :value="view.status" /></span>
-          <span v-if="s.origin === 'submitted'" class="text-body-small" data-testid="v1-accepted-note">{{ t("ui3.run.accepted") }}</span>
-          <span v-else-if="s.origin === 'followed'" class="text-body-small" data-testid="v1-followed-note">{{ t("ui3.run.followed") }}</span>
+          <!-- #100 UX-034: the origin note sits beside the state only while the job is live; once final it is in the details. -->
+          <span v-if="s.tracking === 'active' && s.origin === 'submitted'" class="text-body-small" data-testid="v1-accepted-note">{{ t("ui3.run.accepted") }}</span>
+          <span v-else-if="s.tracking === 'active' && s.origin === 'followed'" class="text-body-small" data-testid="v1-followed-note">{{ t("ui3.run.followed") }}</span>
         </div>
         <v-progress-linear v-if="active" indeterminate color="primary" height="6" rounded :aria-label="status(view.status)" data-testid="v1-job-progress" />
         <p v-if="view.held" class="text-body-medium">{{ t("v1.job.held") }}</p>
@@ -245,14 +246,18 @@ watch(needsRecords, (needed) => {
         <V1JobLog v-if="view.errorCode || view.blockReason || view.recoveryRequired || view.status === 'interrupted'" :key="view.id" :job="view" />
         <!-- Result: the read-only view of this job's own output folder (formats, sizes, integrity). -->
         <div v-if="s.tracking === 'final'" class="u-stack u-tight" data-testid="v1-job-result">
-          <h3 class="text-body-large font-weight-medium">{{ t("ui3.run.result") }}</h3>
-          <p v-if="view.artifactCount !== null" class="text-body-medium" data-testid="v1-job-artifacts">{{ t("v1.job.artifacts", { count: view.artifactCount }) }}</p>
+          <div class="u-row">
+            <h3 class="text-body-large font-weight-medium">{{ t("ui3.run.result") }}</h3>
+            <span v-if="view.artifactCount !== null" class="text-body-medium" data-testid="v1-job-artifacts">{{ t("v1.job.artifacts", { count: view.artifactCount }) }}</span>
+          </div>
           <V1Artifacts :job-id="view.id" />
         </div>
         <p v-else-if="view.artifactCount !== null" class="text-body-medium" data-testid="v1-job-artifacts">{{ t("v1.job.artifacts", { count: view.artifactCount }) }}</p>
         <details class="u-more">
           <summary>{{ t("ui3.run.jobDetails") }}</summary>
           <p class="text-body-small u-break" data-testid="v1-job-id">{{ t("v1.job.id", { id: view.id, revision: view.revision }) }}</p>
+          <p v-if="s.tracking !== 'active' && s.origin === 'submitted'" class="text-body-small" data-testid="v1-accepted-detail">{{ t("ui3.run.accepted") }}</p>
+          <p v-else-if="s.tracking !== 'active' && s.origin === 'followed'" class="text-body-small" data-testid="v1-followed-detail">{{ t("ui3.run.followed") }}</p>
           <p class="text-body-small u-break" data-testid="v1-job-reason">{{ t("v1.job.reason", { reason: reason(view.reasonCode) }) }}</p>
         </details>
       </template>

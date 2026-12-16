@@ -1,9 +1,9 @@
-import { expect, inspectorCategory, isWorksetPath } from "./fixtures";
+import { expect, inspectorCategory, isWorksetPath, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 import { expectSplitterFeedback } from "./splitterStyle";
 
 test("D4-A Normal arranges input and execution by available width", async ({ app }) => {
-  const input = app.getByTestId("tx-input-path");
+  const input = app.getByTestId("normal-file");
   const run = app.getByTestId("v1-job");
   if (process.env.UI2_SCREENSHOTS) {
     await app.screenshot({ path: "test-results/d4/normal-1280-ja.png" });
@@ -60,7 +60,7 @@ test("D4-A keeps drafts and bounded separator widths through switches", async ({
     if (path.startsWith("/api/") && request.method() !== "GET" && !isWorksetPath(path)) writes.push(path);
   });
   await app.setViewportSize({ width: 1440, height: 900 });
-  const typed = app.getByTestId("tx-input-path").locator("input");
+  const typed = await pathInput(app);
   await typed.fill("/synthetic/draft.wav");
   await typed.evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, cancelable: true, bubbles: true })));
   await expect(typed).toHaveValue("/synthetic/draft.wav");

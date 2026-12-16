@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { choose, expect, inspectorCategory, revealLibrary, SESSION_HEADER, fillOutput } from "./fixtures";
+import { choose, expect, inspectorCategory, revealLibrary, SESSION_HEADER, fillOutput, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 async function createPreset(page: Page, name: string) {
@@ -76,7 +76,7 @@ test("Normal uses an adopted glossary revision, then duplicates and deletes the 
   await expect(frozen).toContainText("保存済み用語集：3語");
   await choose(app, "v1-policy-select", /EA CPU/);
 
-  await app.getByTestId("tx-input-path").locator("input").fill(join(backend.root, "in", "meeting.wav"));
+  await (await pathInput(app)).fill(join(backend.root, "in", "meeting.wav"));
   await app.getByTestId("tx-input-add-typed").click();
   await fillOutput(app, join(backend.root, "out"));
   await app.getByTestId("v1-check").click();
@@ -164,7 +164,7 @@ test("Expert reconciles a lost write response with GET and keeps the selected re
   await editor.getByTestId("ea-confirm").click();
   await expect(app.getByTestId("v1-preset-frozen")).toContainText("EA original");
   await expect(app.getByTestId("v1-preset-newer")).toBeVisible();
-  await app.getByTestId("tx-input-path").locator("input").fill(join(backend.root, "in", "meeting.wav"));
+  await (await pathInput(app)).fill(join(backend.root, "in", "meeting.wav"));
   await app.getByTestId("tx-input-add-typed").click();
   await inspectorCategory(app, "selection", "prompt");
   await app.getByTestId("ea-row-glossary").click();

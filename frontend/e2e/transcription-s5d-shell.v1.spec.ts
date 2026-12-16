@@ -1,5 +1,5 @@
 import type { APIRequestContext, Page, Request } from "@playwright/test";
-import { choose, expect, SESSION, shot, test, isWorksetPath, fillOutput, revealLibrary } from "./fixtures";
+import { choose, expect, SESSION, shot, test, isWorksetPath, fillOutput, revealLibrary, pathInput } from "./fixtures";
 
 /**
  * Bundle D1 in the `--next-ui-v1` shape (real B5/B7 on the real loopback authority, synthetic B4
@@ -66,7 +66,7 @@ async function library(page: Page, request: APIRequestContext): Promise<void> {
 }
 
 async function addInput(page: Page, path: string): Promise<void> {
-  await page.getByTestId("tx-input-path").locator("input").fill(path);
+  await (await pathInput(page)).fill(path);
   await page.getByTestId("tx-input-add-typed").click();
 }
 

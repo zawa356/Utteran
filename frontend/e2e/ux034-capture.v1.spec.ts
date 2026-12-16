@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
-import { choose, expect, fillOutput, revealLibrary, SESSION } from "./fixtures";
+import { choose, expect, fillOutput, revealLibrary, SESSION, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -73,7 +73,7 @@ async function prepare(page: Page, root: string): Promise<void> {
   await choose(page, "v1-preset-select", /Synthetic review/);
   await choose(page, "v1-policy-select", /Synthetic CPU/);
   await fillOutput(page, `${root}/out`);
-  await page.getByTestId("tx-input-path").locator("input").fill(`${root}/in/meeting.wav`);
+  await (await pathInput(page)).fill(`${root}/in/meeting.wav`);
   await page.getByTestId("tx-input-add-typed").click();
   await closeLibrary(page);
 }
@@ -122,13 +122,22 @@ test("Normal: English dark ready", async ({ app, backend, request }) => {
   await capture(app, "normal-08-ready-en-dark");
 });
 
+test("Normal: path entry on request", async ({ app, backend, request }) => {
+  await seed(request, backend.url);
+  await app.reload();
+  await prepare(app, backend.root);
+  await app.getByTestId("tx-input-path-toggle").click();
+  await app.getByTestId("tx-input-path").locator("input").fill("relative.wav");
+  await capture(app, "normal-09-path-entry");
+});
+
 test("Expert: standard and narrow", async ({ app, backend, request }) => {
   await seed(request, backend.url);
   await app.reload();
   await prepare(app, backend.root);
   await app.getByTestId("mode-expert").click();
   for (const name of ["other.wav", "third.wav"]) {
-    await app.getByTestId("tx-input-path").locator("input").fill(`${backend.root}/in/${name}`);
+    await (await pathInput(app)).fill(`${backend.root}/in/${name}`);
     await app.getByTestId("tx-input-add-typed").click();
   }
   await capture(app, "expert-01-1280");

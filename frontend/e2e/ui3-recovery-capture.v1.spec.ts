@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { choose, expect, fillOutput, revealLibrary, SESSION } from "./fixtures";
+import { choose, expect, fillOutput, revealLibrary, SESSION, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -61,7 +61,7 @@ async function prepare(page: Page, root: string, names: string[]): Promise<void>
   await choose(page, "v1-policy-select", /Synthetic CPU/);
   await fillOutput(page, `${root}/out`);
   for (const name of names) {
-    await page.getByTestId("tx-input-path").locator("input").fill(`${root}/in/${name}`);
+    await (await pathInput(page)).fill(`${root}/in/${name}`);
     await page.getByTestId("tx-input-add-typed").click();
   }
 }
@@ -123,7 +123,7 @@ test("Expert: common, selection and narrow", async ({ app, backend, request }) =
   await prepare(app, backend.root, []);
   await app.getByTestId("mode-expert").click();
   for (const name of ["meeting.wav", "other.wav", "third.wav"]) {
-    await app.getByTestId("tx-input-path").locator("input").fill(`${backend.root}/in/${name}`);
+    await (await pathInput(app)).fill(`${backend.root}/in/${name}`);
     await app.getByTestId("tx-input-add-typed").click();
   }
   const common = app.getByTestId("inspector-tab-common");

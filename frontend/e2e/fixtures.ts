@@ -209,3 +209,15 @@ export async function fillOutput(page: Page, folder: string): Promise<void> {
   await page.getByTestId("v1-output-path").locator("input").fill(folder);
   if (mode !== "expert") await page.getByTestId("mode-normal").click();
 }
+
+/**
+ * #100 UX-034: in Normal the typed-path field is behind "パスを指定" (it opens by itself only when
+ * the OS dialog failed or a typed value is pending). Opens it when needed and returns its input.
+ */
+export async function pathInput(page: Page) {
+  const toggle = page.getByTestId("tx-input-path-toggle");
+  const field = page.getByTestId("tx-input-path");
+  if ((await field.count()) === 0 && (await toggle.count()) > 0) await toggle.first().click();
+  await expect(field).toBeVisible();
+  return field.locator("input");
+}

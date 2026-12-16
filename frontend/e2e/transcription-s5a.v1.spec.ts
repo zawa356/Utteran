@@ -1,5 +1,5 @@
 import type { APIRequestContext, Page, Request } from "@playwright/test";
-import { choose, expect, openSingleJobTools, SESSION, shot, test, isWorksetPath, revealLibrary, fillOutput } from "./fixtures";
+import { choose, expect, openSingleJobTools, SESSION, shot, test, isWorksetPath, revealLibrary, fillOutput, pathInput } from "./fixtures";
 
 /**
  * UI-3 S5-A against the real FastAPI app in the `--next-ui-v1` shape (tools/ui2/serve_next_ui.py
@@ -40,7 +40,7 @@ async function serverJobs(request: APIRequestContext): Promise<{ id: string; sta
 }
 
 async function addInput(page: Page, path: string): Promise<void> {
-  await page.getByTestId("tx-input-path").locator("input").fill(path);
+  await (await pathInput(page)).fill(path);
   await page.getByTestId("tx-input-add-typed").click();
 }
 
@@ -83,7 +83,7 @@ test("first start: empty store, nothing created implicitly; explicit Preset/Poli
     await app.getByTestId(mode).click();
     const notice = app.getByTestId("preview-notice");
     await expect(notice).toHaveAttribute("data-notice", "app.previewNoticeV1");
-    await expect(notice).toContainText("--next-ui-v1");
+    await expect(notice).toContainText(/開発版|Development build/);
     for (const wrong of ["順次投入", "単一ファイル", "旧画面", "話者分離"]) await expect(notice).not.toContainText(wrong);
   }
   await revealLibrary(app);

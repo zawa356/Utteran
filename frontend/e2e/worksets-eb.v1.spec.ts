@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { choose, expect, SESSION, SESSION_HEADER, fillOutput, leaveFirstRun, revealLibrary } from "./fixtures";
+import { choose, expect, SESSION, SESSION_HEADER, fillOutput, leaveFirstRun, revealLibrary, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -27,7 +27,7 @@ async function saved(page: Page) {
 }
 
 async function addTyped(page: Page, path: string) {
-  await page.getByTestId("tx-input-path").locator("input").fill(path);
+  await (await pathInput(page)).fill(path);
   await page.getByTestId("tx-input-add-typed").click();
 }
 
@@ -63,7 +63,7 @@ test("first run, Normal → Expert, autosave and reload restore the same workset
   await addTyped(app, input(backend.root, "other.wav"));
   await fillOutput(app, join(backend.root, "out"));
   // A half-typed path is not saved.
-  await app.getByTestId("tx-input-path").locator("input").fill(input(backend.root, "half-typed.wav"));
+  await (await pathInput(app)).fill(input(backend.root, "half-typed.wav"));
   await saved(app);
 
   await app.getByTestId("mode-expert").click();
