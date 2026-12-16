@@ -1,5 +1,7 @@
 # Architecture documents — where to start
 
+追補（2026-12-16 JST、0.1.75）。[束H H3＋H4 UI/UX・保守・CI](program/h3-h4-ux-maintenance.md)。
+
 追補（2026-12-04 JST、0.1.74開発候補）。[束H H2-A 診断・ログ・実行制御](program/h2-diagnostics-reliability.md) に指摘対応、診断経路、検証と Windows Intel の引継ぎを集約。
 
 > **2026-12-03 束Hの監査結果:** [H1監査報告](program/h1-audit-report.md)、[指摘台帳](program/h1-findings.md)、[H2〜H5計画](program/h1-remediation-plan.md)。候補 #103 のv1 runtimeはlayout v8。旧版のv7記述は導入当時の記録。工程の最新状態は [#105](https://github.com/zawa356/Utteran/issues/105)。
