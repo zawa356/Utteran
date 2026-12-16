@@ -59,6 +59,8 @@ An audit exception exists only as an owner-approved, ≤31-day, single-advisory 
 - Bump the patch version per work unit (`pyproject.toml`, `uv.lock`, `変更履歴.md`); no tags or releases.
 - Do not push to `main`, force-push, rebase shared branches, merge, or mark PRs ready unless the owner asks.
 - Record real numbers (CI run URL, HEAD SHA, pass/fail/skip) and say plainly what was not verified on real hardware.
+- UI changes: capture representative before/after PNGs of the real bundle with Playwright (synthetic data only), push them to a
+  separate review branch (never the product PR), and link them in the PR at a fixed commit with the code SHA they show.
 - Avoid over-engineering ([#17](https://github.com/zawa356/Utteran/issues/17)): fix concrete safety/function problems (P0/P1) and approved UX;
   take other P2 only when cheap; defer P3 and unproven ideas with a one-line reason. No full audits, abstraction for its own sake,
   endless visual polish, or new coverage targets. Stop when no concrete serious issue remains and the existing CI passes; zero
