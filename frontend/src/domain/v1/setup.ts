@@ -207,6 +207,11 @@ export class SetupController {
   private finished = new Set<string>();
   /** The person chose a profile themselves: a later detection never replaces it. */
   private profileTouched = false;
+  /**
+   * UX-033: the person made an explicit choice (profile, models, main model, diarization). Such a
+   * choice survives standard <-> custom round trips; without one the standard setup follows detection.
+   */
+  private explicitChoice = false;
   private readinessGeneration = 0;
   /**
    * #96 P1: the effective settings a re-verification is for (null = the selected Preset). B4
@@ -298,9 +303,12 @@ export class SetupController {
     if (this.busy() || this.startUnknown()) return;
     const recommended = this.store.get().diagnostics.data?.recommendation?.profile;
     const profile = recommended && VERIFIABLE_PROFILES.includes(recommended) ? recommended : "cpu";
-    if (mode === "standard") this.profileTouched = false; // the standard setup follows detection
+    // The standard setup follows detection only while nothing was chosen explicitly (UX-033):
+    // an explicit choice is never overwritten by switching modes. The plan is still re-made.
+    const follow = mode === "standard" && !this.explicitChoice;
+    if (follow) this.profileTouched = false;
     this.verifyTarget = null;
-    this.store.patch({ mode, choice: mode === "standard" ? initialChoice(profile) : this.store.get().choice });
+    this.store.patch({ mode, choice: follow ? initialChoice(profile) : this.store.get().choice });
     this.resetPlan();
   }
 
@@ -308,6 +316,7 @@ export class SetupController {
     if (this.busy() || this.startUnknown()) return;
     // A chosen profile or model is the person's: a later detection never replaces it.
     if (partial.profile !== undefined || partial.primary !== undefined || partial.models !== undefined) this.profileTouched = true;
+    if (partial.profile !== undefined || partial.primary !== undefined || partial.models !== undefined || partial.diarization !== undefined) this.explicitChoice = true;
     const current = this.store.get().choice;
     const next = { ...current, ...partial };
     if (partial.profile && partial.profile !== current.profile) {

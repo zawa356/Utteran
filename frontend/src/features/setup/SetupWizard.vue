@@ -33,7 +33,7 @@ import WizardWelcome from "./WizardWelcome.vue";
  * bottom right) closes it; it never exits the app.
  */
 const props = defineProps<{ firstRun?: boolean }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; finished: [] }>();
 const core = useCore();
 if (!core.v1) throw new Error("v1 core is not active");
 const setup = core.v1.setup;
@@ -145,7 +145,10 @@ async function close(): Promise<void> {
   emit("close");
 }
 function finish(): void {
+  // UX-028: "Done" exists only after a succeeded operation; a re-verification (verify) keeps its own destination.
+  const succeeded = !verifying.value && op.value?.status === "succeeded";
   setup.dismissResult();
+  if (succeeded) emit("finished");
   emit("close");
 }
 const closeDisabled = computed(() => !props.firstRun && (running.value || state.value.start.phase === "pending" || state.value.plan.phase === "pending"));

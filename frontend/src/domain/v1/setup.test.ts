@@ -596,7 +596,8 @@ describe("SetupController", () => {
     api.diag = diagnostics("completed", "cpu");
     await controller.loadDiagnostics();
     expect(controller.store.get().plan.plan).not.toBeNull();
-    expect(controller.store.get().choice.profile).toBe("cuda");
+    // UX-033: the explicit profile survives the switch to the standard setup (it is not re-detected).
+    expect(controller.store.get().choice.profile).toBe("cpu");
   });
 
   it("failure → retry sends one new intent; an unknown action outcome re-reads instead of resending", async () => {
@@ -721,6 +722,28 @@ describe("SetupController", () => {
     controller.leaveScopedVerification();
     expect(controller.verificationTarget()).toBeNull();
     expect(controller.store.get().mode).toBe("standard");
+  });
+
+  it("UX-033: explicit models, main model and diarization survive standard <-> custom round trips", async () => {
+    const { api, controller } = make();
+    controller.setMode("custom");
+    controller.edit({ models: ["small", "large-v3"], primary: "large-v3", diarization: true });
+    controller.setMode("standard");
+    controller.setMode("custom");
+    expect(controller.store.get().choice).toMatchObject({ models: ["small", "large-v3"], primary: "large-v3", diarization: true });
+    controller.setMode("standard");
+    expect(controller.store.get().choice).toMatchObject({ primary: "large-v3", diarization: true });
+    expect(controller.store.get().plan.plan).toBeNull(); // a mode change still voids the plan
+    expect(api.calls).not.toContain("start");
+  });
+
+  it("UX-033: without an explicit choice the standard setup still follows the recommendation", async () => {
+    const { api, controller } = make();
+    api.diag = diagnostics("completed", "cuda");
+    await controller.loadDiagnostics();
+    controller.setMode("custom");
+    controller.setMode("standard");
+    expect(controller.store.get().choice).toMatchObject({ profile: "cuda", models: ["large-v3-turbo"], primary: "large-v3-turbo" });
   });
 
   it("#96 review: a model chosen in the standard setup is never replaced by a later detection", async () => {
