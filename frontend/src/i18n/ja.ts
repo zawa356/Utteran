@@ -1583,7 +1583,7 @@ export const ja = {
   "fs.run.interruptedStep": "{step}で中断しています",
   "fs.run.count": "{total} 工程中 {done} 工程が完了",
   "fs.run.paused": "実行は一時停止しています。［実行を再開］でセットアップを始めます。待機中の文字起こしがあれば、それも順に実行されます。",
-  "fs.run.pausedFirst": "実行は一時停止しています。［実行を再開］でセットアップを始めます。",
+  "fs.run.pausedFirst": "セットアップは待機中です。一時停止した実行は自動では再開しません。［実行を再開］で始めます。",
   "fs.run.resumeQueue": "実行を再開",
   "fs.run.ahead": "先に {n} 件の処理があります。",
   "fs.run.nextFailed": "［詳細］で原因を確認し、［再試行］してください。完了した工程はそのまま使われます。",

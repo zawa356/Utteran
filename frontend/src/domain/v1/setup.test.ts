@@ -292,6 +292,27 @@ describe("SetupController", () => {
     expect(((body.verification_settings as JsonObject).diarization as JsonObject).enabled).toBe(false);
   });
 
+  it("UX-021: only the first-run Start asks the server to run it now; the flag is replayed, never a resume call", async () => {
+    const { api, controller } = make();
+    await controller.createPlan();
+    expect(await controller.confirmAndStart()).toBe(true);
+    let start = api.intents.filter((i) => "approval_id" in i.body).at(-1)!;
+    expect("first_run_dispatch" in start.body).toBe(false);
+
+    const first = make();
+    first.api.startFails.push(new ApiError({ kind: "timeout", outcomeUnknown: true }));
+    await first.controller.createPlan();
+    expect(await first.controller.confirmAndStart({ firstRun: true })).toBe(false);
+    expect(await first.controller.confirmAndStart({ firstRun: true })).toBe(true);
+    const starts = first.api.intents.filter((i) => "approval_id" in i.body);
+    expect(starts).toHaveLength(2);
+    expect(starts[0]!.body.first_run_dispatch).toBe(true);
+    expect(starts[1]!.key).toBe(starts[0]!.key); // same key: the server replays, no second change
+    expect(first.api.calls).not.toContain("setDispatch");
+    start = starts[1]!;
+    expect(start.body.first_run_dispatch).toBe(true);
+  });
+
   it("puts the main model first, adds diarization and needs the agreement before starting", async () => {
     const { api, controller } = make();
     controller.setMode("custom");

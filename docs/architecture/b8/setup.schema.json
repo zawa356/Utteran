@@ -2345,6 +2345,18 @@
           "title": "Approval Id",
           "type": "string"
         },
+        "first_run_dispatch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "First Run Dispatch"
+        },
         "plan_ref": {
           "$ref": "#/$defs/Ref"
         },

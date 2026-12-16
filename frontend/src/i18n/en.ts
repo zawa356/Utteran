@@ -1585,7 +1585,7 @@ export const en: Record<MessageKey, string> = {
   "fs.run.interruptedStep": "Interrupted at {step}",
   "fs.run.count": "{done} of {total} steps done",
   "fs.run.paused": "Running is paused. Resume to start the setup; waiting transcriptions, if any, also run in order.",
-  "fs.run.pausedFirst": "Running is paused. Resume to start the setup.",
+  "fs.run.pausedFirst": "Setup is waiting. Paused running is never resumed automatically; press Resume to start it.",
   "fs.run.resumeQueue": "Resume",
   "fs.run.ahead": "{n} items run first.",
   "fs.run.nextFailed": "Check the cause in Details, then Retry. Finished steps are kept.",

@@ -412,8 +412,13 @@ export class SetupController {
     this.store.patch({ mode: "standard" });
   }
 
-  /** Confirmed by the person: approve the reviewed plan, then start the durable operation. */
-  async confirmAndStart(): Promise<boolean> {
+  /**
+   * Confirmed by the person: approve the reviewed plan, then start the durable operation.
+   * `firstRun` (UX-021): the first-run wizard's Start also asks the server to run this setup
+   * now. The server alone decides (true first installation, empty queue, pause from startup
+   * recovery only); otherwise the queue stays as it is and the explicit resume is offered.
+   */
+  async confirmAndStart(options: { firstRun?: boolean } = {}): Promise<boolean> {
     const state = this.store.get();
     const plan = state.plan.plan;
     if (!plan || state.start.phase === "pending" || this.busy()) return false;
@@ -432,6 +437,7 @@ export class SetupController {
         schema_version: 1,
         plan_ref: { id: approval.planId, revision: approval.planRevision },
         approval_id: approval.id,
+        ...(options.firstRun ? { first_run_dispatch: true } : {}),
       });
       const op = await this.api.start(this.startIntent);
       this.store.patch({ start: { phase: "done", error: null, unknown: false }, operation: op, operationError: null, defaults: idle, readiness: { phase: "idle", data: null, error: null, key: null } });

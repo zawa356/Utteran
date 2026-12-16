@@ -198,7 +198,7 @@ onMounted(() => {
       </template>
       <template v-else-if="current === 'review'">
         <v-btn variant="outlined" :prepend-icon="mdiArrowLeft" :disabled="state.start.phase === 'pending' || startUnknown || state.plan.phase === 'pending'" data-testid="fsetup-discard" @click="discard">{{ t("ui3.setup.back") }}</v-btn>
-        <v-btn color="primary" :prepend-icon="mdiPlay" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-start" @click="setup.confirmAndStart()">{{ t("fs.review.start") }}</v-btn>
+        <v-btn color="primary" :prepend-icon="mdiPlay" :disabled="!canStart" :loading="state.start.phase === 'pending'" data-testid="fsetup-start" @click="setup.confirmAndStart({ firstRun })">{{ t("fs.review.start") }}</v-btn>
       </template>
       <template v-else-if="current === 'run' && op">
         <v-btn v-if="['queued', 'running', 'waiting_user', 'interrupted'].includes(op.status)" variant="outlined" :loading="acting" data-testid="fsetup-cancel" @click="setup.act('cancel')">{{ t("fs.op.cancel") }}</v-btn>
