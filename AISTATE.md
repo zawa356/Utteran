@@ -1,5 +1,10 @@
 # AI 作業状態
 
+## #126 複数CUDA GPUの単一GPU明示選択（2026-12-16 JST、開発版0.1.78）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/126)。基点 #124 `d28ddc7`。複数NVIDIA GPU機で、Setupで明示選択した1台をv1の計画→smoke→既定Policy→resolve→B7 prestart→Workerまで不透明参照 `gpu-<24hex>` で伝搬。旧UIの `cuda_identity_digest`・`expect_cuda_identities`/`verify_expected_cuda_identity`・`nvml.cuda_ordinal_uuid` を再利用。単一GPU機・可視性変数拒否・Vulkan/XPU/CPUは従来どおり。DB migrationなし。
+- 合成試験のみ（`tests/test_multi_cuda_selection_126.py`、frontend単体）。GTX 1050＋1070 Ti 実機の H6-C 再受入は NOT_RUN（レビュー/CI後の別工程）。既存Policyの使用GPUを後から変えるUIはない（Setup初回の既定Policyのみ）。PRはDraft、オーナー最終レビュー待ち。
+
 ## 0.1.77 統合候補（2026-12-16 JST、開発版0.1.77）
 
 - [正式指示](https://github.com/zawa356/Utteran/issues/105#issuecomment-7761542820)。基点 #109 `c575276` に #110 `83ce724`（UX-007）と #111 `1028f4a`（UX-034）をmerge commitで統合。共通変更は ja.ts/en.ts のみで自動merge・競合なし。#115〜#123（配布先行・研究・D系）は含めない。

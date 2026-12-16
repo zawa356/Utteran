@@ -3,7 +3,7 @@ import { mdiArrowLeft, mdiArrowRight, mdiPlay } from "@mdi/js";
 import { computed, onMounted, ref, watch } from "vue";
 import { useCore } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
-import { goesHomeAfterDone, isTerminal } from "../../domain/v1/setup";
+import { cudaChoiceRequired, goesHomeAfterDone, isTerminal } from "../../domain/v1/setup";
 import type { MessageKey } from "../../i18n";
 import { bootSetup } from "./bootSetup";
 import { useSetupText } from "./useSetupText";
@@ -107,7 +107,10 @@ const canStart = computed(() => {
   return plan !== null && plan.missingCredentials.length === 0 && (plan.requiredAgreements.length === 0 || state.value.choice.agreementAccepted) && state.value.start.phase !== "pending";
 });
 
+/** #126: several NVIDIA GPUs and none chosen yet: the environment step cannot be left forward. */
+const gpuMissing = computed(() => state.value.mode !== "verify" && cudaChoiceRequired(state.value.choice, state.value.diagnostics.data) && !state.value.choice.cudaDevice);
 function next(): void {
+  if (current.value === "environment" && gpuMissing.value) return;
   if (current.value === "welcome") uiStep.value = "environment";
   else if (current.value === "environment") uiStep.value = "features";
 }
@@ -186,13 +189,13 @@ onMounted(() => {
       <v-spacer />
       <template v-if="!recoveryUnknown && editStep">
         <v-btn v-if="index > 0" variant="outlined" :prepend-icon="mdiArrowLeft" :disabled="startUnknown" data-testid="fsetup-back" @click="back">{{ t("ui3.setup.back") }}</v-btn>
-        <v-btn v-if="current !== 'features'" color="primary" :append-icon="mdiArrowRight" data-testid="fsetup-next" @click="next">{{ t("ui3.setup.next") }}</v-btn>
+        <v-btn v-if="current !== 'features'" color="primary" :append-icon="mdiArrowRight" :disabled="current === 'environment' && gpuMissing" data-testid="fsetup-next" @click="next">{{ t("ui3.setup.next") }}</v-btn>
         <v-btn
           v-else
           color="primary"
           :append-icon="mdiArrowRight"
           :loading="state.plan.phase === 'pending'"
-          :disabled="state.plan.phase === 'pending' || startUnknown"
+          :disabled="state.plan.phase === 'pending' || startUnknown || gpuMissing"
           data-testid="fsetup-plan"
           @click="makePlan"
         >

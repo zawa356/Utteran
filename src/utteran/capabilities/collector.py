@@ -111,8 +111,8 @@ def collect_managed_deployments(
 ) -> tuple[DeploymentInventory, ...]:
     """No sync/download/build/manifest writes, inference imports, or process calls.
 
-    CPU is an explicit recipe device; GPU index zero is only a requested target,
-    with hardware/runtime unknown. Other indices require a supplied provider.
+    CPU is an explicit recipe device; a CUDA index is the ordinal of the bound GPU
+    (``fingerprints.cuda_target``, #126) or zero, with hardware/runtime unknown here.
     """
     profile_code, generation, profile_fp = _profile_state(
         profile, profile_root, repo_root / "uv.lock"
@@ -167,6 +167,12 @@ def collect_managed_deployments(
             diar_fingerprint = digest(
                 (REVISION, _file_identity(path), dependency_versions["torch"])
             )
+    # #126: CUDA identities carry the ordinal of the bound GPU (the chosen one on a host with
+    # several, else ordinal 0). Unknown keeps 0; its hardware fingerprint is unknown anyway.
+    cuda_index = 0
+    if profile == "cuda":
+        target = _fingerprints.cuda_target()
+        cuda_index = target.ordinal if target is not None else 0
     result: list[DeploymentInventory] = []
     for recipe in RECIPES:
         # Join the registered recipe to its actual backend catalog, rather than
@@ -243,13 +249,17 @@ def collect_managed_deployments(
                     model_files_fingerprint=files_fp,
                     native_fingerprint=native_fp,
                     device=recipe.devices[0],
-                    device_index=0,
+                    device_index=cuda_index if recipe.devices[0] == "cuda" else 0,
                     compute_type=recipe.compute_types[0],
                     execution_path=execution_path,
                     local_complete_model=local_complete,
                     input_count=1,
                     diarization_device=diar_device,
-                    diarization_device_index=0 if settings.diarization.enabled else None,
+                    diarization_device_index=(
+                        (cuda_index if diar_device == "cuda" else 0)
+                        if settings.diarization.enabled
+                        else None
+                    ),
                     diarization_model=settings.diarization.model
                     if settings.diarization.enabled
                     else None,

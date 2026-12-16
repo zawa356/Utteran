@@ -20,11 +20,16 @@ Deliberately limited (see docs/architecture/b4/smoke.md §1.2):
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import importlib.metadata
 import os
 import platform
 import sys
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from utteran.capabilities import nvml
 from utteran.capabilities.evaluator import digest
@@ -145,35 +150,121 @@ def cpu_model() -> str | None:
     return None
 
 
-def single_cuda_gpu() -> nvml.NvmlGpu | None:
-    """The one GPU CUDA ordinal 0 must be, or ``None`` when that is not provable.
+@dataclass(frozen=True)
+class CudaTarget:
+    """The one GPU a CUDA run must use and its CUDA ordinal in this process."""
 
-    PR #91 P2-2: with several NVIDIA GPUs, or with ``CUDA_VISIBLE_DEVICES`` /
-    ``CUDA_DEVICE_ORDER`` set, the CUDA ordinal of a later run cannot be tied to the GPU a
-    past smoke ran on from metadata alone, so the evidence scope stays unknown (no ready).
-    Only one NVIDIA GPU with neither variable set is accepted: ordinal 0 is that GPU.
+    gpu: nvml.NvmlGpu
+    ordinal: int
+
+
+@dataclass
+class _Selection:
+    ref: str | None
+    resolved: bool = False
+    target: CudaTarget | None = None
+
+
+_SELECTION: contextvars.ContextVar[_Selection | None] = contextvars.ContextVar(
+    "utteran_cuda_selection", default=None
+)
+
+
+@contextlib.contextmanager
+def cuda_selection(ref: str | None) -> Iterator[None]:
+    """Bind the chosen GPU (#126 opaque ``cuda_device_ref``) for one refresh or smoke.
+
+    The target is resolved once per binding (NVML + CUDA driver API are slow on Windows) and
+    reused by every fingerprint/memory read inside it. ``None`` keeps the single-GPU rule.
     """
+    token = _SELECTION.set(_Selection(ref))
+    try:
+        yield
+    finally:
+        _SELECTION.reset(token)
+
+
+def selected_cuda_ref() -> str | None:
+    selection = _SELECTION.get()
+    return None if selection is None else selection.ref
+
+
+def cuda_selection_state() -> Literal["single", "selected", "required", "unavailable"]:
+    """Why CUDA has (no) target: fixed codes only, never an identity.
+
+    ``required``: several NVIDIA GPUs and no choice. ``unavailable``: the chosen GPU is not
+    identifiable now (removed, reordered beyond proof, visibility variables, no NVML).
+    """
+    if cuda_target() is not None:
+        return "single" if selected_cuda_ref() is None else "selected"
+    if selected_cuda_ref() is not None or any(name in os.environ for name in CUDA_ENVIRONMENT):
+        return "unavailable"
+    info = nvml.snapshot()
+    return "required" if info is not None and len(info.gpus) > 1 else "unavailable"
+
+
+def _resolve_target(ref: str | None) -> CudaTarget | None:
     # Present at all (even empty: CUDA_VISIBLE_DEVICES="" hides every GPU) -> not provable.
     if any(name in os.environ for name in CUDA_ENVIRONMENT):
         return None
     info = nvml.snapshot()
-    if info is None or len(info.gpus) != 1:
+    if info is None or not info.gpus:
         return None
-    return info.gpus[0]
+    if ref is None:
+        # PR #91 P2-2: without a choice only one NVIDIA GPU is accepted: ordinal 0 is it.
+        return CudaTarget(info.gpus[0], 0) if len(info.gpus) == 1 else None
+    from utteran.devices import cuda_identity_digest
+    from utteran_contracts.settings import cuda_device_ref
+
+    matches = [g for g in info.gpus if cuda_device_ref(cuda_identity_digest(g.uuid)) == ref]
+    if len(matches) != 1 or len({g.uuid for g in info.gpus}) != len(info.gpus):
+        return None
+    if len(info.gpus) == 1:
+        return CudaTarget(matches[0], 0)
+    # NVML enumeration order is not the CUDA ordinal: every ordinal is resolved through the
+    # CUDA driver API in this process and must map 1:1 onto the NVML set, else unknown.
+    uuids = [nvml.cuda_ordinal_uuid(index) for index in range(len(info.gpus))]
+    if None in uuids or set(uuids) != {g.uuid for g in info.gpus}:
+        return None
+    return CudaTarget(matches[0], uuids.index(matches[0].uuid))
+
+
+def cuda_target() -> CudaTarget | None:
+    """The GPU (and ordinal) CUDA evidence and runs are bound to, or ``None`` (unknown).
+
+    Without a selection: exactly one NVIDIA GPU and neither ``CUDA_VISIBLE_DEVICES`` nor
+    ``CUDA_DEVICE_ORDER`` set (PR #91 P2-2). With a selection (#126): the one GPU whose
+    opaque reference matches, at the CUDA ordinal the driver API reports for it now; the
+    visibility variables are still refused. Never a guess and never another GPU.
+    """
+    selection = _SELECTION.get()
+    if selection is None:
+        return _resolve_target(None)
+    if not selection.resolved:
+        selection.target = _resolve_target(selection.ref)
+        selection.resolved = True
+    return selection.target
+
+
+def single_cuda_gpu() -> nvml.NvmlGpu | None:
+    """The GPU of ``cuda_target`` (kept for the single-GPU callers)."""
+    target = cuda_target()
+    return None if target is None else target.gpu
 
 
 def cuda_hardware_fingerprint() -> str | None:
-    gpu = single_cuda_gpu()
-    if gpu is None:
+    target = cuda_target()
+    if target is None:
         return None
     return digest(
         {
             "kind": "cuda-host",
             "version": 2,
             "machine": platform.machine(),
-            # Bound to the one GPU by UUID: a replaced or added GPU is a different scope.
-            "gpu": [gpu.uuid, gpu.name],
-            "ordinal": 0,
+            # Bound to the one GPU by UUID: a replaced or added GPU is a different scope,
+            # and so is the same GPU at another CUDA ordinal (#126).
+            "gpu": [target.gpu.uuid, target.gpu.name],
+            "ordinal": target.ordinal,
         }
     )
 
@@ -291,8 +382,8 @@ def native_fingerprints(variant: str, profile: str) -> tuple[str | None, str | N
 
 def available_memory(device: str) -> int | None:
     if device == "cuda":
-        gpu = single_cuda_gpu()
-        return nvml.free_memory(gpu.uuid) if gpu is not None else None
+        target = cuda_target()
+        return nvml.free_memory(target.gpu.uuid) if target is not None else None
     if device == "cpu":
         from utteran.memory import read_memory
 

@@ -291,6 +291,9 @@ class SetupControlStore(JobControlStore):
                 # would let a short prompt be confirmed by guessing.
                 "settings_sha256": self._digest(content.verification.settings.to_wire()),
             }
+            if content.verification.cuda_device is not None:
+                # Opaque reference + display facts only (#126); shown on the review step.
+                wire["verification"]["cuda_device"] = content.verification.cuda_device.to_wire()
         try:
             return SetupPlan.model_validate(
                 {

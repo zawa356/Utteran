@@ -176,7 +176,14 @@ def _verification(request: SetupPlanRequest) -> PlanVerification | None:
     """Bind the B4 smoke to the precise ASR and speaker settings planned for jobs."""
     settings = request.verification_settings
     if settings is None:
+        if request.cuda_device is not None:
+            # A chosen GPU only means something for the B4 smoke that attests it (#126).
+            raise PlanRejected("verification_unsupported")
         return None
+    if request.cuda_device is not None and (
+        request.profile_kind != "cuda" or settings.asr.backend != "faster-whisper"
+    ):
+        raise PlanRejected("verification_unsupported")
     recipe = VERIFICATION_RECIPES.get(request.profile_kind)
     ref = f"{settings.asr.backend}:{settings.asr.model}"
     if settings.asr.backend == "whisper-cpp":
@@ -210,6 +217,13 @@ def _verification(request: SetupPlanRequest) -> PlanVerification | None:
         or ref not in SETUP_MODELS
     ):
         raise PlanRejected("verification_unsupported")
+    if request.cuda_device is not None:
+        return PlanVerification(
+            recipe_id=recipe,  # type: ignore[arg-type]
+            model_ref=ref,
+            settings=settings,
+            cuda_device=request.cuda_device,
+        )
     return PlanVerification(recipe_id=recipe, model_ref=ref, settings=settings)  # type: ignore[arg-type]
 
 
@@ -354,6 +368,10 @@ def build_plan(request: SetupPlanRequest, observation: SetupObservation) -> Plan
     if verification is None or (
         request.diarization_enabled and not verification.settings.diarization.enabled
     ):
+        if request.cuda_device is not None:
+            # The CLI end-to-end run cannot be bound to the chosen GPU (#126): refused,
+            # never run on whichever GPU CUDA numbers first.
+            raise PlanRejected("verification_unsupported")
         # CLI end-to-end run (local evidence only). With diarization it is the only check
         # that the pipeline, the token and the gated model work together.
         steps.append(

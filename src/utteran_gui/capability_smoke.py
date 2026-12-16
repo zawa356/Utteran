@@ -88,6 +88,7 @@ CHILD_OUTCOMES = frozenset(
         "evidence_write_failed",
         "evidence_limit",
         "internal_error",
+        "gpu_selection_invalid",
     }
 )
 _TRANSPORT_CODES = {

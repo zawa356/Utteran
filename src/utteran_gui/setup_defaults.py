@@ -87,6 +87,12 @@ def apply_defaults(
             "max_memory_bytes": None,
             "fallback": "none",
             "execution_deadline_seconds": None,
+            # #126: the verified GPU of a host with several (absent otherwise).
+            **(
+                {}
+                if verification.cuda_device is None
+                else {"cuda_device": verification.cuda_device.to_wire()}
+            ),
         }
     )
     result = Repository(settings_path).create_defaults_if_empty(

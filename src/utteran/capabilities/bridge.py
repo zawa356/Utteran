@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pydantic import ValidationError
 
 from utteran.audio import ffmpeg_startup_issue
+from utteran.capabilities import fingerprints
 from utteran.capabilities.collector import refresh_inventory
 from utteran.capabilities.recipes import recipe_catalog
 from utteran.capabilities.resolver import resolve
@@ -66,7 +67,26 @@ def resolve_payload(raw: bytes) -> dict[str, object]:
         request = InventoryRefreshRequest.model_validate(data["refresh"])
         policy = Policy.model_validate(data["policy"])
         now = datetime.now(UTC)
-        selection: ResolvedSelection = resolve(refresh_inventory(request, now=now), policy, now=now)
+        ref = None if policy.cuda_device is None else policy.cuda_device.ref
+        # #126: the policy's chosen GPU scopes every CUDA fingerprint/memory read here.
+        with fingerprints.cuda_selection(ref):
+            selection: ResolvedSelection = resolve(
+                refresh_inventory(request, now=now), policy, now=now
+            )
+            gpu = fingerprints.cuda_selection_state() if request.profile_id == "cuda" else None
+        if selection.selected is None and (
+            gpu == "required" or (gpu == "unavailable" and ref is not None)
+        ):
+            # Say why nothing on CUDA is runnable: several GPUs and no choice, or the chosen
+            # GPU cannot be identified now. Fixed codes only; never which GPU.
+            return {
+                "schema_version": 1,
+                "reason_code": "cuda_selection_required"
+                if gpu == "required"
+                else "cuda_selection_unavailable",
+                "selection": None,
+                "worker_models": {},
+            }
         if (
             request.execution_path == "worker"
             and selection.selected is not None

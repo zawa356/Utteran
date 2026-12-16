@@ -125,14 +125,38 @@ def load_pipeline(root: Path) -> Any:
         return pipeline
 
 
+def verify_torch_cuda_identity(index: int, expected_digest: str) -> None:
+    """Fail closed unless CUDA ordinal ``index`` is the bound GPU in the driver API *and*
+    in PyTorch (``get_device_properties().uuid`` where this torch exposes it)."""
+    import torch
+
+    from utteran.devices import cuda_identity_digest, runtime_cuda_identity_digest
+
+    if runtime_cuda_identity_digest(index) != expected_digest:
+        raise BackendUnavailableError("community-1 CUDA device unverified")
+    try:
+        uuid = getattr(torch.cuda.get_device_properties(index), "uuid", None)
+    except Exception:
+        raise BackendUnavailableError("community-1 CUDA device unverified") from None
+    if uuid is not None and cuda_identity_digest(f"GPU-{uuid}") != expected_digest:
+        raise BackendUnavailableError("community-1 CUDA device unverified")
+
+
 def verify_pipeline_device(pipeline: Any, device: Any) -> None:
     """Check both learned components after the SDK moves them."""
     if device.type in {"cuda", "xpu"}:
         import torch
 
-        if device.index != 0:
+        from utteran.devices import expected_cuda_identity
+
+        bound = expected_cuda_identity("diarization") if device.type == "cuda" else None
+        if device.index != (0 if bound is None else int(bound[0].partition(":")[2])):
             raise BackendUnavailableError("community-1 GPU ordinal mismatch")
-        if device.type == "cuda":
+        if device.type == "cuda" and bound is not None:
+            # #126: the chosen GPU of a host with several. Both the CUDA driver API and
+            # PyTorch's own view of this ordinal must be the bound physical GPU.
+            verify_torch_cuda_identity(device.index, bound[1])
+        elif device.type == "cuda":
             from utteran.capabilities.fingerprints import single_cuda_gpu
             from utteran.capabilities.nvml import cuda_ordinal_uuid
 

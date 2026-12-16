@@ -20,6 +20,7 @@ from utteran.config_adapter import ConfigAdaptationError, ExecutionContext, adap
 from utteran.diagnostics import record_diagnostic
 from utteran.errors import (
     AudioDecodeError,
+    BackendUnavailableError,
     CancelledError,
     ChildExitUnconfirmedError,
     ConfigurationError,
@@ -163,7 +164,64 @@ def explicit_config(request: WorkerRequest) -> Config:
         if cfg.diarization.device in {"cuda", "xpu"}:
             cfg.diarization.device += ":0"
         cfg.diarization.memory_guard = "auto"
+    if ctx.cuda_device_ref is not None:
+        _bind_chosen_gpu(request, cfg)
     return cfg
+
+
+def _chosen_gpu(ref: str) -> tuple[int, str]:
+    """#126: current ``(ordinal, private identity digest)`` of the chosen GPU, else refuse."""
+    from utteran.capabilities.fingerprints import cuda_selection, cuda_target
+    from utteran.devices import cuda_identity_digest
+
+    with cuda_selection(ref):
+        target = cuda_target()
+    if target is None:
+        raise BackendUnavailableError(
+            "選択した GPU を確認できません (取り外し・構成変更・可視性設定の可能性)。"
+            "設定画面で GPU を選び直してから再実行してください。"
+            "別の GPU や CPU への自動切替は行いません。"
+        )
+    return target.ordinal, cuda_identity_digest(target.gpu.uuid)
+
+
+def _bind_chosen_gpu(request: WorkerRequest, cfg: Config) -> None:
+    """Move every CUDA component onto the chosen GPU's ordinal *as resolved now*.
+
+    The ASR ordinal frozen at admission must still be that GPU's ordinal (a reorder after
+    the pre-start check is refused, never followed); speaker separation uses the same GPU.
+    """
+    if request.profile != "cuda":
+        raise ProtocolError(WorkerErrorCode.INVALID_CONTEXT)
+    ordinal, _digest = _chosen_gpu(cast(str, request.context.cuda_device_ref))
+    device = f"cuda:{ordinal}"
+    if cfg.asr.device.startswith("cuda") and cfg.asr.device != device:
+        raise BackendUnavailableError(
+            "GPU の並び順が変わったため、選択した GPU で実行できません。"
+            "設定画面で GPU を確認してから再実行してください。"
+        )
+    if cfg.diarization.enabled and cfg.diarization.device.startswith("cuda"):
+        cfg.diarization.device = device
+
+
+@contextmanager
+def _expected_gpu(request: WorkerRequest, config: Config) -> Iterator[None]:
+    """Bind the chosen GPU identity so each CUDA load re-checks it first (P1-2 mechanism)."""
+    ref = request.context.cuda_device_ref
+    if ref is None:
+        yield
+        return
+    from utteran.devices import expect_cuda_identities
+
+    ordinal, digest = _chosen_gpu(ref)
+    binding = (f"cuda:{ordinal}", digest)
+    with expect_cuda_identities(
+        asr=binding if config.asr.device.startswith("cuda") else None,
+        diarization=binding
+        if config.diarization.enabled and config.diarization.device.startswith("cuda")
+        else None,
+    ):
+        yield
 
 
 def offline_preflight(config: Config) -> None:
@@ -290,7 +348,7 @@ def execute(
     pool = BackendPool(
         token_provider, asr_backend=asr, diarization_backend=diarization, sequential_models=True
     )
-    with _close_pool(pool):
+    with _close_pool(pool), _expected_gpu(request, config):
         outcome = application.execute_single(
             prepared.input_path,
             prepared.config,

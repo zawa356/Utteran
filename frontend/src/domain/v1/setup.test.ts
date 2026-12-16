@@ -890,3 +890,64 @@ describe("UX-007 whisper.cpp model choices", () => {
     controller.dispose();
   });
 });
+
+describe("#126 one chosen GPU on a host with several NVIDIA GPUs", () => {
+  const REF_A = "gpu-" + "a".repeat(24);
+  const REF_B = "gpu-" + "b".repeat(24);
+  function twoGpus(): Diagnostics {
+    return {
+      ...diagnostics(),
+      runtime: {
+        profile: "cuda",
+        reasonCode: null,
+        ctranslate2Cuda: true,
+        torchCuda: true,
+        cudaDeviceCount: 3,
+        cudaDevices: [
+          { index: 0, ref: REF_B, name: "NVIDIA Synthetic B", memoryBytes: 2 * 1024 ** 3, selectable: true },
+          { index: 1, ref: REF_A, name: "NVIDIA Synthetic A", memoryBytes: 8 * 1024 ** 3, selectable: true },
+          { index: 2, ref: null, name: null, memoryBytes: null, selectable: false },
+        ],
+        attempts: 1,
+      },
+      recommendation: { profile: "cuda", reasonCodes: ["runtime_cuda_confirmed", "cuda_selection_required"], confident: true },
+    };
+  }
+
+  it("never plans a CUDA setup until one attested GPU was chosen, then sends only its reference and label", async () => {
+    const { api, controller } = make();
+    api.diag = twoGpus();
+    await controller.loadDiagnostics();
+    controller.edit({ profile: "cuda" });
+    expect(await controller.createPlan()).toBe(false);
+    expect(api.calls).not.toContain("createPlan");
+    controller.edit({ cudaDevice: { ref: REF_A, name: "NVIDIA Synthetic A", memoryBytes: 8 * 1024 ** 3 } });
+    expect(await controller.createPlan()).toBe(true);
+    expect(api.intents[0]!.body.cuda_device).toEqual({ ref: REF_A, name: "NVIDIA Synthetic A", memory_bytes: 8 * 1024 ** 3 });
+    // a later detection that no longer offers the chosen GPU drops the choice
+    await controller.discardPlan();
+    api.diag = { ...twoGpus(), runtime: { ...twoGpus().runtime!, cudaDevices: twoGpus().runtime!.cudaDevices!.filter((c) => c.ref !== REF_A) } };
+    await controller.loadDiagnostics();
+    expect(controller.store.get().choice.cudaDevice).toBeNull();
+  });
+
+  it("a single GPU or the CPU keeps the earlier request (no GPU field)", async () => {
+    const one = planRequest({ ...initialChoice("cuda"), cudaDevice: null }, defaultSettings("large-v3-turbo"));
+    expect("cuda_device" in one).toBe(false);
+    const cpu = planRequest({ ...initialChoice("cpu"), cudaDevice: { ref: REF_A, name: "A", memoryBytes: null } }, defaultSettings("large-v3-turbo"));
+    expect("cuda_device" in cpu).toBe(false);
+  });
+
+  it("a re-verification is for the selected Policy's GPU", async () => {
+    const preset: PresetV1 = { id: "pre_g", revision: 1, name: "g", settings: defaultSettings("large-v3-turbo") };
+    const policy: PolicyV1 = {
+      id: "pol_g", revision: 1, name: "p", mode: "auto", allowedProfileIds: ["cuda"], objective: "balanced", fallback: "none",
+      cudaDevice: { ref: REF_B, name: "NVIDIA Synthetic B", memoryBytes: null },
+    };
+    const { api, controller } = make({ preset, policy });
+    api.diag = twoGpus();
+    await controller.loadDiagnostics();
+    expect(await controller.prepareVerification("cuda")).toBe(true);
+    expect(api.intents.at(-1)!.body.cuda_device).toEqual({ ref: REF_B, name: "NVIDIA Synthetic B", memory_bytes: null });
+  });
+});
