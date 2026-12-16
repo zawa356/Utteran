@@ -4,14 +4,15 @@ Standard multi-label DER without collar: per elementary region with ``R`` refere
 ``H`` hypothesis speakers and ``C`` correctly mapped pairs, miss = max(0, R-H),
 false alarm = max(0, H-R), confusion = min(R, H) - C, all weighted by region length and
 normalized by total reference speaker time. The speaker mapping is the one-to-one assignment
-that maximizes overlapped time (exhaustive search; fine for <= 8 speakers).
+that maximizes overlapped time (Utteran's evaluator: exact <= 8 speakers, greedy above).
 """
 
 from __future__ import annotations
 
-from itertools import pairwise, permutations
+from itertools import pairwise
 from typing import Any
 
+from utteran.diarization_quality import _optimal_speaker_mapping  # research reuse
 from utteran.types import SpeakerTurn
 
 
@@ -20,24 +21,9 @@ def _active(turns: list[SpeakerTurn], mid: float) -> set[str]:
 
 
 def _best_mapping(reference: list[SpeakerTurn], hypothesis: list[SpeakerTurn]) -> dict[str, str]:
-    refs = sorted({turn.speaker for turn in reference})
-    hyps = sorted({turn.speaker for turn in hypothesis})
-    overlap: dict[tuple[str, str], float] = {}
-    for ref in reference:
-        for hyp in hypothesis:
-            shared = min(ref.end, hyp.end) - max(ref.start, hyp.start)
-            if shared > 0:
-                key = (hyp.speaker, ref.speaker)
-                overlap[key] = overlap.get(key, 0.0) + shared
-    best: dict[str, str] = {}
-    best_score = -1.0
-    slots = refs + [""] * max(0, len(hyps) - len(refs))
-    for perm in permutations(slots, len(hyps)):
-        score = sum(overlap.get((hyp, ref), 0.0) for hyp, ref in zip(hyps, perm, strict=True))
-        if score > best_score:
-            best_score = score
-            best = {hyp: ref for hyp, ref in zip(hyps, perm, strict=True) if ref}
-    return best
+    # Reuse Utteran's evaluator mapping: exact search up to 8 speakers, greedy above, so an
+    # over-segmented hypothesis cannot blow up factorially.
+    return _optimal_speaker_mapping(tuple(reference), hypothesis)
 
 
 def overlap_der(

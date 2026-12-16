@@ -61,6 +61,39 @@ def synthetic_transcription(
     return TranscriptionResult(segments, "ja", duration, "synthetic", "none", "cpu")
 
 
+def normalize_truth(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return ``duration``/``turns`` (may overlap)/``exclusive_turns``/``fixture_id``.
+
+    Accepts this tool's own truth JSON (``turns`` + ``exclusive_turns``) or the #13
+    benchmark corpus ``ground_truth.json`` (``utteran eval`` schema v1), where ``turns`` is
+    already exclusive and the overlap-aware reference comes from ``utterances``. Only
+    timestamps and speaker labels are read; utterance text is ignored.
+    """
+
+    def strip(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {"start": float(i["start"]), "end": float(i["end"]), "speaker": str(i["speaker"])}
+            for i in items
+        ]
+
+    if "duration" in payload:
+        duration = float(payload["duration"])
+    else:
+        duration = int(payload["total_samples"]) / int(payload["sample_rate"])
+    if "exclusive_turns" in payload:
+        overlap, exclusive = payload["turns"], payload["exclusive_turns"]
+    elif "utterances" in payload:
+        overlap, exclusive = payload["utterances"], payload["turns"]
+    else:
+        raise ValueError("truth needs exclusive_turns (this tool) or utterances (#13 corpus)")
+    return {
+        "fixture_id": str(payload.get("fixture_id", payload.get("script_id", "external"))),
+        "duration": duration,
+        "turns": strip(overlap),
+        "exclusive_turns": strip(exclusive),
+    }
+
+
 def word_accuracy(
     aligned: list[Segment], exclusive: list[dict[str, Any]], mapping: dict[str, str]
 ) -> float:
@@ -132,10 +165,15 @@ def main() -> None:
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--wav", type=Path, help="external 16 kHz mono PCM16 input (e.g. #13)")
+    parser.add_argument("--truth", type=Path, help="truth JSON for --wav (see normalize_truth)")
     args = parser.parse_args()
+    if (args.wav is None) != (args.truth is None):
+        parser.error("--wav and --truth must be given together")
 
-    wav, truth_path = build(args.out)
-    truth = json.loads(truth_path.read_text(encoding="utf-8"))
+    args.out.mkdir(parents=True, exist_ok=True)
+    wav, truth_path = (args.wav, args.truth) if args.wav else build(args.out)
+    truth = normalize_truth(json.loads(truth_path.read_text(encoding="utf-8-sig")))
     seg_dir = args.models / "sherpa-onnx-pyannote-segmentation-3-0"
     report: dict[str, Any] = {
         "environment": {

@@ -11,6 +11,7 @@ import pytest
 
 from tools.research.crossvendor_diarization.make_fixture import exclusive_view
 from tools.research.crossvendor_diarization.metrics import overlap_der
+from tools.research.crossvendor_diarization.run_poc import normalize_truth
 from tools.research.crossvendor_diarization.sherpa_backend import (
     BACKEND_NAME,
     clustering_plan,
@@ -101,3 +102,32 @@ def test_research_result_plugs_into_existing_aligner() -> None:
     aligned = align_transcription(transcription, diarization)
     assert [segment.speaker for segment in aligned] == ["SPEAKER_00", "SPEAKER_01"]
     assert DiarizationResult.from_dict(diarization.to_dict()) == diarization
+
+
+def test_overlap_der_stays_fast_for_an_over_segmented_hypothesis() -> None:
+    reference = [SpeakerTurn(float(i), i + 1.0, f"R{i % 3}") for i in range(12)]
+    hypothesis = [SpeakerTurn(float(i), i + 1.0, f"H{i:02d}") for i in range(12)]
+    metrics = overlap_der(reference, hypothesis, 12.0)  # 12! exact search would not finish
+    assert len(metrics["speaker_mapping"]) == 3
+    assert metrics["confusion_seconds"] == pytest.approx(9.0)
+
+
+def test_benchmark_corpus_truth_uses_utterances_for_overlap() -> None:
+    payload = {
+        "schema_version": 1,
+        "sample_rate": 16_000,
+        "total_samples": 64_000,
+        "turns": [
+            {"start": 0.0, "end": 2.0, "speaker": "S1"},
+            {"start": 2.0, "end": 3.0, "speaker": "S2"},
+        ],
+        "utterances": [
+            {"id": "u1", "speaker": "S1", "start": 0.0, "end": 2.5, "text": "x"},
+            {"id": "u2", "speaker": "S2", "start": 2.0, "end": 3.0, "text": "y"},
+        ],
+    }
+    truth = normalize_truth(payload)
+    assert truth["duration"] == 4.0
+    assert truth["turns"][0] == {"start": 0.0, "end": 2.5, "speaker": "S1"}
+    assert "text" not in truth["turns"][0]
+    assert truth["exclusive_turns"][1]["speaker"] == "S2"

@@ -9,7 +9,7 @@
 
 | 区分 | 候補 | 理由 |
 |---|---|---|
-| **推奨A（本命）** | **ONNX化したpyannote系パイプラインをONNX Runtime（EP切替）で実行**：segmentation-3.0 ONNX＋speaker embedding ONNX＋numpyクラスタリング | 3社に共通する唯一の実用経路。NN部分は標準opのみのONNXで、ORT CPU/CUDA/DirectML・WinML/OpenVINO EP/MIGraphX・AMDGPU EPに同じモデルを渡せる。torch不要で配布が軽い。既存DiarizationResult（turns/exclusive_turns）にそのまま写像でき、PoCでalignerまで接続を確認 |
+| **推奨A（有力候補）** | **ONNX化したpyannote系パイプラインをONNX Runtime（EP切替）で実行**：segmentation-3.0 ONNX＋speaker embedding ONNX＋numpyクラスタリング | 3社共通化の**有力候補（未実証：実GPUでの動作・精度は未確認）**。NN部分は標準opのみのONNXで、ORT CPU/CUDA/DirectML・WinML/OpenVINO EP/MIGraphX・AMDGPU EPに渡せる形式（各EPでの実行はNOT_RUN）。torch不要で配布が軽い。既存DiarizationResult（turns/exclusive_turns）にそのまま写像でき、PoCでalignerまで接続を確認 |
 | **推奨B（基準実装・短期）** | **sherpa-onnx 2.0.4**（Apache-2.0）をCPU/NVIDIA CUDAの参照・比較基準に使う | 推奨Aと同じ構成（pyannote seg-3.0＋embedding＋FastClustering）を既製C++で実行。PyPI CPU wheelとCUDA wheel（Linux/Windows）が公式配布。PoCでCPU実推論・結果型変換・aligner接続まで動作。ただしDirectML/OpenVINO/AMDの公式wheelはなく、min/max話者数・exclusive出力・VBxはない |
 | 保留 | NVIDIA Nemotron-3-Diarization / Streaming Sortformer v2.x | 精度は公表値で高いがNVIDIA GPU専用（NeMo/PyTorch）、学習言語に日本語の明記なし、最大8/4話者。3社共通の目的に合わない。NVIDIA専用の上位オプションとして後で再評価 |
 | 保留 | OpenVINO notebook方式（pyannote community-1のseg/embeddingをIR化、clusteringはpyannote） | Intel専用で、clusteringにpyannote/torchが残る。推奨AのOpenVINO EP/ネイティブOpenVINO実行に包含できる |
@@ -57,7 +57,7 @@
 | sherpa-onnx-pyannote-segmentation-3-0/model.int8.onnx | `d582f4b4c6b48205de7e0643c57df0df5615a3c176189be3fc461e9d18827b5d` | 1,540,506 |
 | 3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx | `f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498` | 39,593,762 |
 
-fixture: `make_fixture.py` が既存の非機密合成TTS `tests/fixtures/benchmark/japanese_reference.wav` をffmpegでピッチ・フォルマント変換して3話者30秒の混合（短い応答、1.5秒の重複、長い独話、末尾無音）を生成。**同一話者の変換なので実話者の代替にならず、DERはエンジン比較に使えない**（配線と型・時間軸の検証用）。#13の新fixture完成後に同じ`run_poc.py`で再計測できる。
+fixture: `make_fixture.py` が既存の非機密合成TTS `tests/fixtures/benchmark/japanese_reference.wav` をffmpegでピッチ・フォルマント変換して3話者30秒の混合（短い応答、1.5秒の重複、長い独話、末尾無音）を生成。**同一話者の変換なので実話者評価として扱わない。DERはエンジン比較に使えない**（配線と型・時間軸の検証用）。#13 fixtureでの再計測手順は5章。
 
 | ケース（4 threads） | 検出話者 | overlap-aware DER | overlap recall | Utteran評価器DER（exclusive） | aligner語話者一致 | RTF | load |
 |---|---|---|---|---|---|---|---|
@@ -92,7 +92,18 @@ uv run --frozen --with onnxruntime==1.32.0 --with openvino==2026.5.1 --with onnx
 uv run --frozen pytest tools/research/crossvendor_diarization/tests   # モデル不要
 ```
 
-`run_poc.py`の出力は時刻・ラベル・指標のみ（文字起こし本文なし）。
+#13 benchmark corpus（PR #116の生成物）で測る場合は、生成済みの`corpus.wav`と`ground_truth.json`を`--wav`/`--truth`で渡す（#116への依存追加・統合はしない）:
+
+```bash
+uv run --frozen --with sherpa-onnx==2.0.4 python -m \
+  tools.research.crossvendor_diarization.run_poc --models <models> --out <out> \
+  --wav output/benchmark_corpus/short-<engine>/corpus.wav \
+  --truth output/benchmark_corpus/short-<engine>/ground_truth.json
+```
+
+`normalize_truth`は#13の`utterances`（話者ごとの区間、重複あり）をoverlap-aware DERの正解、`turns`（exclusive）をUtteran評価器・alignerの正解として読み、`text`は読まない。`--engine synthetic`の#13出力は音声ではないため、これも実話者評価として扱わない。
+
+`run_poc.py`の出力は時刻・ラベル・指標のみ（文字起こし本文なし）。話者対応付けはUtteran評価器と同じ方式（8話者以下は厳密探索、超過時はgreedy）で、過分離でも計算が爆発しない。
 
 ## 6. 次期D系への最小接続点（実装は別承認）
 
