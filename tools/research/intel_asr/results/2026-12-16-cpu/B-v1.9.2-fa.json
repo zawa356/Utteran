@@ -1,0 +1,687 @@
+{
+ "schema": "utteran-research-asr-result/1",
+ "backend": "whisper.cpp",
+ "audio": "japanese_reference.wav",
+ "audio_seconds": 25.825,
+ "language": "ja",
+ "detected_language": "ja",
+ "word_timestamps_requested": false,
+ "text": "本日は音声認識の速度と制度を確認します。 短い会議でも長い会議でも、同じ条件で比較できることが大切です。処理中は他の思い作業を止め、測定結果を目安として利用してください。環境や音声の内容が変われば、必要な時間も変わります。これは再現可能な合成音声の評価素材です。",
+ "words": [
+  {
+   "start": 0.17,
+   "end": 0.22,
+   "text": "本"
+  },
+  {
+   "start": 0.22,
+   "end": 0.44,
+   "text": "日"
+  },
+  {
+   "start": 0.44,
+   "end": 0.66,
+   "text": "は"
+  },
+  {
+   "start": 0.66,
+   "end": 0.88,
+   "text": "音"
+  },
+  {
+   "start": 0.88,
+   "end": 1.1,
+   "text": "声"
+  },
+  {
+   "start": 1.1,
+   "end": 1.32,
+   "text": "認"
+  },
+  {
+   "start": 1.32,
+   "end": 1.54,
+   "text": "識"
+  },
+  {
+   "start": 1.54,
+   "end": 1.78,
+   "text": "の"
+  },
+  {
+   "start": 1.78,
+   "end": 1.98,
+   "text": "速"
+  },
+  {
+   "start": 1.98,
+   "end": 2.26,
+   "text": "度"
+  },
+  {
+   "start": 2.26,
+   "end": 2.42,
+   "text": "と"
+  },
+  {
+   "start": 2.42,
+   "end": 2.63,
+   "text": "制"
+  },
+  {
+   "start": 2.63,
+   "end": 2.86,
+   "text": "度"
+  },
+  {
+   "start": 2.86,
+   "end": 3.16,
+   "text": "を"
+  },
+  {
+   "start": 3.16,
+   "end": 3.3,
+   "text": "確"
+  },
+  {
+   "start": 3.3,
+   "end": 3.32,
+   "text": "認"
+  },
+  {
+   "start": 3.32,
+   "end": 4.43,
+   "text": "し"
+  },
+  {
+   "start": 3.32,
+   "end": 4.43,
+   "text": "ま"
+  },
+  {
+   "start": 3.32,
+   "end": 4.63,
+   "text": "す。"
+  },
+  {
+   "start": 4.63,
+   "end": 5.05,
+   "text": "短"
+  },
+  {
+   "start": 5.05,
+   "end": 5.22,
+   "text": "い"
+  },
+  {
+   "start": 5.22,
+   "end": 5.33,
+   "text": "会"
+  },
+  {
+   "start": 5.33,
+   "end": 5.47,
+   "text": "議"
+  },
+  {
+   "start": 5.47,
+   "end": 5.82,
+   "text": "で"
+  },
+  {
+   "start": 5.47,
+   "end": 5.82,
+   "text": "も"
+  },
+  {
+   "start": 5.82,
+   "end": 5.89,
+   "text": "長"
+  },
+  {
+   "start": 5.89,
+   "end": 6.03,
+   "text": "い"
+  },
+  {
+   "start": 6.03,
+   "end": 6.17,
+   "text": "会"
+  },
+  {
+   "start": 6.17,
+   "end": 6.3,
+   "text": "議"
+  },
+  {
+   "start": 6.3,
+   "end": 6.75,
+   "text": "で"
+  },
+  {
+   "start": 6.3,
+   "end": 7.0,
+   "text": "も、"
+  },
+  {
+   "start": 7.0,
+   "end": 7.14,
+   "text": "同"
+  },
+  {
+   "start": 7.14,
+   "end": 7.34,
+   "text": "じ"
+  },
+  {
+   "start": 7.34,
+   "end": 7.46,
+   "text": "条"
+  },
+  {
+   "start": 7.46,
+   "end": 7.62,
+   "text": "件"
+  },
+  {
+   "start": 7.62,
+   "end": 7.82,
+   "text": "で"
+  },
+  {
+   "start": 7.82,
+   "end": 8.1,
+   "text": "比"
+  },
+  {
+   "start": 7.82,
+   "end": 8.1,
+   "text": "較"
+  },
+  {
+   "start": 8.1,
+   "end": 8.42,
+   "text": "で"
+  },
+  {
+   "start": 8.1,
+   "end": 8.42,
+   "text": "き"
+  },
+  {
+   "start": 8.42,
+   "end": 8.58,
+   "text": "る"
+  },
+  {
+   "start": 8.58,
+   "end": 8.9,
+   "text": "こ"
+  },
+  {
+   "start": 8.58,
+   "end": 8.9,
+   "text": "と"
+  },
+  {
+   "start": 8.9,
+   "end": 9.15,
+   "text": "が"
+  },
+  {
+   "start": 9.15,
+   "end": 9.21,
+   "text": "大"
+  },
+  {
+   "start": 9.21,
+   "end": 9.32,
+   "text": "切"
+  },
+  {
+   "start": 9.32,
+   "end": 10.26,
+   "text": "で"
+  },
+  {
+   "start": 9.32,
+   "end": 10.26,
+   "text": "す。"
+  },
+  {
+   "start": 10.43,
+   "end": 10.81,
+   "text": "処"
+  },
+  {
+   "start": 10.81,
+   "end": 10.91,
+   "text": "理"
+  },
+  {
+   "start": 10.91,
+   "end": 11.07,
+   "text": "中"
+  },
+  {
+   "start": 11.07,
+   "end": 11.24,
+   "text": "は"
+  },
+  {
+   "start": 11.24,
+   "end": 11.39,
+   "text": "他"
+  },
+  {
+   "start": 11.39,
+   "end": 11.55,
+   "text": "の"
+  },
+  {
+   "start": 11.55,
+   "end": 11.79,
+   "text": "思"
+  },
+  {
+   "start": 11.79,
+   "end": 11.87,
+   "text": "い"
+  },
+  {
+   "start": 11.87,
+   "end": 12.04,
+   "text": "作"
+  },
+  {
+   "start": 12.04,
+   "end": 12.19,
+   "text": "業"
+  },
+  {
+   "start": 12.19,
+   "end": 12.37,
+   "text": "を"
+  },
+  {
+   "start": 12.37,
+   "end": 12.52,
+   "text": "止"
+  },
+  {
+   "start": 12.52,
+   "end": 13.06,
+   "text": "め、"
+  },
+  {
+   "start": 13.06,
+   "end": 13.49,
+   "text": "測"
+  },
+  {
+   "start": 13.49,
+   "end": 13.76,
+   "text": "定"
+  },
+  {
+   "start": 13.76,
+   "end": 14.14,
+   "text": "結"
+  },
+  {
+   "start": 13.76,
+   "end": 14.14,
+   "text": "果"
+  },
+  {
+   "start": 14.14,
+   "end": 14.14,
+   "text": "を"
+  },
+  {
+   "start": 14.14,
+   "end": 14.3,
+   "text": "目"
+  },
+  {
+   "start": 14.3,
+   "end": 14.62,
+   "text": "安"
+  },
+  {
+   "start": 14.62,
+   "end": 14.69,
+   "text": "と"
+  },
+  {
+   "start": 14.69,
+   "end": 14.95,
+   "text": "し"
+  },
+  {
+   "start": 14.69,
+   "end": 14.95,
+   "text": "て"
+  },
+  {
+   "start": 14.95,
+   "end": 15.2,
+   "text": "利"
+  },
+  {
+   "start": 15.2,
+   "end": 15.27,
+   "text": "用"
+  },
+  {
+   "start": 15.27,
+   "end": 15.6,
+   "text": "し"
+  },
+  {
+   "start": 15.27,
+   "end": 15.6,
+   "text": "て"
+  },
+  {
+   "start": 15.6,
+   "end": 16.46,
+   "text": "く"
+  },
+  {
+   "start": 15.6,
+   "end": 16.46,
+   "text": "だ"
+  },
+  {
+   "start": 15.6,
+   "end": 16.46,
+   "text": "さ"
+  },
+  {
+   "start": 15.6,
+   "end": 16.48,
+   "text": "い。"
+  },
+  {
+   "start": 16.65,
+   "end": 17.03,
+   "text": "環"
+  },
+  {
+   "start": 17.03,
+   "end": 17.13,
+   "text": "境"
+  },
+  {
+   "start": 17.13,
+   "end": 17.29,
+   "text": "や"
+  },
+  {
+   "start": 17.29,
+   "end": 17.46,
+   "text": "音"
+  },
+  {
+   "start": 17.46,
+   "end": 17.61,
+   "text": "声"
+  },
+  {
+   "start": 17.61,
+   "end": 17.77,
+   "text": "の"
+  },
+  {
+   "start": 17.77,
+   "end": 18.01,
+   "text": "内"
+  },
+  {
+   "start": 18.01,
+   "end": 18.09,
+   "text": "容"
+  },
+  {
+   "start": 18.09,
+   "end": 18.26,
+   "text": "が"
+  },
+  {
+   "start": 18.26,
+   "end": 18.41,
+   "text": "変"
+  },
+  {
+   "start": 18.41,
+   "end": 18.59,
+   "text": "わ"
+  },
+  {
+   "start": 18.59,
+   "end": 18.74,
+   "text": "れ"
+  },
+  {
+   "start": 18.74,
+   "end": 19.28,
+   "text": "ば、"
+  },
+  {
+   "start": 19.28,
+   "end": 19.38,
+   "text": "必"
+  },
+  {
+   "start": 19.38,
+   "end": 19.64,
+   "text": "要"
+  },
+  {
+   "start": 19.64,
+   "end": 19.7,
+   "text": "な"
+  },
+  {
+   "start": 19.7,
+   "end": 19.96,
+   "text": "時"
+  },
+  {
+   "start": 19.7,
+   "end": 19.96,
+   "text": "間"
+  },
+  {
+   "start": 19.96,
+   "end": 20.35,
+   "text": "も"
+  },
+  {
+   "start": 20.35,
+   "end": 20.35,
+   "text": "変"
+  },
+  {
+   "start": 20.35,
+   "end": 20.9,
+   "text": "わ"
+  },
+  {
+   "start": 20.9,
+   "end": 21.0,
+   "text": "り"
+  },
+  {
+   "start": 20.9,
+   "end": 21.0,
+   "text": "ま"
+  },
+  {
+   "start": 20.9,
+   "end": 21.58,
+   "text": "す。"
+  },
+  {
+   "start": 21.77,
+   "end": 22.15,
+   "text": "こ"
+  },
+  {
+   "start": 21.77,
+   "end": 22.15,
+   "text": "れ"
+  },
+  {
+   "start": 21.77,
+   "end": 22.15,
+   "text": "は"
+  },
+  {
+   "start": 22.15,
+   "end": 22.26,
+   "text": "再"
+  },
+  {
+   "start": 22.26,
+   "end": 22.42,
+   "text": "現"
+  },
+  {
+   "start": 22.42,
+   "end": 22.75,
+   "text": "可"
+  },
+  {
+   "start": 22.42,
+   "end": 22.75,
+   "text": "能"
+  },
+  {
+   "start": 22.75,
+   "end": 22.91,
+   "text": "な"
+  },
+  {
+   "start": 22.91,
+   "end": 23.13,
+   "text": "合"
+  },
+  {
+   "start": 23.13,
+   "end": 23.23,
+   "text": "成"
+  },
+  {
+   "start": 23.23,
+   "end": 23.39,
+   "text": "音"
+  },
+  {
+   "start": 23.39,
+   "end": 23.55,
+   "text": "声"
+  },
+  {
+   "start": 23.55,
+   "end": 23.71,
+   "text": "の"
+  },
+  {
+   "start": 23.71,
+   "end": 23.87,
+   "text": "評"
+  },
+  {
+   "start": 23.87,
+   "end": 24.4,
+   "text": "価"
+  },
+  {
+   "start": 24.4,
+   "end": 24.52,
+   "text": "素"
+  },
+  {
+   "start": 24.52,
+   "end": 25.09,
+   "text": "材"
+  },
+  {
+   "start": 25.09,
+   "end": 25.96,
+   "text": "で"
+  },
+  {
+   "start": 25.09,
+   "end": 25.96,
+   "text": "す。"
+  }
+ ],
+ "segments": [
+  {
+   "start": 0.0,
+   "end": 10.26,
+   "text": "本日は音声認識の速度と制度を確認します。 短い会議でも長い会議でも、同じ条件で比較できることが大切です。"
+  },
+  {
+   "start": 10.26,
+   "end": 16.48,
+   "text": "処理中は他の思い作業を止め、測定結果を目安として利用してください。"
+  },
+  {
+   "start": 16.48,
+   "end": 21.6,
+   "text": "環境や音声の内容が変われば、必要な時間も変わります。"
+  },
+  {
+   "start": 21.6,
+   "end": 25.96,
+   "text": "これは再現可能な合成音声の評価素材です。"
+  }
+ ],
+ "timing": {
+  "wall_seconds": 5.407,
+  "rtf_wall": 0.2094,
+  "wall_runs_seconds": [
+   5.649,
+   5.407,
+   4.821,
+   5.035,
+   5.66
+  ],
+  "encode_runs_seconds": [
+   0.621,
+   0.792,
+   0.558,
+   0.562,
+   0.638
+  ],
+  "load": 0.12138,
+  "mel": 0.02705,
+  "sample": 0.5944299999999999,
+  "encode": 0.63838,
+  "decode": 0.00933,
+  "batchd": 4.17962,
+  "prompt": 0.0,
+  "total": 5.6304799999999995
+ },
+ "environment": {
+  "label": "v1.9.2",
+  "model_name": "ggml-base.bin",
+  "dtw": null,
+  "flash_attn_flag": "on",
+  "converter": "utteran",
+  "json_schema": "no-dtw",
+  "whisper_cpp_model_type": "base",
+  "diagnostic_lines": [
+   "whisper_init_with_params_no_state: flash attn = 1",
+   "whisper_backend_init_gpu: device 0: CPU (type: 0)",
+   "whisper_backend_init_gpu: no GPU found",
+   "system_info: n_threads = 4 / 4 | WHISPER : COREML = 0 | OPENVINO = 0 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX_VNNI = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | AVX512 = 1 | AVX512_VBMI = 1 | AVX512_VNNI = 1 | AVX512_BF16 = 1 | AMX_I"
+  ],
+  "platform": "Linux-6.18.44-fc-v2641-x86_64-with-glibc2.39",
+  "extra_args": []
+ }
+}
