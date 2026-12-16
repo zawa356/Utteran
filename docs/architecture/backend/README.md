@@ -81,3 +81,4 @@ repo_root=...)`）は**どれも有効化しない**。v1経路は`create_app(..
 - API・状態遷移: [interfaces.md](interfaces.md)
 - DB・復旧・privacy: [persistence-recovery.md](persistence-recovery.md)
 - CI・E2E・運用: [testing-and-operations.md](testing-and-operations.md)
+- D0基準計測・D1-A stage独立Worker（先行開発、未統合）: [stage-workers.md](stage-workers.md)

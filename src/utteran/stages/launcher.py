@@ -1,0 +1,343 @@
+"""Parent side of the stage IPC: start one stage child, validate, clean up (D1-A).
+
+Success needs all of: hello/accepted/completed in sequence with the request ID, exit
+code 0, protocol EOF (no descendant keeps the pipe), no remaining POSIX group member,
+an unchanged input digest and a payload that validates for the stage. Everything else
+fails closed. A child that cannot be proven gone raises ChildExitUnconfirmedError, which
+the B3 worker already turns into its reserved exit/recovery evidence.
+
+Ownership: the child is started inside the caller's process tree (a new POSIX session /
+Windows process group, never ``CREATE_BREAKAWAY_FROM_JOB``), so the supervising B3/GUI
+Job Object and process-group cleanup still cover it and anything it starts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import queue
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, cast
+
+from pydantic import JsonValue, ValidationError
+
+from utteran.errors import (
+    BackendUnavailableError,
+    CancelledError,
+    ChildExitUnconfirmedError,
+    ModelNotFoundError,
+    VramExhaustedError,
+)
+from utteran.stages.contract import (
+    EVENT_ADAPTER,
+    EVENT_LIMIT,
+    REQUEST_LIMIT,
+    SYNTHETIC_ENV,
+    StageAccepted,
+    StageCancel,
+    StageCompleted,
+    StageError,
+    StageHello,
+    StageProgress,
+    StageRequest,
+)
+from utteran.types import CancelToken, ProgressCallback, ProgressEvent
+from utteran_contracts.worker import WorkerErrorCode
+from utteran_contracts.worker_framing import ProtocolError, decode_record, encode_record
+
+# Only what an interpreter needs to start on each OS. No UTTERAN_* data root, settings,
+# token or profile variable reaches the child: it cannot find the job/control stores.
+_ENV_ALLOWLIST = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL")
+
+
+@dataclass(frozen=True)
+class StageRuntime:
+    """Explicit execution environment of a stage child.
+
+    ``interpreter`` is the trusted Python of the stage's environment (today the core
+    venv; D1-B: a per-module venv). ``work_root`` is a private, caller-owned directory
+    used as the child's working directory; the child gets no other writable location.
+    """
+
+    interpreter: Path
+    work_root: Path
+    timeout_seconds: float = 6 * 3600.0
+    cancel_grace_seconds: float = 5.0
+    exit_grace_seconds: float = 10.0
+    synthetic: bool = False  # tests / explicit PoC only
+
+
+class StageProcessError(BackendUnavailableError):
+    """A stage child failed; ``code`` is the fixed protocol vocabulary (no child text)."""
+
+    def __init__(self, code: WorkerErrorCode) -> None:
+        self.code = code
+        super().__init__(f"stage process failed ({code.value})")
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _environment(runtime: StageRuntime) -> dict[str, str]:
+    env = {key: os.environ[key] for key in _ENV_ALLOWLIST if key in os.environ}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    if runtime.synthetic:
+        env[SYNTHETIC_ENV] = "1"
+    return env
+
+
+def _check_runtime(runtime: StageRuntime) -> None:
+    for path, check in ((runtime.interpreter, Path.is_file), (runtime.work_root, Path.is_dir)):
+        if not path.is_absolute() or ".." in path.parts or not check(path):
+            raise StageProcessError(WorkerErrorCode.START_FAILED)
+
+
+def _group_kwargs() -> dict[str, Any]:
+    if os.name == "nt":
+        return {"creationflags": int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))}
+    return {"start_new_session": True}
+
+
+def _killpg(pid: int, sig: int) -> None:
+    cast(Callable[[int, int], None], getattr(os, "killpg"))(pid, sig)  # noqa: B009
+
+
+def _posix_group_gone(pgid: int) -> bool:
+    try:
+        _killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    if sys.platform != "linux":
+        return False
+    # Exited members may wait for a reaper that never runs (a container's PID 1).
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            state, _, group, *_ = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError, ValueError):
+            continue
+        if group == str(pgid) and state not in {"Z", "X"}:
+            return False
+    return True
+
+
+def _terminate(process: subprocess.Popen[bytes]) -> None:
+    """Stop the child and its descendants, or raise ChildExitUnconfirmedError."""
+    if os.name == "nt":
+        if process.poll() is None:
+            with suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=5,
+                )
+            with suppress(OSError):
+                process.kill()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            raise ChildExitUnconfirmedError("stage child exit unconfirmed") from None
+        # After the direct child is gone, Windows has no per-tree primitive; the
+        # supervising worker's Job Object owns any remaining descendant.
+        return
+    sigkill = cast(int, getattr(signal, "SIGKILL", signal.SIGTERM))
+    for sig, wait in ((signal.SIGTERM, 2.0), (sigkill, 5.0)):
+        if process.poll() is None:
+            with suppress(ProcessLookupError):
+                _killpg(process.pid, sig)
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=wait)
+    if process.poll() is None:
+        raise ChildExitUnconfirmedError("stage child exit unconfirmed")
+    deadline = time.monotonic() + 5.0
+    while not _posix_group_gone(process.pid):
+        with suppress(ProcessLookupError):
+            _killpg(process.pid, sigkill)
+        if time.monotonic() >= deadline:
+            raise ChildExitUnconfirmedError("stage descendants exit unconfirmed")
+        time.sleep(0.05)
+
+
+_EOF = object()
+
+
+def run_stage(
+    runtime: StageRuntime,
+    request: StageRequest,
+    *,
+    progress: ProgressCallback | None = None,
+    cancel: CancelToken | None = None,
+) -> dict[str, JsonValue]:
+    """Run one stage request in a fresh child and return its validated-envelope result.
+
+    The caller converts/validates the payload for the stage (see ``backends``).
+    """
+    _check_runtime(runtime)
+    if cancel is not None:
+        cancel.raise_if_cancelled()
+    command = [str(runtime.interpreter), "-I", "-m", "utteran.stages.runner", "--protocol", "1"]
+    try:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd=runtime.work_root,
+            env=_environment(runtime),
+            **_group_kwargs(),
+        )
+    except OSError:
+        raise StageProcessError(WorkerErrorCode.START_FAILED) from None
+    assert process.stdin is not None and process.stdout is not None
+    stdin, stdout = process.stdin, process.stdout
+    records: queue.Queue[object] = queue.Queue()
+
+    def read() -> None:
+        try:
+            while raw := stdout.readline(EVENT_LIMIT + 1):
+                try:
+                    records.put(decode_record(raw, EVENT_LIMIT))
+                except ProtocolError as exc:
+                    records.put(exc)
+                    break
+            # Keep draining (and discarding) so that a chatty child cannot block on a
+            # full pipe; the first protocol error already decided the outcome.
+            while stdout.read(65536):
+                pass
+        except (OSError, ValueError):
+            records.put(ProtocolError(WorkerErrorCode.UNEXPECTED_EOF))
+        records.put(_EOF)
+
+    reader = threading.Thread(target=read, daemon=True, name="stage-reader")
+    reader.start()
+
+    def send(message: StageRequest | StageCancel) -> None:
+        stdin.write(encode_record(message, REQUEST_LIMIT))
+        stdin.flush()
+
+    failure: WorkerErrorCode | None = None
+    completed: StageCompleted | None = None
+    child_error: WorkerErrorCode | None = None
+    cancel_sent: float | None = None
+    deadline = time.monotonic() + runtime.timeout_seconds
+    expected = 0
+    try:
+        while failure is None and completed is None and child_error is None:
+            now = time.monotonic()
+            if cancel is not None and cancel.is_cancelled and cancel_sent is None:
+                cancel_sent = now
+                with suppress(OSError, ValueError):
+                    send(StageCancel(request_id=request.request_id))
+            if cancel_sent is not None and now >= cancel_sent + runtime.cancel_grace_seconds:
+                failure = WorkerErrorCode.CANCELLED
+                break
+            if now >= deadline:
+                failure = WorkerErrorCode.PROCESS_TIMEOUT
+                break
+            try:
+                item = records.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if item is _EOF:
+                failure = WorkerErrorCode.WORKER_CRASH  # ended before a terminal record
+                break
+            if isinstance(item, ProtocolError):
+                failure = item.code
+                break
+            try:
+                event = EVENT_ADAPTER.validate_python(item)
+            except ValidationError:
+                failure = WorkerErrorCode.MALFORMED_MESSAGE
+                break
+            if event.sequence != expected:
+                failure = WorkerErrorCode.INVALID_SEQUENCE
+                break
+            if expected > 0 and event.request_id not in {None, request.request_id}:
+                failure = WorkerErrorCode.ID_MISMATCH
+                break
+            expected += 1
+            if event.sequence == 0:
+                if not isinstance(event, StageHello) or request.stage not in event.stages:
+                    failure = WorkerErrorCode.PROTOCOL_MISMATCH
+                    break
+                try:
+                    send(request)
+                except (OSError, ValueError):
+                    failure = WorkerErrorCode.WORKER_CRASH
+                continue
+            if (event.sequence == 1 and not isinstance(event, StageAccepted | StageError)) or (
+                isinstance(event, StageHello | StageAccepted) and event.sequence != 1
+            ):
+                failure = WorkerErrorCode.INVALID_SEQUENCE
+            elif isinstance(event, StageError):
+                child_error = event.code
+            elif isinstance(event, StageCompleted):
+                completed = event
+            elif (
+                isinstance(event, StageProgress)
+                and progress is not None
+                and event.fraction is not None
+            ):
+                progress(ProgressEvent(request.stage, event.fraction, 1.0, "stage process"))
+        if failure is None:
+            # A terminal record: the child must now exit by itself and close the pipe.
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=runtime.exit_grace_seconds)
+            if process.poll() is None:
+                failure = WorkerErrorCode.PROCESS_TIMEOUT
+    finally:
+        with suppress(OSError, ValueError):
+            stdin.close()
+        try:
+            _terminate(process)
+            reader.join(timeout=runtime.exit_grace_seconds)
+            if reader.is_alive():
+                raise ChildExitUnconfirmedError("stage protocol pipe did not close")
+        finally:
+            if not reader.is_alive():
+                with suppress(OSError, ValueError):
+                    stdout.close()
+    leftovers = []
+    while not records.empty():
+        leftovers.append(records.get_nowait())
+    if failure is None and any(item is not _EOF for item in leftovers):
+        failure = WorkerErrorCode.INVALID_SEQUENCE  # records after the terminal one
+
+    if (cancel is not None and cancel.is_cancelled) or WorkerErrorCode.CANCELLED in {
+        failure,
+        child_error,
+    }:
+        raise CancelledError
+    if failure is not None:
+        raise StageProcessError(failure)
+    if child_error is WorkerErrorCode.OUT_OF_MEMORY:
+        raise VramExhaustedError("stage process ran out of memory")
+    if child_error is WorkerErrorCode.MODEL_MISSING:
+        raise ModelNotFoundError("stage process model missing")
+    if child_error is not None:
+        raise StageProcessError(child_error)
+    if completed is None or process.returncode != 0:
+        raise StageProcessError(WorkerErrorCode.WORKER_CRASH)
+    if file_sha256(Path(request.audio_path)) != request.audio_sha256:
+        raise StageProcessError(WorkerErrorCode.ARTIFACT_INVALID)  # input is read-only
+    return completed.result
