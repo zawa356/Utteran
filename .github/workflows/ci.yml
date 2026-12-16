@@ -192,6 +192,7 @@ jobs:
             'gui.ps1' = 'opens a native GUI window'
             'scripts/verify_uninstaller.ps1' = 'installs/uninstalls a lab build with Inno Setup 6 (Windows acceptance only)'
             'tools/generate_benchmark_fixture.ps1' = 'rewrites a tracked test fixture with a system TTS voice'
+            'tools/generate_benchmark_corpus_fixture.ps1' = 'synthesizes benchmark corpus clips with local Windows TTS voices'
           }
           $startup = @(
             @{ File = 'setup.ps1'; Args = @('-List'); Stdin = $null; Exit = @(0); Expect = 'cpu' },

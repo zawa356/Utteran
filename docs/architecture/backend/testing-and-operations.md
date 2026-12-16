@@ -174,6 +174,7 @@ JSON reportも同じ内容で、artifactとしてはuploadしていない。full
 | parse-only: `gui.ps1` | — | — | native window |
 | parse-only: `scripts/verify_uninstaller.ps1` | — | — | Inno Setup 6でlab buildをinstall/uninstall。**Windows受入でのみ実行** |
 | parse-only: `tools/generate_benchmark_fixture.ps1` | — | — | tracked fixtureをTTSで上書き |
+| parse-only: `tools/generate_benchmark_corpus_fixture.ps1` | — | — | ローカルWindows TTSで長尺ベンチ用clipを生成（`tools/generate_benchmark_corpus_fixture.py`から呼出） |
 
 旧CIは`verify_uninstaller.ps1`等を無引数で実起動しており、Inno Setup欠如で失敗していた（#27）。
 
