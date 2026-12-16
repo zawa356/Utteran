@@ -135,6 +135,16 @@ def _run(
     return payload.model_dump(mode="json")
 
 
+def _reclaim_own_session() -> None:
+    if sys.platform == "win32" or os.getsid(0) != os.getpid():
+        return  # only the session leader the launcher created may do this
+    import signal
+
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    with suppress(OSError):
+        getattr(os, "killpg")(0, sigkill)  # noqa: B009
+
+
 def serve(source: BinaryIO, output: BinaryIO) -> int:
     lock = threading.RLock()
     sequence = 0
@@ -178,7 +188,14 @@ def serve(source: BinaryIO, output: BinaryIO) -> int:
                     cancel.cancel()
                     emit("stage_cancel_acknowledged")
         except Exception as exc:
-            # EOF on the request pipe means the parent is gone: stop work as well.
+            with lock:
+                if terminal:
+                    return
+            # EOF before a terminal record: the launcher is gone (it closes the pipe only
+            # after our exit or right before it kills us). Take our own POSIX session down,
+            # descendants included; on Windows the launcher's kill-on-close job does it.
+            if isinstance(exc, ProtocolError) and exc.code is WorkerErrorCode.UNEXPECTED_EOF:
+                _reclaim_own_session()
             control_error.append(
                 exc.code if isinstance(exc, ProtocolError) else WorkerErrorCode.MALFORMED_MESSAGE
             )

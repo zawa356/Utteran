@@ -15,9 +15,13 @@ user's data root. Values that are not measured are written as "unknown".
     uv run python tools/d0_baseline.py --input tests/fixtures/benchmark/japanese_reference.wav \
         --root <experiment-dir> --synthetic stage-process --json d0.json
 
-Run 1 is cold (fresh BackendPool, model load included); later runs reuse the pool with
-``force=True`` (stages re-execute, in-process models stay loaded). Stage-process stages are
-always cold (one child per request). Under future parallel execution each stage's wall
+Every run uses ``force=True``, so each stage really executes even in a reused root
+(``executed_stages``/``reused_stages`` are still recorded). ``model_state`` says what was
+loaded: in-process, run 1 is ``cold`` (fresh pool, model load included) and later runs
+are ``warm`` (same pool, model still loaded); with ``--synthetic stage-process`` every
+stage is ``cold-child`` (one new child per request). Device peaks are the launcher
+process's allocator only; a stage child's GPU use is not measured here (D1-B: child-side
+measurement). Under future parallel execution each stage's wall
 time and the total wall time are separate measurements: do not add stage times.
 """
 
@@ -131,7 +135,7 @@ def measure(
                     token_provider=token,
                     backend_pool=pool,
                     calibration_store=calibration,
-                    force=index > 0,
+                    force=True,
                 )
             wall = time.perf_counter() - started
             job_audio = config.effective_job_dir / outcome.job_id / "audio.wav"
@@ -142,7 +146,9 @@ def measure(
             records.append(
                 {
                     "run": index + 1,
-                    "temperature": "cold" if index == 0 else "warm",
+                    "model_state": "cold-child"
+                    if synthetic == "stage-process"
+                    else ("cold" if index == 0 else "warm"),
                     "wall_seconds": wall,
                     "audio_seconds": seconds,
                     "stage_seconds": {s: durations.get(s, UNKNOWN) for s in STAGES},
@@ -177,7 +183,10 @@ def measure(
                     "memory": {
                         "process_tree_peak_working_set_bytes": ram.peak_bytes or UNKNOWN,
                         # Allocator reservation above the run start (cuda/xpu only).
-                        "device_reserved_peak_bytes": gpu.peak_bytes or UNKNOWN,
+                        "parent_device_reserved_peak_bytes": gpu.peak_bytes or UNKNOWN,
+                        "stage_child_device_peak_bytes": "not measured (D1-B)"
+                        if synthetic == "stage-process"
+                        else "n/a (in-process)",
                         "diarization_peak_device_bytes": memory.get("peak_device_bytes") or UNKNOWN,
                         "diarization_peak_device_metric": memory.get("peak_device_metric")
                         or UNKNOWN,

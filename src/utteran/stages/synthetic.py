@@ -82,6 +82,7 @@ def _behave(model: str, cancel: CancelToken | None) -> None:
                 stderr=subprocess.DEVNULL,
             )
             # The working directory is the parent-chosen private stage root.
+            Path("stage.pid").write_text(str(os.getpid()), encoding="ascii")
             Path("descendant.pid").write_text(str(child.pid), encoding="ascii")
         if model == "synthetic-leak":
             return  # completes normally but leaves a live descendant behind

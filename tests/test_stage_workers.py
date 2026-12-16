@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -215,30 +216,118 @@ def test_cancel_cooperative_and_after_grace(tmp_path: Path, model: str) -> None:
     assert time.monotonic() - started < 30
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group reclaim; Windows uses taskkill /T")
+def _alive(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel32.CloseHandle(handle)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    stat = Path(f"/proc/{pid}/stat")
+    if sys.platform == "linux":
+        # A reparented zombie may wait for a reaper that never runs (container PID 1).
+        return stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] not in {"Z", "X"}
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _kill(pid: int) -> None:
+    import signal
+
+    with contextlib.suppress(OSError):
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+
+
+def _all_gone(pids: list[int], timeout: float = 15.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while any(_alive(pid) for pid in pids):
+        if time.monotonic() >= deadline:
+            for pid in pids:
+                _kill(pid)  # leave nothing behind for the next test
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def _pid(root: Path, name: str) -> int:
+    return int((root / name).read_text(encoding="ascii"))
+
+
 def test_timeout_reclaims_descendants(tmp_path: Path) -> None:
     audio = _wav(tmp_path / "a.wav")
     runtime = _runtime(tmp_path, timeout_seconds=4.0)
     with pytest.raises(StageProcessError):
         run_stage(runtime, _asr_request(audio, "synthetic-descendant"))
-    pid = int((runtime.work_root / "descendant.pid").read_text(encoding="ascii"))
-    stat = Path(f"/proc/{pid}/stat")
-    gone = not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] in {"Z", "X"}
-    if sys.platform != "linux":
-        try:
-            os.kill(pid, 0)
-            gone = False
-        except ProcessLookupError:
-            gone = True
-    assert gone
+    assert _all_gone([_pid(runtime.work_root, "descendant.pid")])
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group check")
 def test_completed_child_that_leaves_a_descendant_is_not_success(tmp_path: Path) -> None:
     audio = _wav(tmp_path / "a.wav")
+    runtime = _runtime(tmp_path)
     with pytest.raises(StageProcessError) as caught:
-        run_stage(_runtime(tmp_path), _asr_request(audio, "synthetic-leak"))
+        run_stage(runtime, _asr_request(audio, "synthetic-leak"))
     assert caught.value.code is WorkerErrorCode.WORKER_CRASH
+    assert _all_gone([_pid(runtime.work_root, "descendant.pid")])
+
+
+_PARENT = """
+import sys
+from pathlib import Path
+from utteran.stages.contract import StageRequest
+from utteran.stages.launcher import StageRuntime, run_stage
+
+root, request = Path(sys.argv[1]), StageRequest.model_validate_json(sys.argv[2])
+run_stage(StageRuntime(Path(sys.executable), root, timeout_seconds=300.0, synthetic=True), request)
+"""
+
+
+def test_killed_launcher_takes_the_stage_tree_with_it(tmp_path: Path) -> None:
+    """The launcher's process is force-killed (as B3's supervisor or the OS would do)."""
+    import subprocess
+
+    audio = _wav(tmp_path / "a.wav")
+    root = tmp_path / "stage-root"
+    root.mkdir()
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "parent.py").write_text(_PARENT, encoding="utf-8")
+    request = _asr_request(audio, "synthetic-descendant").model_dump_json()
+    parent = subprocess.Popen(
+        [sys.executable, str(scripts / "parent.py"), str(root), request],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not (root / "descendant.pid").exists():
+            assert parent.poll() is None and time.monotonic() < deadline
+            time.sleep(0.1)
+        time.sleep(0.2)  # both pid files are written before the stage starts waiting
+        stage, descendant = _pid(root, "stage.pid"), _pid(root, "descendant.pid")
+        assert _alive(stage) and _alive(descendant)
+    finally:
+        parent.kill()
+        parent.wait(timeout=10)
+    assert _all_gone([stage, descendant])
+
+
+def test_stage_process_is_refused_inside_a_b3_profile_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UTTERAN_PROFILE", "cpu")
+    audio = _wav(tmp_path / "a.wav")
+    with pytest.raises(StageProcessError) as caught:
+        run_stage(_runtime(tmp_path), _asr_request(audio))
+    assert caught.value.code is WorkerErrorCode.UNSUPPORTED_SETTING
 
 
 def test_child_does_not_touch_parent_state(tmp_path: Path) -> None:
@@ -352,10 +441,16 @@ def test_d0_baseline_records_cold_warm_stage_times(
         source, tmp_path / "experiment", Config(), runs=2, synthetic="stage-process"
     )
     cold, warm = result["runs"]
-    assert (cold["temperature"], warm["temperature"]) == ("cold", "warm")
+    assert (cold["model_state"], warm["model_state"]) == ("cold-child", "cold-child")
     assert cold["executed_stages"] == warm["executed_stages"] == list(tool["STAGES"])
     assert cold["audio_seconds"] == pytest.approx(4.0)
     assert all(isinstance(v, float) for v in cold["stage_rtf"].values())
     assert cold["asr_identity"] == {"backend": "synthetic", "model": "synthetic", "device": "cpu"}
     assert result["conditions"]["asr_backend"] == "synthetic/stage-process"
     assert (tmp_path / "experiment" / "jobs").is_dir()  # dedicated root, not the data root
+    again = tool["measure"](
+        source, tmp_path / "experiment", Config(), runs=2, synthetic="in-process"
+    )
+    assert [r["model_state"] for r in again["runs"]] == ["cold", "warm"]
+    # A reused experiment root still executes every stage (force), never silently resumes.
+    assert all(r["executed_stages"] == list(tool["STAGES"]) for r in again["runs"])

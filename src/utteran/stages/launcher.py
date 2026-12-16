@@ -1,14 +1,22 @@
 """Parent side of the stage IPC: start one stage child, validate, clean up (D1-A).
 
-Success needs all of: hello/accepted/completed in sequence with the request ID, exit
-code 0, protocol EOF (no descendant keeps the pipe), no remaining POSIX group member,
-an unchanged input digest and a payload that validates for the stage. Everything else
-fails closed. A child that cannot be proven gone raises ChildExitUnconfirmedError, which
-the B3 worker already turns into its reserved exit/recovery evidence.
+Success needs all of: hello/accepted/lifecycle/completed in sequence with the request
+ID, exit code 0, protocol EOF (no descendant keeps the pipe), no remaining member of the
+stage tree, an unchanged input digest and a payload that validates for the stage.
+Everything else fails closed. A tree that cannot be proven gone raises
+ChildExitUnconfirmedError, which the B3 worker already turns into its reserved
+exit/recovery evidence.
 
-Ownership: the child is started inside the caller's process tree (a new POSIX session /
-Windows process group, never ``CREATE_BREAKAWAY_FROM_JOB``), so the supervising B3/GUI
-Job Object and process-group cleanup still cover it and anything it starts.
+Ownership of the stage tree (child and everything it starts):
+- Windows: a kill-on-close Job Object per child, assigned before the request is sent
+  (the child starts nothing before it has a request). If the launcher dies, Windows ends
+  the tree; after an exit, ``ActiveProcesses == 0`` proves it is gone.
+- POSIX: a new session, so the launcher can kill and prove the whole group. If the
+  launcher dies (e.g. B3's own process group is SIGKILLed), the child sees EOF on its
+  request pipe and SIGKILLs its own group (runner.control).
+Gate: an outer supervisor (B3 ``worker_client``) cannot yet prove the exit of a POSIX
+stage session itself, so ``run_stage`` refuses to run inside a B3 profile worker until
+D1-B wires the stage tree into that proof.
 """
 
 from __future__ import annotations
@@ -36,6 +44,7 @@ from utteran.errors import (
     ModelNotFoundError,
     VramExhaustedError,
 )
+from utteran.stages import _winjob
 from utteran.stages.contract import (
     EVENT_ADAPTER,
     EVENT_LIMIT,
@@ -142,28 +151,57 @@ def _posix_group_gone(pgid: int) -> bool:
     return True
 
 
-def _terminate(process: subprocess.Popen[bytes]) -> None:
-    """Stop the child and its descendants, or raise ChildExitUnconfirmedError."""
-    if os.name == "nt":
-        if process.poll() is None:
-            with suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.run(
-                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                    timeout=5,
-                )
+class _StageTree:
+    """The stage child and everything it starts; see the module docstring."""
+
+    def __init__(self, process: subprocess.Popen[bytes]) -> None:
+        self.process = process
+        self.job: int | None = None
+        if os.name == "nt":
+            try:
+                self.job = _winjob.create()
+                _winjob.assign(self.job, process)
+            except OSError:
+                # An unowned child is never used: stop it before any request exists.
+                with suppress(OSError):
+                    process.kill()
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=5)
+                self.close()
+                if process.poll() is None:
+                    raise ChildExitUnconfirmedError(
+                        "unowned stage child exit unconfirmed"
+                    ) from None
+                raise StageProcessError(WorkerErrorCode.START_FAILED) from None
+
+    def survivors_after_exit(self) -> bool:
+        """After the direct child exited: does any other member of the tree live?"""
+        if self.job is not None:
+            try:
+                return _winjob.active_processes(self.job) > 0
+            except OSError:
+                return True
+        return not _posix_group_gone(self.process.pid)
+
+    def terminate(self) -> None:
+        """Stop the whole tree, or raise ChildExitUnconfirmedError."""
+        if self.job is not None:
+            try:
+                _winjob.terminate(self.job, 5.0)
+                self.process.wait(timeout=5)
+            except (OSError, TimeoutError, subprocess.TimeoutExpired):
+                raise ChildExitUnconfirmedError("stage tree exit unconfirmed") from None
+            return
+        _terminate_posix(self.process)
+
+    def close(self) -> None:
+        if self.job is not None:
             with suppress(OSError):
-                process.kill()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            raise ChildExitUnconfirmedError("stage child exit unconfirmed") from None
-        # After the direct child is gone, Windows has no per-tree primitive; the
-        # supervising worker's Job Object owns any remaining descendant.
-        return
+                _winjob.close(self.job)
+            self.job = None
+
+
+def _terminate_posix(process: subprocess.Popen[bytes]) -> None:
     sigkill = cast(int, getattr(signal, "SIGKILL", signal.SIGTERM))
     for sig, wait in ((signal.SIGTERM, 2.0), (sigkill, 5.0)):
         if process.poll() is None:
@@ -197,6 +235,9 @@ def run_stage(
     The caller converts/validates the payload for the stage (see ``backends``).
     """
     _check_runtime(runtime)
+    if os.environ.get("UTTERAN_PROFILE"):
+        # Gate (module docstring): not inside a B3 profile worker before D1-B.
+        raise StageProcessError(WorkerErrorCode.UNSUPPORTED_SETTING)
     if cancel is not None:
         cancel.raise_if_cancelled()
     command = [str(runtime.interpreter), "-I", "-m", "utteran.stages.runner", "--protocol", "1"]
@@ -212,6 +253,7 @@ def run_stage(
         )
     except OSError:
         raise StageProcessError(WorkerErrorCode.START_FAILED) from None
+    tree = _StageTree(process)
     assert process.stdin is not None and process.stdout is not None
     stdin, stdout = process.stdin, process.stdout
     records: queue.Queue[object] = queue.Queue()
@@ -333,16 +375,17 @@ def run_stage(
                 failure = WorkerErrorCode.PROCESS_TIMEOUT
     finally:
         outbox.put(None)
-        if process.poll() is not None and os.name != "nt":
+        if process.poll() is not None:
             # Exit alone is not enough: nothing the child started may outlive it.
-            stray_descendants = not _posix_group_gone(process.pid)
+            stray_descendants = tree.survivors_after_exit()
         try:
-            _terminate(process)
+            tree.terminate()
             writer.join(timeout=runtime.exit_grace_seconds)
             reader.join(timeout=runtime.exit_grace_seconds)
             if reader.is_alive():
                 raise ChildExitUnconfirmedError("stage protocol pipe did not close")
         finally:
+            tree.close()
             if not reader.is_alive():
                 with suppress(OSError, ValueError):
                     stdout.close()
