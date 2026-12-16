@@ -1356,6 +1356,7 @@ export const ja = {
   "fs.profile.unsupported": "この画面では選べません",
   "fs.choice.models": "モデル（複数選択可）",
   "fs.choice.downloadOnly": "取得のみ",
+  "fs.choice.modelsLimit": "一度に準備できるモデルは{max}件までです。",
   "fs.choice.primary": "主に使うモデル",
   "fs.choice.diarization": "話者分離",
   "fs.choice.agreement": "Hugging Face でモデルの利用条件に同意済み",
