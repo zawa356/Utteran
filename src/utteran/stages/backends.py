@@ -55,9 +55,9 @@ def _request(
     )
 
 
-def _check_identity(request: StageRequest, backend: str, device: str) -> None:
-    # The child must report exactly the backend and device the parent selected.
-    if backend != request.backend or device != request.device:
+def _check_identity(request: StageRequest, backend: str, model: str, device: str) -> None:
+    # The child must report exactly the backend, model and device the parent selected.
+    if (backend, model, device) != (request.backend, request.model, request.device):
         raise StageProcessError(WorkerErrorCode.ARTIFACT_INVALID)
 
 
@@ -109,7 +109,7 @@ class StageProcessASRBackend(ASRBackend):
             payload = TranscriptionPayload.model_validate(raw)
         except ValueError:
             raise StageProcessError(WorkerErrorCode.ARTIFACT_INVALID) from None
-        _check_identity(request, payload.backend, payload.device)
+        _check_identity(request, payload.backend, payload.model_id, payload.device)
         return TranscriptionResult.from_dict(payload.model_dump(mode="json"))
 
     def unload(self) -> None:
@@ -158,7 +158,7 @@ class StageProcessDiarizationBackend(DiarizationBackend):
             payload = DiarizationPayload.model_validate(raw)
         except ValueError:
             raise StageProcessError(WorkerErrorCode.ARTIFACT_INVALID) from None
-        _check_identity(request, payload.backend, payload.device)
+        _check_identity(request, payload.backend, payload.model_id, payload.device)
         return DiarizationResult.from_dict(payload.model_dump(mode="json"))
 
     def unload(self) -> None:

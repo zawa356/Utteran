@@ -45,6 +45,7 @@ MODELS = frozenset(
         "synthetic-hang",
         "synthetic-stubborn",
         "synthetic-descendant",
+        "synthetic-leak",
     }
 )
 
@@ -67,8 +68,13 @@ def _behave(model: str, cancel: CancelToken | None) -> None:
         os._exit(0)  # exit code 0 without a completed record is still a failure
     elif model == "synthetic-oom":
         raise VramExhaustedError("synthetic OOM")
-    elif model in {"synthetic-hang", "synthetic-stubborn", "synthetic-descendant"}:
-        if model == "synthetic-descendant":
+    elif model in {
+        "synthetic-hang",
+        "synthetic-stubborn",
+        "synthetic-descendant",
+        "synthetic-leak",
+    }:
+        if model in {"synthetic-descendant", "synthetic-leak"}:
             child = subprocess.Popen(
                 [sys.executable, "-c", "import time; time.sleep(120)"],
                 stdin=subprocess.DEVNULL,
@@ -77,6 +83,8 @@ def _behave(model: str, cancel: CancelToken | None) -> None:
             )
             # The working directory is the parent-chosen private stage root.
             Path("descendant.pid").write_text(str(child.pid), encoding="ascii")
+        if model == "synthetic-leak":
+            return  # completes normally but leaves a live descendant behind
         while True:
             if model == "synthetic-hang" and cancel is not None:
                 cancel.raise_if_cancelled()

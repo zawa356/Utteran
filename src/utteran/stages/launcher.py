@@ -46,6 +46,7 @@ from utteran.stages.contract import (
     StageCompleted,
     StageError,
     StageHello,
+    StageLifecycle,
     StageProgress,
     StageRequest,
 )
@@ -93,8 +94,6 @@ def file_sha256(path: Path) -> str:
 
 def _environment(runtime: StageRuntime) -> dict[str, str]:
     env = {key: os.environ[key] for key in _ENV_ALLOWLIST if key in os.environ}
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
     if runtime.synthetic:
         env[SYNTHETIC_ENV] = "1"
     return env
@@ -126,15 +125,20 @@ def _posix_group_gone(pgid: int) -> bool:
     if sys.platform != "linux":
         return False
     # Exited members may wait for a reaper that never runs (a container's PID 1).
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdecimal():
-            continue
-        try:
-            state, _, group, *_ = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-        except (OSError, IndexError, ValueError):
-            continue
-        if group == str(pgid) and state not in {"Z", "X"}:
-            return False
+    try:
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdecimal():
+                continue
+            try:
+                state, _, group, *_ = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            except (FileNotFoundError, ProcessLookupError):
+                continue  # exited while scanning
+            except (OSError, IndexError, ValueError):
+                return False  # unreadable (e.g. hidepid): no proof
+            if group == str(pgid) and state not in {"Z", "X"}:
+                return False
+    except OSError:
+        return False
     return True
 
 
@@ -163,7 +167,7 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
     sigkill = cast(int, getattr(signal, "SIGKILL", signal.SIGTERM))
     for sig, wait in ((signal.SIGTERM, 2.0), (sigkill, 5.0)):
         if process.poll() is None:
-            with suppress(ProcessLookupError):
+            with suppress(OSError):
                 _killpg(process.pid, sig)
             with suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=wait)
@@ -171,7 +175,7 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
         raise ChildExitUnconfirmedError("stage child exit unconfirmed")
     deadline = time.monotonic() + 5.0
     while not _posix_group_gone(process.pid):
-        with suppress(ProcessLookupError):
+        with suppress(OSError):
             _killpg(process.pid, sigkill)
         if time.monotonic() >= deadline:
             raise ChildExitUnconfirmedError("stage descendants exit unconfirmed")
@@ -224,16 +228,35 @@ def run_stage(
             # full pipe; the first protocol error already decided the outcome.
             while stdout.read(65536):
                 pass
-        except (OSError, ValueError):
+        except BaseException:
             records.put(ProtocolError(WorkerErrorCode.UNEXPECTED_EOF))
-        records.put(_EOF)
+        finally:
+            records.put(_EOF)
+
+    # Writes happen on their own thread: a child that stops reading can fill the pipe,
+    # and a blocked write must not stall the timeout/cancel loop (stopping the child
+    # breaks the pipe and ends the writer).
+    outbox: queue.Queue[bytes | None] = queue.Queue()
+    write_failed = threading.Event()
+
+    def write() -> None:
+        try:
+            while (data := outbox.get()) is not None:
+                stdin.write(data)
+                stdin.flush()
+        except BaseException:
+            write_failed.set()
+        finally:
+            with suppress(OSError, ValueError):
+                stdin.close()
 
     reader = threading.Thread(target=read, daemon=True, name="stage-reader")
+    writer = threading.Thread(target=write, daemon=True, name="stage-writer")
     reader.start()
+    writer.start()
 
     def send(message: StageRequest | StageCancel) -> None:
-        stdin.write(encode_record(message, REQUEST_LIMIT))
-        stdin.flush()
+        outbox.put(encode_record(message, REQUEST_LIMIT))
 
     failure: WorkerErrorCode | None = None
     completed: StageCompleted | None = None
@@ -241,13 +264,14 @@ def run_stage(
     cancel_sent: float | None = None
     deadline = time.monotonic() + runtime.timeout_seconds
     expected = 0
+    phases: list[str] = []
+    stray_descendants = False
     try:
         while failure is None and completed is None and child_error is None:
             now = time.monotonic()
             if cancel is not None and cancel.is_cancelled and cancel_sent is None:
                 cancel_sent = now
-                with suppress(OSError, ValueError):
-                    send(StageCancel(request_id=request.request_id))
+                send(StageCancel(request_id=request.request_id))
             if cancel_sent is not None and now >= cancel_sent + runtime.cancel_grace_seconds:
                 failure = WorkerErrorCode.CANCELLED
                 break
@@ -280,10 +304,7 @@ def run_stage(
                 if not isinstance(event, StageHello) or request.stage not in event.stages:
                     failure = WorkerErrorCode.PROTOCOL_MISMATCH
                     break
-                try:
-                    send(request)
-                except (OSError, ValueError):
-                    failure = WorkerErrorCode.WORKER_CRASH
+                send(request)
                 continue
             if (event.sequence == 1 and not isinstance(event, StageAccepted | StageError)) or (
                 isinstance(event, StageHello | StageAccepted) and event.sequence != 1
@@ -291,7 +312,12 @@ def run_stage(
                 failure = WorkerErrorCode.INVALID_SEQUENCE
             elif isinstance(event, StageError):
                 child_error = event.code
+            elif isinstance(event, StageLifecycle):
+                phases.append(event.phase)
             elif isinstance(event, StageCompleted):
+                # The child must have loaded, run and released the model first.
+                if phases != ["loading", "running", "unloading", "unloaded"]:
+                    failure = WorkerErrorCode.INVALID_SEQUENCE
                 completed = event
             elif (
                 isinstance(event, StageProgress)
@@ -306,10 +332,13 @@ def run_stage(
             if process.poll() is None:
                 failure = WorkerErrorCode.PROCESS_TIMEOUT
     finally:
-        with suppress(OSError, ValueError):
-            stdin.close()
+        outbox.put(None)
+        if process.poll() is not None and os.name != "nt":
+            # Exit alone is not enough: nothing the child started may outlive it.
+            stray_descendants = not _posix_group_gone(process.pid)
         try:
             _terminate(process)
+            writer.join(timeout=runtime.exit_grace_seconds)
             reader.join(timeout=runtime.exit_grace_seconds)
             if reader.is_alive():
                 raise ChildExitUnconfirmedError("stage protocol pipe did not close")
@@ -322,6 +351,8 @@ def run_stage(
         leftovers.append(records.get_nowait())
     if failure is None and any(item is not _EOF for item in leftovers):
         failure = WorkerErrorCode.INVALID_SEQUENCE  # records after the terminal one
+    if failure is None and (stray_descendants or write_failed.is_set()):
+        failure = WorkerErrorCode.WORKER_CRASH
 
     if (cancel is not None and cancel.is_cancelled) or WorkerErrorCode.CANCELLED in {
         failure,
@@ -338,6 +369,10 @@ def run_stage(
         raise StageProcessError(child_error)
     if completed is None or process.returncode != 0:
         raise StageProcessError(WorkerErrorCode.WORKER_CRASH)
-    if file_sha256(Path(request.audio_path)) != request.audio_sha256:
+    try:
+        unchanged = file_sha256(Path(request.audio_path)) == request.audio_sha256
+    except OSError:
+        unchanged = False
+    if not unchanged:
         raise StageProcessError(WorkerErrorCode.ARTIFACT_INVALID)  # input is read-only
     return completed.result

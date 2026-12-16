@@ -34,7 +34,7 @@ uv run python tools/d0_baseline.py --input tests/fixtures/benchmark/japanese_ref
   job・manifest・control DB・calibrationを開かない。
 - `utteran.stages.launcher.run_stage`（親）: 明示interpreterと親所有のwork root（cwd）で起動、環境変数はallowlist
   （UTTERAN_*・token類なし）。新POSIX session / Windows process groupで起動し、Job Objectから逃がさない。成功条件は
-  順序・ID一致のcompleted、exit 0、protocol EOF、POSIX group残存なし、入力digest不変、payload検証の全部。exit codeだけでは
+  順序・ID一致かつloading→running→unloading→unloaded後のcompleted、backend/model/device一致、exit 0、protocol EOF、POSIX group残存なし、入力digest不変、payload検証の全部。exit codeだけでは
   成功にしない。timeout/取消（cancel record → grace後にtree停止）/異常終了/不正結果/stdout混入はfail closed、
   停止を確認できなければ `ChildExitUnconfirmedError`（B3の予約exit証拠へ）。OOMは `VramExhaustedError` に戻し既存のauto-only CPU再試行を保つ。
 - `utteran.stages.backends`: `StageProcessASRBackend`/`StageProcessDiarizationBackend` は既存backend interfaceの実装で、
@@ -50,7 +50,7 @@ uv run python tools/d0_baseline.py --input tests/fixtures/benchmark/japanese_ref
 - B3 worker（`worker_runtime.execute`）からの利用、進捗のB3 progressへの写像、diagnosticsのstage outcome記録は未接続。
 - proxyの `name` は `stage-process`。`_asr_options` のwhisper.cpp専用word timestamps判定は親configの値で決まるため、
   D1-Bで子backend名に合わせる。
-- Windowsでは直下の子終了後に孫を列挙できない（taskkill /Tは生存中のみ）。外側のJob Objectが所有する前提。POSIXの孫回収のみ試験済み。
+- Windowsでは直下の子終了後に孫を列挙できない（taskkill /Tは生存中のみ）。外側のJob Objectが所有する前提。POSIXの孫回収（timeout時の回収、正常終了でも孫が残れば失敗）のみ試験済み。
 - 計測: 2026-12-16、Linux 4 vCPU（コンテナ）、`japanese_reference.wav` 25.8秒。合成in-process cold 0.32秒、stage-process
   cold 0.73秒（stage子1個あたり約0.27秒の起動・検証overhead）。faster-whisper `tiny` int8 CPU: cold 4.0秒（RTF 0.155）、
   warm 2.4秒（RTF 0.094）、process tree peak 約0.37GB。CUDA/Intel XPU/話者分離実モデル: NOT_RUN。

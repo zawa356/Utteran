@@ -233,6 +233,14 @@ def test_timeout_reclaims_descendants(tmp_path: Path) -> None:
     assert gone
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group check")
+def test_completed_child_that_leaves_a_descendant_is_not_success(tmp_path: Path) -> None:
+    audio = _wav(tmp_path / "a.wav")
+    with pytest.raises(StageProcessError) as caught:
+        run_stage(_runtime(tmp_path), _asr_request(audio, "synthetic-leak"))
+    assert caught.value.code is WorkerErrorCode.WORKER_CRASH
+
+
 def test_child_does_not_touch_parent_state(tmp_path: Path) -> None:
     audio = _wav(tmp_path / "a.wav")
     state = tmp_path / "jobs"
