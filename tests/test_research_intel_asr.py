@@ -33,6 +33,11 @@ word_metrics = _metrics.word_metrics
 build_command = _probe.build_command
 parse_timings = _probe.parse_timings
 words_from_full_json = _probe.words_from_full_json
+RunOutcome = _probe.RunOutcome
+evaluate_runs = _probe.evaluate_runs
+execution_evidence = _probe.execution_evidence
+read_output_json = _probe.read_output_json
+summarize = _metrics.summarize
 
 
 def _chars(text: str, start: float, step: float) -> list[Any]:
@@ -155,3 +160,56 @@ def test_dtw_only_words_ignore_token_offsets() -> None:
 
     assert [word["start"] for word in product] == pytest.approx([0.0, 0.1])
     assert [word["start"] for word in dtw_only] == pytest.approx([0.5, 0.8])
+
+
+def _outcome(code: int, problem: str | None = None) -> Any:
+    data: dict[str, Any] | None = None if problem else {"transcription": []}
+    return RunOutcome(code, "", 1.0, None, data, problem)
+
+
+def test_any_failed_run_invalidates_the_mode_including_signal_deaths() -> None:
+    assert evaluate_runs([_outcome(0), _outcome(0)]) == []
+    # max() of [0, -11] is 0: a POSIX signal death must still be caught.
+    assert evaluate_runs([_outcome(0), _outcome(-11)]) == ["run2:exit_code=-11"]
+    assert evaluate_runs([_outcome(0, "missing_json")]) == ["run1:missing_json"]
+    assert evaluate_runs([]) == ["no_runs"]
+
+
+def test_each_run_output_is_read_fresh_and_strictly(tmp_path: Path) -> None:
+    assert read_output_json(tmp_path / "out.json") == (None, "missing_json")
+    (tmp_path / "bad.json").write_text("{", encoding="utf-8")
+    assert read_output_json(tmp_path / "bad.json") == (None, "invalid_json")
+    (tmp_path / "ok.json").write_text('{"transcription": []}', encoding="utf-8")
+    assert read_output_json(tmp_path / "ok.json") == ({"transcription": []}, None)
+
+
+def test_invalid_results_contribute_no_quality_or_speed() -> None:
+    result = {
+        "valid": False,
+        "problems": ["run1:exit_code=1"],
+        "rtf": 0.1,
+        "text": "x",
+        "words": [{"start": 0.0, "end": 1.0, "text": "x"}],
+    }
+    summary = summarize(result, reference="x")
+
+    assert summary["valid"] is False
+    assert summary["problems"] == ["run1:exit_code=1"]
+    assert "cer" not in summary and "rtf" not in summary and "word_count" not in summary
+    # Results without an explicit valid flag are not trusted either.
+    assert summarize({"text": "x", "words": []})["valid"] is False
+
+
+def test_execution_evidence_is_unknown_unless_the_run_proves_it() -> None:
+    assert execution_evidence("") == {
+        "gpu_backend": "unknown",
+        "vulkan_device0": None,
+        "openvino_encoder_loaded": "unknown",
+    }
+    stderr = (
+        "ggml_vulkan: 0 = Example GPU (driver) | uma: 1\n"
+        "whisper_backend_init_gpu: using Vulkan0 backend\n"
+    )
+    evidence = execution_evidence(stderr)
+    assert evidence["gpu_backend"] == "Vulkan0"
+    assert evidence["vulkan_device0"] == "Example GPU"

@@ -68,10 +68,12 @@ Arc 140T（Arrow Lake-H、Xe-LPG Plus、XMXあり）の共有メモリについ�
 
 | ファイル | 内容 |
 |---|---|
-| `whisper_cpp_probe.py` | 任意のwhisper-cli（CPU/Vulkan/SYCL/OpenVINO）を `fa` / `nofa` / `dtw` / `dtw_fa` で実行します。wall time（中央値）、`whisper_print_timings`、peak RSS（POSIX）、FA/DTWの実効状態を記録し、製品の変換関数と「DTW時刻のみ」の両方でwordを作ります |
-| `genai_probe.py` | 製品と同じ引数でOpenVINO GenAI WhisperPipelineを実行し、words/chunks・時間・device一覧を記録します。隔離したvenvで `python -I` で実行します |
-| `timestamp_metrics.py` | word粒度、単調性、重なり、長wordの数、CER、話者境界をまたぐwordの割合（`--turns` または合成の交代 `--alternate-every`）を計算します。本文は出力しません |
-| `results/cpu-2026-12-16.json` | 今回の実測（本文やword文字列は含みません） |
+| `whisper_cpp_probe.py` | 任意のwhisper-cli（CPU/Vulkan/SYCL/OpenVINO）を `fa` / `nofa` / `dtw` / `dtw_fa` で実行します。wall time（中央値）、`whisper_print_timings`、peak RSS（POSIX）、FA/DTWの実効状態を記録し、製品の変換関数と「DTW時刻のみ」の両方でwordを作ります。反復ごとに別の出力先を使います。すべての反復が終了コード0で、かつ新しい正しいJSONを書いたときだけ `valid: true` になり、それ以外は比較値をnullにして非0で終了します。実行deviceは `execution_evidence`（stderrに出たbackend名やVulkan device 0の名前、OpenVINO encoderの読込）で示し、証明できない場合は `unknown` です |
+| `genai_probe.py` | 製品と同じ引数でOpenVINO GenAI WhisperPipelineを実行し、words/chunks・時間を記録します。`device_requested` は指定値、`devices_enumerated` は利用可能deviceの列挙で、どちらも実行deviceの証明ではありません。GenAIは実行deviceの証拠を出さないため、`device_executed` は常に `unknown` です。例外が起きたときは結果を書かずに非0で終了します。隔離したvenvで `python -I` で実行します |
+| `timestamp_metrics.py` | word粒度、単調性、重なり、長wordの数、CER、話者境界をまたぐwordの割合（`--turns` または合成の交代 `--alternate-every`）を計算します。`valid: true` でない結果は指標を出さずに一覧だけ示し、非0で終了します。本文は出力しません |
+| `results/cpu-2026-12-16.json` | 今回の実測のcontent-freeな集計です（本文やword文字列は含みません）。`label` は実行者が付けた名前で、実行deviceの証拠ではありません（今回の実行deviceは未記録のためunknown）。初版のprobeで測ったため、反復ごとの終了コードは検証していません（注記を参照、再計測はしていません） |
+
+**取り扱い**: probeが書くJSON（`whispercpp-*.json`、`genai-*.json`）には認識本文とword文字列が入ります。ローカル専用とし、commitや共有はしないでください。共有するのは `timestamp_metrics.py` の集計（content-free）だけです。
 | `tests/test_research_intel_asr.py` | モデル・GPU不要のunit test |
 
 ## 4. 再現手順
@@ -108,9 +110,9 @@ uv run python tools/research/intel_asr/timestamp_metrics.py \
 Windows（Arc 140T）で実機確認するときの追加手順:
 `vulkaninfo --summary` と、whisper-cliのstderrに出る `ggml_vulkan: 0 = ... | uma: 1 | ... | matrix cores: ...` を記録し、Intel FAが選ばれたかどうかを `GGML_VK_PERF_LOGGER=1` で確認します。
 SYCLは `sycl-ls`、`GGML_SYCL_DEVICE`、`test-backend-ops -b SYCL0 -o FLASH_ATTN_EXT` で、FA/CONV/IM2COLの対応を先に確かめます。
-OpenVINOは `devices_reported`（FULL_DEVICE_NAME）で実際のdeviceを確認します。
+実行deviceの表記は次のとおり揃えます。`label` と `device_requested` は指定値、`devices_enumerated` は列挙、`execution_evidence` はwhisper.cppのstderrが示した実行の証拠です。GenAIの実行deviceはこのPoCでは証明できないため `unknown` とし、必要ならIntel GPU使用率など外部の観測を別に記録します。
 peak memoryはWindowsでは取得できない（`null`）ため、Task ManagerのGPU共有メモリ表示かPresentMon等で別途記録してください。
-#13の長尺fixtureができたら、同じ3つのコマンドを `--audio` だけ差し替えて実行します。
+#13の長尺fixtureに切り替えるときは、`--audio` と一緒に `--reference`（正解文）と `--turns`（話者timeline）も同じfixtureのものへ差し替えます。音声だけを差し替えて、別のfixtureの正解文や話者timelineと比べてはいけません。
 
 ## 5. NOT_RUN（未実行）
 

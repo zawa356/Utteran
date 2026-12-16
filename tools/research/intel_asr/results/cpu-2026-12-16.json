@@ -20,7 +20,7 @@
   "2026.2.1.0": "= current uv.lock",
   "2026.5.1.0": "latest release (2026-11-25)"
  },
- "note": "Text and word strings are not stored. CPU numbers do not predict Intel GPU/NPU performance.",
+ "note": "Text and word strings are not stored. CPU numbers do not predict Intel GPU/NPU performance. \"label\" is the name chosen when running (not execution evidence); execution-device evidence was not recorded for these runs and is unknown. These runs used the first probe version, which recorded max(exit code)=0 over repeats and read JSON from the last repeat only, so a crash in an earlier repeat cannot be ruled out. The probe now validates every repeat; these values were not re-measured.",
  "product_words_identical_with_and_without_dtw": {
   "v1.9.2/tiny": true,
   "v1.9.2/base": true,
@@ -34,7 +34,6 @@
    "file": "genai-2026.2.1.0-base.json",
    "engine_version": "2026.2.1.0-3123-7dea0459b2a",
    "model": "ov-base",
-   "device": "CPU",
    "variant": null,
    "load_s": 0.632,
    "infer_s": 2.577,
@@ -55,13 +54,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 2,
-   "straddle_ratio": 1.0
+   "straddle_ratio": 1.0,
+   "label": "CPU"
   },
   {
    "file": "genai-2026.2.1.0-tiny.json",
    "engine_version": "2026.2.1.0-3123-7dea0459b2a",
    "model": "ov-tiny",
-   "device": "CPU",
    "variant": null,
    "load_s": 0.71,
    "infer_s": 1.552,
@@ -82,13 +81,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 1,
-   "straddle_ratio": 1.0
+   "straddle_ratio": 1.0,
+   "label": "CPU"
   },
   {
    "file": "genai-2026.5.1.0-base.json",
    "engine_version": "2026.5.1.0-3735-bda821b6f4f",
    "model": "ov-base",
-   "device": "CPU",
    "variant": null,
    "load_s": 0.422,
    "infer_s": 1.714,
@@ -109,13 +108,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 13,
-   "straddle_ratio": 0.1287
+   "straddle_ratio": 0.1287,
+   "label": "CPU"
   },
   {
    "file": "genai-2026.5.1.0-tiny.json",
    "engine_version": "2026.5.1.0-3735-bda821b6f4f",
    "model": "ov-tiny",
-   "device": "CPU",
    "variant": null,
    "load_s": 0.606,
    "infer_s": 0.963,
@@ -136,13 +135,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 9,
-   "straddle_ratio": 0.0865
+   "straddle_ratio": 0.0865,
+   "label": "CPU"
   },
   {
    "file": "whispercpp-cpu-master-ggml-base-dtw.json",
    "engine_version": "cpu-master",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "dtw",
    "load_s": 0.111,
    "infer_s": 4.054,
@@ -163,13 +162,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 16,
-   "straddle_ratio": 0.1311
+   "straddle_ratio": 0.1311,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-master-ggml-base-dtw_fa.json",
    "engine_version": "cpu-master",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "dtw_fa",
    "load_s": 0.113,
    "infer_s": 3.218,
@@ -190,13 +189,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 16,
-   "straddle_ratio": 0.1311
+   "straddle_ratio": 0.1311,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-master-ggml-base-fa.json",
    "engine_version": "cpu-master",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "fa",
    "load_s": 0.117,
    "infer_s": 3.125,
@@ -217,13 +216,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 16,
-   "straddle_ratio": 0.1311
+   "straddle_ratio": 0.1311,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-master-ggml-base-nofa.json",
    "engine_version": "cpu-master",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "nofa",
    "load_s": 0.101,
    "infer_s": 3.774,
@@ -244,13 +243,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 16,
-   "straddle_ratio": 0.1311
+   "straddle_ratio": 0.1311,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-master-ggml-tiny-dtw.json",
    "engine_version": "cpu-master",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "dtw",
    "load_s": 0.074,
    "infer_s": 2.423,
@@ -271,13 +270,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-master-ggml-tiny-dtw_fa.json",
    "engine_version": "cpu-master",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "dtw_fa",
    "load_s": 0.064,
    "infer_s": 1.916,
@@ -298,13 +297,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-master-ggml-tiny-fa.json",
    "engine_version": "cpu-master",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "fa",
    "load_s": 0.071,
    "infer_s": 1.788,
@@ -325,13 +324,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-master-ggml-tiny-nofa.json",
    "engine_version": "cpu-master",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "nofa",
    "load_s": 0.07,
    "infer_s": 1.975,
@@ -352,13 +351,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.2-ggml-base-dtw.json",
    "engine_version": "cpu-v1.9.2",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "dtw",
    "load_s": 0.108,
    "infer_s": 7.335,
@@ -379,13 +378,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 16,
-   "straddle_ratio": 0.1311
+   "straddle_ratio": 0.1311,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.2-ggml-base-dtw_fa.json",
    "engine_version": "cpu-v1.9.2",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "dtw_fa",
    "load_s": 0.097,
    "infer_s": 4.845,
@@ -406,13 +405,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 18,
-   "straddle_ratio": 0.1475
+   "straddle_ratio": 0.1475,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.2-ggml-base-fa.json",
    "engine_version": "cpu-v1.9.2",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "fa",
    "load_s": 0.141,
    "infer_s": 5.027,
@@ -433,13 +432,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 18,
-   "straddle_ratio": 0.1475
+   "straddle_ratio": 0.1475,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.2-ggml-base-nofa.json",
    "engine_version": "cpu-v1.9.2",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "nofa",
    "load_s": 0.146,
    "infer_s": 7.191,
@@ -460,13 +459,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 16,
-   "straddle_ratio": 0.1311
+   "straddle_ratio": 0.1311,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.2-ggml-tiny-dtw.json",
    "engine_version": "cpu-v1.9.2",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "dtw",
    "load_s": 0.095,
    "infer_s": 5.427,
@@ -487,13 +486,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.2-ggml-tiny-dtw_fa.json",
    "engine_version": "cpu-v1.9.2",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "dtw_fa",
    "load_s": 0.097,
    "infer_s": 3.882,
@@ -514,13 +513,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1371
+   "straddle_ratio": 0.1371,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.2-ggml-tiny-fa.json",
    "engine_version": "cpu-v1.9.2",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "fa",
    "load_s": 0.082,
    "infer_s": 2.823,
@@ -541,13 +540,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1371
+   "straddle_ratio": 0.1371,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.2-ggml-tiny-nofa.json",
    "engine_version": "cpu-v1.9.2",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "nofa",
    "load_s": 0.071,
    "infer_s": 3.885,
@@ -568,13 +567,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.6p-ggml-base-dtw.json",
    "engine_version": "cpu-v1.9.6p",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "dtw",
    "load_s": 0.094,
    "infer_s": 3.563,
@@ -595,13 +594,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 16,
-   "straddle_ratio": 0.1311
+   "straddle_ratio": 0.1311,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.6p-ggml-base-dtw_fa.json",
    "engine_version": "cpu-v1.9.6p",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "dtw_fa",
    "load_s": 0.131,
    "infer_s": 4.248,
@@ -622,13 +621,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 16,
-   "straddle_ratio": 0.1311
+   "straddle_ratio": 0.1311,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.6p-ggml-base-fa.json",
    "engine_version": "cpu-v1.9.6p",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "fa",
    "load_s": 0.119,
    "infer_s": 3.159,
@@ -649,13 +648,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 16,
-   "straddle_ratio": 0.1311
+   "straddle_ratio": 0.1311,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.6p-ggml-base-nofa.json",
    "engine_version": "cpu-v1.9.6p",
    "model": "ggml-base.bin",
-   "device": "cpu",
    "variant": "nofa",
    "load_s": 0.108,
    "infer_s": 3.404,
@@ -676,13 +675,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 16,
-   "straddle_ratio": 0.1311
+   "straddle_ratio": 0.1311,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.6p-ggml-tiny-dtw.json",
    "engine_version": "cpu-v1.9.6p",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "dtw",
    "load_s": 0.068,
    "infer_s": 2.166,
@@ -703,13 +702,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.6p-ggml-tiny-dtw_fa.json",
    "engine_version": "cpu-v1.9.6p",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "dtw_fa",
    "load_s": 0.071,
    "infer_s": 1.722,
@@ -730,13 +729,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.6p-ggml-tiny-fa.json",
    "engine_version": "cpu-v1.9.6p",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "fa",
    "load_s": 0.069,
    "infer_s": 1.725,
@@ -757,13 +756,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "cpu"
   },
   {
    "file": "whispercpp-cpu-v1.9.6p-ggml-tiny-nofa.json",
    "engine_version": "cpu-v1.9.6p",
    "model": "ggml-tiny.bin",
-   "device": "cpu",
    "variant": "nofa",
    "load_s": 0.085,
    "infer_s": 2.036,
@@ -784,7 +783,8 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "cpu"
   }
  ],
  "en": [
@@ -792,7 +792,6 @@
    "file": "en-genai-2026.2.1.0-base.json",
    "engine_version": "2026.2.1.0-3123-7dea0459b2a",
    "model": "ov-base",
-   "device": "CPU",
    "variant": null,
    "load_s": 0.544,
    "infer_s": 0.434,
@@ -812,13 +811,13 @@
    "monotonic": true,
    "speaker_changes": 7,
    "words_straddling_change": 4,
-   "straddle_ratio": 0.1818
+   "straddle_ratio": 0.1818,
+   "label": "CPU"
   },
   {
    "file": "en-genai-2026.5.1.0-base.json",
    "engine_version": "2026.5.1.0-3735-bda821b6f4f",
    "model": "ov-base",
-   "device": "CPU",
    "variant": null,
    "load_s": 0.487,
    "infer_s": 0.441,
@@ -838,13 +837,13 @@
    "monotonic": true,
    "speaker_changes": 7,
    "words_straddling_change": 4,
-   "straddle_ratio": 0.1818
+   "straddle_ratio": 0.1818,
+   "label": "CPU"
   },
   {
    "file": "whispercpp-en-cpu-master-ggml-base-dtw.json",
    "engine_version": "en-cpu-master",
    "model": "ggml-base.bin",
-   "device": "en",
    "variant": "dtw",
    "load_s": 0.122,
    "infer_s": 1.577,
@@ -864,13 +863,13 @@
    "monotonic": true,
    "speaker_changes": 7,
    "words_straddling_change": 7,
-   "straddle_ratio": 0.3182
+   "straddle_ratio": 0.3182,
+   "label": "en"
   },
   {
    "file": "whispercpp-en-cpu-master-ggml-base-fa.json",
    "engine_version": "en-cpu-master",
    "model": "ggml-base.bin",
-   "device": "en",
    "variant": "fa",
    "load_s": 0.142,
    "infer_s": 1.232,
@@ -890,7 +889,8 @@
    "monotonic": true,
    "speaker_changes": 7,
    "words_straddling_change": 7,
-   "straddle_ratio": 0.3182
+   "straddle_ratio": 0.3182,
+   "label": "en"
   }
  ],
  "vulkan_functional": [
@@ -898,7 +898,6 @@
    "file": "whispercpp-lavapipe-v1.9.6p-ggml-tiny-dtw.json",
    "engine_version": "lavapipe-v1.9.6p",
    "model": "ggml-tiny.bin",
-   "device": "lavapipe",
    "variant": "dtw",
    "load_s": 0.097,
    "infer_s": 34.428,
@@ -919,13 +918,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "lavapipe"
   },
   {
    "file": "whispercpp-lavapipe-v1.9.6p-ggml-tiny-dtw_fa.json",
    "engine_version": "lavapipe-v1.9.6p",
    "model": "ggml-tiny.bin",
-   "device": "lavapipe",
    "variant": "dtw_fa",
    "load_s": 0.11,
    "infer_s": 18.065,
@@ -946,13 +945,13 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "lavapipe"
   },
   {
    "file": "whispercpp-lavapipe-v1.9.6p-ggml-tiny-fa.json",
    "engine_version": "lavapipe-v1.9.6p",
    "model": "ggml-tiny.bin",
-   "device": "lavapipe",
    "variant": "fa",
    "load_s": 0.099,
    "infer_s": 24.24,
@@ -973,7 +972,8 @@
    "monotonic": true,
    "speaker_changes": 17,
    "words_straddling_change": 17,
-   "straddle_ratio": 0.1393
+   "straddle_ratio": 0.1393,
+   "label": "lavapipe"
   }
  ],
  "whisper_cpp_interleaved_rerun_base": [

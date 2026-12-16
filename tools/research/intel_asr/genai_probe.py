@@ -11,7 +11,10 @@ OpenVINO GenAI version under test (never the product profile venv), e.g.::
 
 It mirrors the product call (``word_timestamps=True`` at construction, ``return_timestamps`` and
 ``word_timestamps`` at generate, ``STATIC_PIPELINE`` on NPU) and writes words/chunks, timings and
-the reported device list to ``--out``. Nothing is printed except a content-free summary.
+the enumerated device list to ``--out``. ``device_executed`` stays ``unknown``: the enumeration
+does not prove the execution device. Any exception exits non-zero without writing a result.
+The result JSON contains recognized text and words: keep it local, share only the content-free
+summary from ``timestamp_metrics.py``. Nothing is printed except a content-free summary.
 """
 
 from __future__ import annotations
@@ -96,11 +99,17 @@ def main(argv: list[str] | None = None) -> int:
     ]
     payload = {
         "engine": "openvino-genai",
+        "valid": True,  # written only after generate() returned
+        "problems": [],
         "engine_version": openvino_genai.__version__,
         "openvino_version": ov.__version__,
         "model": args.model.name,
-        "device": args.device.upper(),
-        "devices_reported": devices,
+        "label": args.device.upper(),
+        "device_requested": args.device.upper(),
+        # Enumeration only: OpenVINO lists available devices, which does not prove where the
+        # pipeline ran. GenAI exposes no execution-device evidence, so it stays unknown.
+        "devices_enumerated": devices,
+        "device_executed": "unknown",
         "platform": platform.platform(),
         "language": args.language,
         "word_timestamps": word_timestamps,
@@ -118,7 +127,15 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(
             {
                 key: payload[key]
-                for key in ("engine_version", "device", "load_s", "infer_s", "rtf", "peak_rss_mb")
+                for key in (
+                    "engine_version",
+                    "device_requested",
+                    "device_executed",
+                    "load_s",
+                    "infer_s",
+                    "rtf",
+                    "peak_rss_mb",
+                )
             }
             | {"words": len(words), "chunks": len(chunks)}
         )

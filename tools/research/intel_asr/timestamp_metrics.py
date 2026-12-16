@@ -2,7 +2,11 @@
 
 Research-only: not imported by the product. Inputs are probe result JSON files written by
 ``whisper_cpp_probe.py`` / ``genai_probe.py`` (``{"words": [{"start", "end", "text"}...]}``).
-Only counts, lengths and times are reported; recognized text is never printed.
+Only counts, lengths and times are reported; recognized text is never printed, so this summary
+is the only output meant for sharing (the probe JSON files themselves stay local). A result is
+used only when it says ``"valid": true``; anything else is listed without metrics and the command
+exits non-zero. When switching to another fixture (e.g. #13), change ``--reference`` / ``--turns``
+together with the audio: never compare against the reference or turns of a different fixture.
 """
 
 from __future__ import annotations
@@ -123,11 +127,19 @@ def summarize(
     turns: Sequence[Turn] | None = None,
     reference: str | None = None,
 ) -> dict[str, Any]:
-    words = words_from_json(result.get("words", []))
     summary: dict[str, Any] = {
         key: result.get(key)
-        for key in ("engine", "engine_version", "model", "device", "variant", "language")
+        for key in ("engine", "engine_version", "label", "model", "variant", "language")
     }
+    summary["execution_evidence"] = result.get("execution_evidence") or {
+        "device_executed": result.get("device_executed", "unknown")
+    }
+    summary["valid"] = result.get("valid") is True
+    if not summary["valid"]:
+        # A failed or unvalidated run never contributes CER, speed or timestamp quality.
+        summary["problems"] = result.get("problems") or ["not_validated"]
+        return summary
+    words = words_from_json(result.get("words", []))
     summary.update({key: result.get(key) for key in ("load_s", "infer_s", "rtf", "peak_rss_mb")})
     if reference is not None:
         from utteran.benchmark import character_error_rate
@@ -163,7 +175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             result_turns = alternating_turns(duration, args.alternate_every)
         rows.append({"file": path.name, **summarize(result, result_turns, reference)})
     print(json.dumps(rows, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if all(row["valid"] for row in rows) else 1
 
 
 if __name__ == "__main__":
