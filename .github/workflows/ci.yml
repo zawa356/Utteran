@@ -198,7 +198,8 @@ jobs:
             @{ File = 'run.ps1'; Args = @('-Profile', 'cpu', '--help'); Stdin = $null; Exit = @(1); Expect = 'win-cpu' },
             @{ File = 'start.ps1'; Args = @(); Stdin = '0'; Exit = @(0); Expect = $null },
             @{ File = 'launch-python.ps1'; Args = @('-CheckOnly'); Stdin = $null; Exit = @(0, 1); Expect = 'utteran' },
-            @{ File = 'scripts/reset-env.ps1'; Args = @('-WhatIf'); Stdin = $null; Exit = @(0); Expect = 'openvino-genai-compiled' }
+            @{ File = 'scripts/reset-env.ps1'; Args = @('-WhatIf'); Stdin = $null; Exit = @(0); Expect = 'openvino-genai-compiled' },
+            @{ File = 'tools/generate_benchmark_corpus_fixture.ps1'; Args = @('-ListVoices'); Stdin = $null; Exit = @(0); Expect = $null }
           )
           $failed = $false
           $classified = @($parseOnly.Keys) + @($startup | ForEach-Object { $_.File })
