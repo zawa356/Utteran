@@ -162,17 +162,21 @@ export async function openRunRecords(page: Page): Promise<void> {
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
 }
 
-/** UI-3 #96: Normal keeps Preset/Policy and the environment folded (open when a start needs them). */
+/**
+ * #100 UX-034: Normal opens the Preset/Policy library only on request — from the card's short
+ * "cannot start" reason, or from the Preset line inside "詳細" while the pair is usable.
+ */
 export async function openNormalDetails(page: Page): Promise<void> {
   await normalShell(page);
   const details = page.getByTestId("normal-details-toggle");
   const toggle = page.getByTestId("normal-library-toggle");
   const content = page.getByTestId("v1-settings");
-  // The folds may open by themselves (once the lists answer): never click one closed again.
-  // Preset/Policy sit inside "詳細" (#96 port): open that first.
+  // Nothing opens by itself; the "change" link sits inside "詳細" (open that first). A restored
+  // workset may still replace the card's reason by the Preset line: short clicks, then retry.
   await expect(async () => {
-    if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
-    if (!(await content.isVisible()) && (await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    if (await content.isVisible()) return;
+    if (await toggle.isVisible()) await toggle.click({ timeout: 1000 });
+    else if ((await details.getAttribute("aria-expanded")) !== "true") await details.click({ timeout: 1000 });
     await expect(content).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout: 10_000 });
 }
@@ -204,4 +208,16 @@ export async function fillOutput(page: Page, folder: string): Promise<void> {
   await inspectorCategory(page, "common", "output");
   await page.getByTestId("v1-output-path").locator("input").fill(folder);
   if (mode !== "expert") await page.getByTestId("mode-normal").click();
+}
+
+/**
+ * #100 UX-034: in Normal the typed-path field is behind "パスを指定" (it opens by itself only when
+ * the OS dialog failed or a typed value is pending). Opens it when needed and returns its input.
+ */
+export async function pathInput(page: Page) {
+  const toggle = page.getByTestId("tx-input-path-toggle");
+  const field = page.getByTestId("tx-input-path");
+  if ((await field.count()) === 0 && (await toggle.count()) > 0) await toggle.first().click();
+  await expect(field).toBeVisible();
+  return field.locator("input");
 }

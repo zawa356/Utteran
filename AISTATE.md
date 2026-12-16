@@ -1,5 +1,15 @@
 # AI 作業状態
 
+## 0.1.77 統合候補（2026-12-16 JST、開発版0.1.77）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/105#issuecomment-7761542820)。基点 #109 `c575276` に #110 `83ce724`（UX-007）と #111 `1028f4a`（UX-034）をmerge commitで統合。共通変更は ja.ts/en.ts のみで自動merge・競合なし。#115〜#123（配布先行・研究・D系）は含めない。
+- 実機（Windows Intel/CUDA、H6）・H7は NOT_RUN／別作業。H2-B CONDITIONAL・未対応route・成果物削除無効・安全境界は不変。PRはDraft、オーナー最終レビュー待ち。
+
+## UX-007 モデルカタログ拡充（2026-12-16 JST、開発版0.1.76）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/100#issuecomment-7757127699)。基点 #109 `c575276`。新GUIのwhisper.cpp（intel/vulkan）選択肢を2件→多言語17件（全量子化）。正本は `utteran_contracts.setup.WHISPER_CPP_SETUP_FILES`、GUI写しは `frontend/src/domain/v1/nativeModels.json`、整合は `tests/test_ux007_model_catalog.py`。`*.en`・large-v1/v2は非表示、faster-whisper tiny〜mediumは `preprocessor_config.json` 欠如で取得のみのまま。
+- 新モデルの実機取得・実行・話者分離は NOT_RUN（H6で代表モデルを確認）。H6は中断中、PRはDraft。
+
 ## 束H H3＋H4（2026-12-16 JST、開発版0.1.75）
 
 - [正式指示](https://github.com/zawa356/Utteran/issues/105#issuecomment-7754129935)。基点 #107 `50718b8`。UX-021（初回の開始1回、サーバー判定・fail closed）、UX-028/029/030/032/033、H1-13/14/19/20、Windows pytestの3分割。UX-014/016は契約変更が必要なため保留。[対応表・計測・CI](docs/architecture/program/h3-h4-ux-maintenance.md)

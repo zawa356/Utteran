@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { APIRequestContext, Page, Request } from "@playwright/test";
-import { choose, expect, openSingleJobTools, SESSION, shot, test, isWorksetPath, fillOutput, revealLibrary } from "./fixtures";
+import { choose, expect, openSingleJobTools, SESSION, shot, test, isWorksetPath, fillOutput, revealLibrary, pathInput } from "./fixtures";
 
 /**
  * Bundle C2c against the real FastAPI app in the `--next-ui-v1` shape (layout v8): the history-only
@@ -92,7 +92,7 @@ async function finishedJob(page: Page, request: APIRequestContext, seen: Request
   // Only the file added now is selected (earlier rows of this page stay unselected).
   const none = page.getByTestId("tx-list-select-none");
   if ((await none.count()) > 0 && (await none.isEnabled())) await none.click();
-  await page.getByTestId("tx-input-path").locator("input").fill(input(name));
+  await (await pathInput(page)).fill(input(name));
   await page.getByTestId("tx-input-add-typed").click();
   await page.getByTestId("tx-list-check").last().locator("input").check();
   await expect(page.getByTestId("v1-batch-count")).toContainText("1");
@@ -212,7 +212,7 @@ test("a retry chain: the person picks one internal job; the other attempt is not
   await app.getByTestId("mode-expert").click();
   await library(app, request);
   await fillOutput(app, OUT);
-  await app.getByTestId("tx-input-path").locator("input").fill(input("meeting.wav"));
+  await (await pathInput(app)).fill(input("meeting.wav"));
   await app.getByTestId("tx-input-add-typed").click();
   await app.getByTestId("tx-list-select-none").click();
   await app.getByTestId("tx-list-check").last().locator("input").check();

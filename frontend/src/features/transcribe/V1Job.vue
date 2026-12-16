@@ -5,6 +5,7 @@ import { fileName } from "../../api/legacyJobs";
 import ErrorAlert from "../../components/ErrorAlert.vue";
 import V1StatusChip from "../../components/V1StatusChip.vue";
 import { useStore } from "../../composables/useStore";
+import { useI18n } from "../../composables/core";
 import { useCodeText, useV1 } from "../../composables/v1";
 import V1Artifacts from "./V1Artifacts.vue";
 import V1JobLog from "./V1JobLog.vue";
@@ -21,6 +22,7 @@ import type { MessageKey } from "../../i18n";
 defineProps<{ bare?: boolean }>();
 const { v1, job: s, inputs, evaluation, block, stale } = useV1();
 const { t, reason, issue, status, formIssue } = useCodeText();
+const { language } = useI18n();
 
 const queueGate = useStore(v1.queueGate.store);
 const worksets = useStore(v1.worksets.store);
@@ -60,6 +62,14 @@ const trackedRow = computed(() => view.value
   : undefined);
 const trackedName = computed(() => fileName(trackedRow.value?.inputPath ?? "") ?? t("v1.board.unknownFile"));
 const previousInput = computed(() => !!trackedRow.value && trackedRow.value.clientFileId !== inputs.value.primaryId);
+
+// #100 UX-034: file names are known only for rows of this page (the API carries no path); never guessed.
+const recentNames = computed(() => new Map(inputs.value.rows.map((row) => [v1.job.fileIdFor(row.clientFileId), fileName(row.inputPath) ?? "?"])));
+const recentName = (clientFileId: string) => recentNames.value.get(clientFileId) ?? t("v1.board.unknownFile");
+const when = (iso: string) => {
+  const time = new Date(iso);
+  return Number.isNaN(time.getTime()) ? iso : time.toLocaleString(language.value === "ja" ? "ja-JP" : "en-US");
+};
 
 const queue = computed(() => s.value.queue.view);
 const cancellable = computed(() => !!view.value && s.value.tracking !== "final" && view.value.status !== "cancelling");
@@ -215,8 +225,9 @@ watch(needsRecords, (needed) => {
         <div class="u-row">
           <span class="text-body-large font-weight-medium u-break" data-testid="v1-tracked-input">{{ previousInput ? t("v1.job.previousInput", { file: trackedName }) : trackedName }}</span>
           <span role="status" aria-live="polite" data-testid="v1-status"><V1StatusChip :value="view.status" /></span>
-          <span v-if="s.origin === 'submitted'" class="text-body-small" data-testid="v1-accepted-note">{{ t("ui3.run.accepted") }}</span>
-          <span v-else-if="s.origin === 'followed'" class="text-body-small" data-testid="v1-followed-note">{{ t("ui3.run.followed") }}</span>
+          <!-- #100 UX-034: the origin note sits beside the state only while the job is live; once final it is in the details. -->
+          <span v-if="s.tracking === 'active' && s.origin === 'submitted'" class="text-body-small" data-testid="v1-accepted-note">{{ t("ui3.run.accepted") }}</span>
+          <span v-else-if="s.tracking === 'active' && s.origin === 'followed'" class="text-body-small" data-testid="v1-followed-note">{{ t("ui3.run.followed") }}</span>
         </div>
         <v-progress-linear v-if="active" indeterminate color="primary" height="6" rounded :aria-label="status(view.status)" data-testid="v1-job-progress" />
         <p v-if="view.held" class="text-body-medium">{{ t("v1.job.held") }}</p>
@@ -235,14 +246,18 @@ watch(needsRecords, (needed) => {
         <V1JobLog v-if="view.errorCode || view.blockReason || view.recoveryRequired || view.status === 'interrupted'" :key="view.id" :job="view" />
         <!-- Result: the read-only view of this job's own output folder (formats, sizes, integrity). -->
         <div v-if="s.tracking === 'final'" class="u-stack u-tight" data-testid="v1-job-result">
-          <h3 class="text-body-large font-weight-medium">{{ t("ui3.run.result") }}</h3>
-          <p v-if="view.artifactCount !== null" class="text-body-medium" data-testid="v1-job-artifacts">{{ t("v1.job.artifacts", { count: view.artifactCount }) }}</p>
+          <div class="u-row">
+            <h3 class="text-body-large font-weight-medium">{{ t("ui3.run.result") }}</h3>
+            <span v-if="view.artifactCount !== null" class="text-body-medium" data-testid="v1-job-artifacts">{{ t("v1.job.artifacts", { count: view.artifactCount }) }}</span>
+          </div>
           <V1Artifacts :job-id="view.id" />
         </div>
         <p v-else-if="view.artifactCount !== null" class="text-body-medium" data-testid="v1-job-artifacts">{{ t("v1.job.artifacts", { count: view.artifactCount }) }}</p>
         <details class="u-more">
           <summary>{{ t("ui3.run.jobDetails") }}</summary>
           <p class="text-body-small u-break" data-testid="v1-job-id">{{ t("v1.job.id", { id: view.id, revision: view.revision }) }}</p>
+          <p v-if="s.tracking !== 'active' && s.origin === 'submitted'" class="text-body-small" data-testid="v1-accepted-detail">{{ t("ui3.run.accepted") }}</p>
+          <p v-else-if="s.tracking !== 'active' && s.origin === 'followed'" class="text-body-small" data-testid="v1-followed-detail">{{ t("ui3.run.followed") }}</p>
           <p class="text-body-small u-break" data-testid="v1-job-reason">{{ t("v1.job.reason", { reason: reason(view.reasonCode) }) }}</p>
         </details>
       </template>
@@ -312,9 +327,11 @@ watch(needsRecords, (needed) => {
               <p v-if="switchBlocked" class="text-body-small" role="status" data-testid="v1-switch-blocked">{{ t(`v1.switch.${switchBlocked}` as MessageKey) }}</p>
               <p v-if="s.recent.phase === 'done' && s.recent.items.length === 0" class="text-body-medium" data-testid="v1-recent-empty">{{ t("v1.recent.empty") }}</p>
               <v-list v-if="s.recent.items.length > 0" data-testid="v1-recent-items">
-                <v-list-item v-for="item in s.recent.items" :key="item.id" data-testid="v1-recent-item" :data-status="item.status">
-                  <v-list-item-title class="u-break">{{ status(item.status) }} · {{ t("v1.job.id", { id: item.id, revision: item.revision }) }}</v-list-item-title>
-                  <v-list-item-subtitle>{{ item.createdAt }}</v-list-item-subtitle>
+                <v-list-item v-for="item in s.recent.items" :key="item.id" data-testid="v1-recent-item" :data-status="item.status" :data-job-id="item.id">
+                  <!-- #100 UX-034: Normal names the file (when known on this page) and the state; the id stays in Expert and in the shown job's details. -->
+                  <v-list-item-title v-if="bare" class="u-break"><span data-testid="v1-recent-name">{{ recentName(item.clientFileId) }}</span> · {{ status(item.status) }}</v-list-item-title>
+                  <v-list-item-title v-else class="u-break">{{ status(item.status) }} · {{ t("v1.job.id", { id: item.id, revision: item.revision }) }}</v-list-item-title>
+                  <v-list-item-subtitle data-testid="v1-recent-time">{{ when(item.createdAt) }}</v-list-item-subtitle>
                   <template #append>
                     <v-btn variant="text" :disabled="view?.id === item.id || switchBlocked !== null" data-testid="v1-recent-follow" @click="v1.job.follow(item.id)">{{ t("v1.recent.follow") }}</v-btn>
                   </template>

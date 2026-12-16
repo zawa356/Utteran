@@ -183,8 +183,8 @@ describe("shell state", () => {
     const en = translate("en", "app.previewNoticeV1");
     for (const wrong of ["順次投入", "単一ファイル", "旧画面", "話者分離"]) expect(ja).not.toContain(wrong);
     for (const wrong of ["one by one", "single-file", "legacy screen", "diarization"]) expect(en).not.toContain(wrong);
-    expect(ja).toContain("--next-ui-v1");
-    expect(en).toContain("--next-ui-v1");
+    expect(ja).toBe("開発版");
+    expect(en).toBe("Development build");
   });
 });
 

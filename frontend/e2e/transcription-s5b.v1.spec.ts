@@ -1,6 +1,6 @@
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import type { APIRequestContext, Page, Request } from "@playwright/test";
-import { choose, expect, openSingleJobTools, SESSION, shot, isWorksetPath, revealLibrary, fillOutput, inspectorCategory } from "./fixtures";
+import { choose, expect, openSingleJobTools, SESSION, shot, isWorksetPath, revealLibrary, fillOutput, inspectorCategory, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -38,7 +38,8 @@ async function api<T>(request: APIRequestContext, path: string): Promise<T> {
 }
 
 /** Rows of the auxiliary list "jobs on the server (v1)" that name one internal job id. */
-const recentItem = (page: Page, id: string) => page.getByTestId("v1-recent-item").filter({ hasText: id });
+// #100 UX-034: Normal lists file/state/time; the job id is the row's attribute, not its text.
+const recentItem = (page: Page, id: string) => page.locator(`[data-testid="v1-recent-item"][data-job-id="${id}"]`);
 
 /** Read the auxiliary list on request (the user's own button), and wait for the server's answer. */
 async function loadRecent(page: Page): Promise<void> {
@@ -82,7 +83,7 @@ async function library(page: Page, request: APIRequestContext): Promise<void> {
 }
 
 async function addInput(page: Page, path: string): Promise<void> {
-  await page.getByTestId("tx-input-path").locator("input").fill(path);
+  await (await pathInput(page)).fill(path);
   await page.getByTestId("tx-input-add-typed").click();
 }
 

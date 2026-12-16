@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import type { APIRequestContext, Page, Request } from "@playwright/test";
-import { choose, expect, leaveFirstRun, openSingleJobTools, SESSION, SESSION_HEADER, revealLibrary, fillOutput } from "./fixtures";
+import { choose, expect, leaveFirstRun, openSingleJobTools, SESSION, SESSION_HEADER, revealLibrary, fillOutput, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -69,7 +69,7 @@ async function finishedJob(page: Page, request: APIRequestContext, seen: Request
   await fillOutput(page, join(root, "out"));
   const none = page.getByTestId("tx-list-select-none");
   if ((await none.count()) > 0 && (await none.isEnabled())) await none.click();
-  await page.getByTestId("tx-input-path").locator("input").fill(join(root, "in", name));
+  await (await pathInput(page)).fill(join(root, "in", name));
   await page.getByTestId("tx-input-add-typed").click();
   await page.getByTestId("tx-list-check").last().locator("input").check();
   await page.getByTestId("v1-batch-check").click();

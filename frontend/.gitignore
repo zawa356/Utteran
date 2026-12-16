@@ -6,3 +6,4 @@ test-results/
 playwright-report/
 *.tsbuildinfo
 ui3-recovery/
+ux034-shots/

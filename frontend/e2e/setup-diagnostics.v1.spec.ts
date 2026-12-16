@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { choose, expect } from "./fixtures";
+import { choose, expect, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -139,7 +139,7 @@ test("D-04 V1Verify: a failed verification of changed settings shows its own det
   await ended(app, "succeeded");
   await expect(app.getByTestId("fsetup-defaults-created")).toBeVisible();
   await app.getByTestId("nav-transcribe").click();
-  await app.getByTestId("tx-input-path").locator("input").fill(`${backend.root}/in/other.wav`);
+  await (await pathInput(app)).fill(`${backend.root}/in/other.wav`);
   await app.getByTestId("tx-input-add-typed").click();
   await app.getByTestId("row-output-custom").click();
   await app.getByTestId("row-output-path").locator("input").fill(`${backend.root}/out`);

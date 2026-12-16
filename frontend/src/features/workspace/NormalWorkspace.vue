@@ -16,6 +16,10 @@ import NormalSettingsCard from "./NormalSettingsCard.vue";
  * Expert). In v1 mode (`--next-ui-v1`, S5-A) the screen follows the Design Freeze (#96): left = the
  * file (with its output folder) and the few everyday settings, right = check/submit, status and
  * result. The settings and the run use the v1 path only; the legacy shape stays unchanged.
+ *
+ * #100 UX-034 (refinement, layout B): the file and its output folder span the top; below, the
+ * settings and the run sit side by side, so the start button and the result stay in view at the
+ * standard window size. Below 880 px the order is file → settings → run in one column.
  */
 const { t } = useI18n();
 const core = useCore();
@@ -40,11 +44,9 @@ if (v1) {
   <section v-if="v1" class="p-home" aria-labelledby="transcribe-heading" data-testid="normal-workspace">
     <h1 id="transcribe-heading" class="p-sr-only">{{ t("transcribe.title") }}</h1>
     <WorksetBar compact class="mb-3" />
-    <div class="p-home__grid">
-      <div class="p-home__col">
-        <NormalFileCard />
-        <NormalSettingsCard />
-      </div>
+    <div class="u-split">
+      <NormalFileCard class="u-split__file" />
+      <NormalSettingsCard />
       <NormalRunCard />
     </div>
   </section>
@@ -59,15 +61,20 @@ if (v1) {
 </template>
 
 <style scoped>
-/*
- * D4-A: the two columns follow the width actually available to this page, not only the window
- * width of the prototype's media query (`.p-home__grid` stacks below 880 px either way).
- */
 .p-home {
   container-type: inline-size;
 }
+.u-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.u-split__file {
+  grid-column: 1 / -1;
+}
 @container (max-width: 879px) {
-  .p-home__grid {
+  .u-split {
     grid-template-columns: minmax(0, 1fr);
   }
 }

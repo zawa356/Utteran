@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { choose, expect, SESSION, SESSION_HEADER, fillOutput, leaveFirstRun, revealLibrary } from "./fixtures";
+import { choose, expect, SESSION, SESSION_HEADER, fillOutput, leaveFirstRun, revealLibrary, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -27,7 +27,7 @@ async function saved(page: Page) {
 }
 
 async function addTyped(page: Page, path: string) {
-  await page.getByTestId("tx-input-path").locator("input").fill(path);
+  await (await pathInput(page)).fill(path);
   await page.getByTestId("tx-input-add-typed").click();
 }
 
@@ -55,6 +55,7 @@ test("first run, Normal → Expert, autosave and reload restore the same workset
   await expect(bar.getByTestId("ws-select")).toContainText("作業セット1");
   await saved(app);
   await libraries(request, "EB");
+  await revealLibrary(app); // #100 UX-034: opened on request only
   await app.getByTestId("v1-lib-reload").click();
   await createPreset(app, "EB 合成");
   await choose(app, "v1-policy-select", /EB CPU/);
@@ -62,7 +63,7 @@ test("first run, Normal → Expert, autosave and reload restore the same workset
   await addTyped(app, input(backend.root, "other.wav"));
   await fillOutput(app, join(backend.root, "out"));
   // A half-typed path is not saved.
-  await app.getByTestId("tx-input-path").locator("input").fill(input(backend.root, "half-typed.wav"));
+  await (await pathInput(app)).fill(input(backend.root, "half-typed.wav"));
   await saved(app);
 
   await app.getByTestId("mode-expert").click();
@@ -101,6 +102,7 @@ test("first run, Normal → Expert, autosave and reload restore the same workset
 test("new, rename, switch and delete keep each workset's rows; deleting changes no job or output", async ({ app, request, backend }) => {
   test.setTimeout(90_000);
   await libraries(request, "EBD");
+  await revealLibrary(app); // #100 UX-034: opened on request only
   await app.getByTestId("v1-lib-reload").click();
   await createPreset(app, "EBD 合成");
   await choose(app, "v1-policy-select", /EBD CPU/);
@@ -192,6 +194,7 @@ test("an input added while another workset is being opened is kept and saved, ne
 test("while another workset is being opened, the v1 check cannot start and nothing is validated", async ({ app, request, backend }) => {
   test.setTimeout(60_000);
   await libraries(request, "EBX");
+  await revealLibrary(app); // #100 UX-034: opened on request only
   await app.getByTestId("v1-lib-reload").click();
   await createPreset(app, "EBX 合成");
   await choose(app, "v1-policy-select", /EBX CPU/);
@@ -269,6 +272,7 @@ test("two windows: the second write is a conflict and is only applied after an e
 test("the saved Preset revision stays frozen after a newer revision and after deletion", async ({ app, request }) => {
   test.setTimeout(60_000);
   await libraries(request, "EBR");
+  await revealLibrary(app); // #100 UX-034: opened on request only
   await app.getByTestId("v1-lib-reload").click();
   await createPreset(app, "EBR 合成");
   await saved(app);
@@ -281,12 +285,16 @@ test("the saved Preset revision stays frozen after a newer revision and after de
   expect(revised.status()).toBe(200);
   await app.reload();
   await saved(app);
+  await revealLibrary(app);
   await expect(app.getByTestId("v1-preset-frozen")).toContainText("EBR 合成");
   await expect(app.getByTestId("v1-preset-newer")).toBeVisible();
   const removed = await request.delete(`/api/v1/presets/${preset.id}`, { headers: { ...SESSION_HEADER, "If-Match": '"2"' } });
   expect(removed.status()).toBe(204);
   await app.reload();
   await saved(app);
+  // #100 UX-034: Normal says the chosen Preset is gone (no silent switch) and opens the library on request.
+  await expect(app.getByTestId("normal-library-needed")).toHaveAttribute("data-reason", "ui3.normal.need.presetMissing");
+  await revealLibrary(app);
   // B5 keeps the past revision readable: still rev 1, shown as missing from the list, never "latest".
   await expect(app.getByTestId("v1-preset-frozen")).toContainText("EBR 合成");
   await expect(app.getByTestId("v1-preset-missing")).toBeVisible();

@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { choose, expect, inspectorCategory } from "./fixtures";
+import { choose, expect, inspectorCategory, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -38,7 +38,7 @@ async function firstSetup(app: Page): Promise<void> {
 }
 
 async function addInput(app: Page, path: string): Promise<void> {
-  await app.getByTestId("tx-input-path").locator("input").fill(path);
+  await (await pathInput(app)).fill(path);
   await app.getByTestId("tx-input-add-typed").click();
 }
 

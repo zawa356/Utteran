@@ -17,6 +17,7 @@ import type { QueueMutationGate } from "./queueGate";
 import { Store } from "../store";
 import { canonical, clone } from "./settings";
 import template from "./presetTemplate.json";
+import nativeTable from "./nativeModels.json";
 
 /**
  * 束F: the new GUI's setup path on top of B8 (plan → approval → durable operation), the F-B
@@ -39,7 +40,32 @@ export const ASR_MODELS = ["large-v3-turbo", "large-v3", "kotoba-whisper-v2.0", 
 export const DIARIZATION_REF = "pyannote:pyannote/speaker-diarization-community-1";
 /** Profiles the setup can verify end to end (B4 recipes fw-cpu / fw-cuda). */
 export const VERIFIABLE_PROFILES: readonly ProfileKind[] = ["cpu", "cuda", "intel", "vulkan"];
-export const NATIVE_MODELS = ["base", "large-v3-turbo-q5_0"] as const;
+/**
+ * UX-007: the whisper.cpp (GGML) models the setup can fetch, verify (B4 wc-*) and the worker can
+ * run. `nativeModels.json` is the GUI copy of `utteran_contracts.setup.WHISPER_CPP_SETUP_FILES`
+ * (metadata from the core catalog); `tests/test_ux007_model_catalog.py` keeps them equal.
+ * Multilingual only: English-only `*.en` and the superseded large-v1/v2 are not offered.
+ */
+export interface NativeModel {
+  readonly id: string;
+  readonly family: string;
+  readonly quantization: string;
+  readonly size_bytes: number;
+  readonly recommended: boolean;
+}
+export const NATIVE_MODEL_TABLE: readonly NativeModel[] = nativeTable;
+export const NATIVE_MODELS: readonly string[] = NATIVE_MODEL_TABLE.map((m) => m.id);
+/** The short list shown in the standard setup (the core catalog's recommended GGML models). */
+export const NATIVE_RECOMMENDED: readonly string[] = NATIVE_MODEL_TABLE.filter((m) => m.recommended).map((m) => m.id);
+/** The native default (first setup and an engine switch to whisper.cpp); unchanged by UX-007. */
+export const NATIVE_DEFAULT = "base";
+/**
+ * B8 `MAX_MODEL_REFS` (utteran_contracts.setup) counts every ref of a plan. A custom selection keeps
+ * room for the refs `planRequest` adds: diarization, and the VAD of a whisper.cpp setup.
+ */
+export const MAX_MODEL_REFS = 8;
+export const maxChosenModels = (profile: ProfileKind): number => MAX_MODEL_REFS - 1 - (nativeProfile(profile) ? 1 : 0);
+export const nativeModel = (id: string): NativeModel | null => NATIVE_MODEL_TABLE.find((m) => m.id === id) ?? null;
 export const nativeProfile = (profile: ProfileKind): boolean => profile === "intel" || profile === "vulkan";
 export type NativeVariant = "vulkan" | "openvino_vulkan" | "openvino";
 export type DiarizationDevice = "auto" | "cpu" | "xpu" | "cuda";
@@ -122,7 +148,7 @@ export function goesHomeAfterDone(op: SetupOperation | null, mode: SetupMode): b
 const idle = { phase: "idle", error: null } as const;
 
 export function initialChoice(profile: ProfileKind = "cpu"): SetupChoice {
-  const primary = nativeProfile(profile) ? "base" : "large-v3-turbo";
+  const primary = nativeProfile(profile) ? NATIVE_DEFAULT : "large-v3-turbo";
   return { profile, models: [primary], primary, diarization: false, agreementAccepted: false };
 }
 
