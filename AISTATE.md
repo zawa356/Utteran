@@ -1,5 +1,10 @@
 # AI 作業状態
 
+## #128 CUDA int8 の正常な精度具体化を許容（2026-12-16 JST、開発版0.1.79）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/128)。基点 #127 `ef52604`（stacked Draft）。H6-C 実機（1070 Ti、CC 6.1）で要求 `int8` → replica `int8_float32` を v1 が route mismatch で拒否していた P1 を修正。規則は `src/utteran/ctranslate2_compute.py` に一本化し、`FasterWhisperBackend.load`（local-only、Worker/Setup）と B4 smoke `compute_check` で共用。CUDA の具体化は `select_faster_whisper_device` が既に取得している GPU ごとの `get_supported_compute_types` に含まれる場合だけ許容。要求値/実効値を structured_event に区別して記録。
+- 合成試験のみ（`tests/test_cuda_int8_compute_128.py`）。実機再受入（R-2b 以降）はレビュー/CI 後の別工程。PR は Draft、レビュー待ち。
+
 ## #126 複数CUDA GPUの単一GPU明示選択（2026-12-16 JST、開発版0.1.78）
 
 - [正式指示](https://github.com/zawa356/Utteran/issues/126)。基点 #124 `d28ddc7`。複数NVIDIA GPU機で、Setupで明示選択した1台をv1の計画→smoke→既定Policy→resolve→B7 prestart→Workerまで不透明参照 `gpu-<24hex>` で伝搬。旧UIの `cuda_identity_digest`・`expect_cuda_identities`/`verify_expected_cuda_identity`・`nvml.cuda_ordinal_uuid` を再利用。単一GPU機・可視性変数拒否・Vulkan/XPU/CPUは従来どおり。DB migrationなし。

@@ -93,7 +93,7 @@ cmd /c "`"$Py`" -I -B -c `"import sys,json,collections; from datetime import UTC
 - 4ファイルはあるがCTranslate2の実ロードに必要なファイル（例: `large-v3-turbo`の`vocabulary.json`）が無い → `[backend_unavailable]`（手順2）。
 - CPU名が読めない環境 → smokeは`passed`でも手順5は`unknown`（`evidence_scope_incomplete`）。
 - メモリ値が取れない → `unknown`（`memory_unknown`）。
-- CTranslate2が実効compute typeを別名で返す → `[compute_mismatch]`（CPU `int8`→`int8_float32`だけは許容済み）。
+- CTranslate2が実効compute typeを別名で返す → `[compute_mismatch]`（CPU `int8`→`int8_float32`、およびCUDA `int8`→runtimeが支持を報告した`int8_float32`/`int8_float16`だけは許容済み、smoke.md §1.1）。
 
 ## 7. CUDA（実GPU・driverがある場合のみ）
 
