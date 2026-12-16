@@ -8,22 +8,27 @@ pause came from startup recovery). Every other case keeps the existing explicit 
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 from typing import Any
 
-from test_b8_setup import (  # noqa: F401  (pytest fixtures)
-    approve,
-    clock,
-    key,
-    plan,
-    queued_setup,
-    run_once,
-    store,
-    world,
-)
+import pytest
+
+from test_b7_jobs import Clock
+from test_b8_setup import World, approve, key, make_store, plan, queued_setup, run_once
 from utteran_contracts.control import ProcessIdentity
 from utteran_contracts.setup import SetupStart
 from utteran_control.recovery import Liveness
 from utteran_control.store import IdempotencyScope
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
+    return World(tmp_path)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Any:
+    return make_store(tmp_path / "control" / "operations.sqlite3", Clock())
 
 
 class _Gone:
