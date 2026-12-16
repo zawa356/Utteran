@@ -96,9 +96,16 @@ jobs:
       - name: Test without models
         run: uv run --no-sync pytest -m "not requires_model" -rfEs
 
+  # Three file-level shards (tools/ci_test_shards.py assigns every tests/**/test_*.py to
+  # exactly one shard; --check fails the job on any omission or duplicate). `needs.windows-tests.result`
+  # in the final gate is failure/cancelled/skipped unless every shard succeeded, so the gate is unchanged.
   windows-tests:
-    name: Windows pytest (no models)
+    name: Windows pytest (no models) (${{ matrix.shard }}/3)
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
@@ -107,15 +114,24 @@ jobs:
           enable-cache: true
       - name: Install development dependencies
         run: uv sync --extra dev --extra gui --locked
+      - name: Verify the shard partition covers every test file exactly once
+        run: uv run --no-sync python tools/ci_test_shards.py --count 3 --reserve-last 50 --check
       - name: Test without models
         timeout-minutes: 16
         env:
           PYTHONUNBUFFERED: "1"
+          SHARD: ${{ matrix.shard }}
         # Keep the running test and blocked threads visible if a child hangs.
-        run: uv run --no-sync pytest -m "not requires_model" -v -rfEs --durations=20 -o faulthandler_timeout=120
+        run: |
+          $files = @(uv run --no-sync python tools/ci_test_shards.py --count 3 --reserve-last 50 --shard $env:SHARD)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { Write-Error "no test files for shard $env:SHARD"; exit 1 }
+          Write-Host "Shard $env:SHARD/3: $($files.Count) test files"
+          uv run --no-sync pytest @files -m "not requires_model" -v -rfEs --durations=20 -o faulthandler_timeout=120
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Issue #27 PID-file race regression: one green run is not evidence of a
       # fixed race, so the Job Object parent-death test is repeated every run.
       - name: Repeat Job Object parent-death test (PID-file race guard)
+        if: matrix.shard == 3
         shell: pwsh
         run: |
           $node = 'tests/test_gui_processes.py::test_supervisor_job_closes_after_forced_parent_exit'
@@ -127,6 +143,7 @@ jobs:
       # B6 concurrent-snapshot test: intermittent Windows reader starvation
       # (store_busy) is now retried within a bound; repeat it to keep evidence.
       - name: Repeat B6 concurrent snapshot test (reader starvation guard)
+        if: matrix.shard == 3
         shell: pwsh
         run: |
           $node = 'tests/test_b6_control.py::test_snapshot_is_consistent_under_concurrent_writes'
