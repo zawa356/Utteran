@@ -3,7 +3,8 @@ import { ApiError } from "../../api/errors";
 import type { MutationIntent } from "../../api/idempotency";
 import type { Diagnostics, Readiness, SetupApi, SetupDefaults, SetupOperation, SetupPlan, SetupReport } from "../../api/setup";
 import type { JsonObject, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v1Resources";
-import { DIARIZATION_REF, defaultSettings, goesHomeAfterDone, planRequest, readinessKey, reportKey, scopeKey, SetupController, verifyRefusal } from "./setup";
+import { defaultModelFor } from "./settingFields";
+import { DIARIZATION_REF, defaultSettings, goesHomeAfterDone, initialChoice, MAX_MODEL_REFS, maxChosenModels, NATIVE_MODELS, NATIVE_RECOMMENDED, nativeModel, planRequest, readinessKey, reportKey, scopeKey, SetupController, verifyRefusal, WORKER_MODELS } from "./setup";
 
 const OP = "setup_" + "ab".repeat(16);
 const PLAN = "plan_" + "cd".repeat(16);
@@ -832,5 +833,60 @@ describe("goesHomeAfterDone (UX-028)", () => {
       expect(goesHomeAfterDone(operation(status), "standard")).toBe(false);
     }
     expect(goesHomeAfterDone(null, "standard")).toBe(false);
+  });
+});
+
+describe("UX-007 whisper.cpp model choices", () => {
+  const native = (model: string, variant: "vulkan" | "openvino" = "vulkan") =>
+    defaultSettings(model, { ...initialChoice("intel"), primary: model, models: [model], variant });
+
+  it("offers every multilingual quantization, keeps the earlier two and the default", () => {
+    for (const m of ["base", "large-v3-turbo-q5_0", "small-q8_0", "medium", "medium-q5_0", "large-v3", "large-v3-q5_0", "large-v3-turbo", "large-v3-turbo-q8_0"]) {
+      expect(NATIVE_MODELS).toContain(m);
+    }
+    expect(NATIVE_MODELS.some((m) => m.includes(".en") || m.startsWith("large-v1") || m.startsWith("large-v2"))).toBe(false);
+    expect(new Set(NATIVE_MODELS).size).toBe(NATIVE_MODELS.length);
+    expect(NATIVE_RECOMMENDED).toEqual(["base", "medium-q5_0", "large-v3", "large-v3-q5_0", "large-v3-turbo", "large-v3-turbo-q5_0"]);
+    expect(initialChoice("intel").primary).toBe("base");
+    expect(initialChoice("vulkan").primary).toBe("base");
+    expect(nativeModel("large-v3-turbo-q8_0")).toMatchObject({ family: "large-v3-turbo", quantization: "q8_0" });
+    expect(nativeModel("medium.en")).toBeNull();
+  });
+
+  it("verifies a new native model but still refuses unknown, English-only or engine-mismatched ids", () => {
+    expect(verifyRefusal(native("medium-q5_0"))).toBeNull();
+    expect(verifyRefusal(native("large-v3-turbo", "openvino"))).toBeNull();
+    expect(verifyRefusal(native("medium.en"))).toBe("model_unsupported");
+    expect(verifyRefusal(native("large-v3-q8_0"))).toBe("model_unsupported");
+    // A faster-whisper id is not a GGML id, and the worker list is unchanged.
+    expect(verifyRefusal(native("kotoba-whisper-v2.0"))).toBe("model_unsupported");
+    expect(WORKER_MODELS).toEqual(["large-v3-turbo", "large-v3", "kotoba-whisper-v2.0"]);
+  });
+
+  it("keeps a custom selection within the plan's ref limit and switches engines to the native default", () => {
+    // The largest custom selection plus diarization (and the VAD of a native setup) still fits.
+    const full = (profile: "intel" | "cpu", models: readonly string[]) => {
+      const picked = models.slice(0, maxChosenModels(profile));
+      const choice = { ...initialChoice(profile), models: [...picked], primary: picked[0]!, diarization: true };
+      return planRequest(choice, defaultSettings(choice.primary, choice)).model_refs as string[];
+    };
+    expect(full("intel", NATIVE_MODELS)).toHaveLength(MAX_MODEL_REFS);
+    expect(full("intel", NATIVE_MODELS)).toContain("whisper-cpp-vad:silero-v6.2.0");
+    expect(full("cpu", ["large-v3-turbo", "large-v3", "kotoba-whisper-v2.0", "medium", "small", "base", "tiny"]).length).toBeLessThanOrEqual(MAX_MODEL_REFS);
+    expect(defaultModelFor("whisper-cpp")).toBe("base");
+    expect(defaultModelFor("faster-whisper")).toBe("large-v3-turbo");
+  });
+
+  it("plans exactly the chosen models with the primary first and its verification", async () => {
+    const { api, controller } = make();
+    api.diag = { ...diagnostics(), recommendation: { profile: "intel", reasonCodes: ["intel_adapter_detected"], confident: false } };
+    await controller.redetect(false);
+    controller.edit({ models: ["small-q8_0", "large-v3-turbo-q8_0"], primary: "large-v3-turbo-q8_0" });
+    expect(await controller.createPlan()).toBe(true);
+    const body = api.intents[0]!.body;
+    expect(body.model_refs).toEqual(["whisper-cpp:large-v3-turbo-q8_0", "whisper-cpp:small-q8_0", "whisper-cpp-vad:silero-v6.2.0"]);
+    expect((body.verification_settings as JsonObject).asr).toMatchObject({ backend: "whisper-cpp", model: "large-v3-turbo-q8_0" });
+    expect(api.calls).not.toContain("start");
+    controller.dispose();
   });
 });

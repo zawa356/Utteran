@@ -7,7 +7,7 @@
 import type { JsonObject, PresetV1 } from "../../api/v1Resources";
 import { OUTPUT_FORMATS_V1 } from "../../api/v1Resources";
 import type { InputRow } from "../inputCollection";
-import { NATIVE_MODELS, WORKER_MODELS } from "./setup";
+import { NATIVE_DEFAULT, NATIVE_MODELS, WORKER_MODELS } from "./setup";
 import { canonical, commonOverrides, effectiveSettings, fileOverrides, leaf, type LeafValue, type ScreenDifferences, V1_LANGUAGES } from "./settings";
 
 export const CATEGORIES = ["asr", "prompt", "diarization", "output", "advanced"] as const;
@@ -37,6 +37,11 @@ export function modelChoices(backend: string | null): readonly string[] {
   if (backend === "whisper-cpp") return NATIVE_MODELS;
   if (backend === null || backend === "auto") return [...new Set([...WORKER_MODELS, ...NATIVE_MODELS])];
   return WORKER_MODELS;
+}
+
+/** The model an engine switch writes when the current one does not fit (whisper.cpp keeps its default). */
+export function defaultModelFor(backend: string): string {
+  return backend === "whisper-cpp" ? NATIVE_DEFAULT : modelChoices(backend)[0]!;
 }
 
 /** Choices a backend accepts (faster-whisper refuses word timestamps "never" in its declaration). */

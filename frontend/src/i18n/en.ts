@@ -1358,6 +1358,7 @@ export const en: Record<MessageKey, string> = {
   "fs.profile.unsupported": "Not available here",
   "fs.choice.models": "Models (several allowed)",
   "fs.choice.downloadOnly": "download only",
+  "fs.choice.modelsLimit": "Up to {max} models can be prepared at once.",
   "fs.choice.primary": "Main model",
   "fs.choice.diarization": "Speaker diarization",
   "fs.choice.agreement": "I accepted the model terms on Hugging Face",

@@ -8,6 +8,7 @@ import {
   commonEffective,
   commonView,
   type FieldDef,
+  defaultModelFor,
   modelChoices,
   optionsFor,
   parseNumber,
@@ -100,12 +101,12 @@ function switchEngine(engine: string) {
     ? rows.value.map((r) => String(((rowEffective(common.value!, r).asr as Record<string, unknown>) ?? {}).model))
     : [String((((common.value ?? {}) as Record<string, Record<string, unknown>>).asr ?? {}).model)];
   if (!toRows.value) {
-    if (current.some((m) => !choices.includes(m))) writeTo("/asr/model", choices[0]);
+    if (current.some((m) => !choices.includes(m))) writeTo("/asr/model", defaultModelFor(engine));
     return;
   }
   // Only the rows whose model does not fit the new engine change; a valid model stays.
   const invalid = rows.value.filter((_, i) => !choices.includes(current[i]!)).map((r) => r.clientFileId);
-  if (invalid.length > 0) writeTo("/asr/model", choices[0], invalid);
+  if (invalid.length > 0) writeTo("/asr/model", defaultModelFor(engine), invalid);
 }
 function reset() {
   for (const path of props.def.kind === "speakers" ? SPEAKER_PATHS : [props.def.path]) writeTo(path, undefined);

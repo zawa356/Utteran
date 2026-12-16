@@ -157,6 +157,32 @@ class SetupModel:
         return re.sub(r"[^A-Za-z0-9_.-]+", "--", self.model_id).strip("-")
 
 
+# UX-007: the multilingual whisper.cpp GGML models the new GUI can set up and run on the
+# intel / vulkan profiles: tiny … large-v3-turbo with every quantization the core catalog
+# ships. Sizes are copied from ``utteran.models.catalog`` (tested for drift), and the GUI's
+# ``frontend/src/domain/v1/nativeModels.json`` must list exactly these ids (tested too).
+# Not offered: English-only ``*.en`` models (a Japanese/auto job would be refused as a
+# language conflict) and the superseded large-v1 / large-v2 (same size as large-v3).
+WHISPER_CPP_SETUP_FILES: tuple[tuple[str, int], ...] = (
+    ("tiny", 77691713),
+    ("tiny-q5_1", 32152673),
+    ("tiny-q8_0", 43537433),
+    ("base", 147951465),
+    ("base-q5_1", 59707625),
+    ("base-q8_0", 81768585),
+    ("small", 487601967),
+    ("small-q5_1", 190085487),
+    ("small-q8_0", 264464607),
+    ("medium", 1533763059),
+    ("medium-q5_0", 539212467),
+    ("medium-q8_0", 823369779),
+    ("large-v3", 3095033483),
+    ("large-v3-q5_0", 1081140203),
+    ("large-v3-turbo", 1624555275),
+    ("large-v3-turbo-q5_0", 574041195),
+    ("large-v3-turbo-q8_0", 874188075),
+)
+
 SETUP_MODELS: MappingProxyType[str, SetupModel] = MappingProxyType(
     {
         model.ref: model
@@ -217,14 +243,9 @@ SETUP_MODELS: MappingProxyType[str, SetupModel] = MappingProxyType(
                 1632087572,
                 False,
             ),
-            SetupModel("whisper-cpp", "base", "GGML", "ggerganov/whisper.cpp", 147951465, False),
-            SetupModel(
-                "whisper-cpp",
-                "large-v3-turbo-q5_0",
-                "GGML",
-                "ggerganov/whisper.cpp",
-                574041195,
-                False,
+            *(
+                SetupModel("whisper-cpp", model_id, "GGML", "ggerganov/whisper.cpp", size, False)
+                for model_id, size in WHISPER_CPP_SETUP_FILES
             ),
             SetupModel(
                 "whisper-cpp-vad",
