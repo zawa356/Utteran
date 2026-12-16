@@ -1,6 +1,6 @@
 import { unlinkSync, writeFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { choose, expect, SESSION } from "./fixtures";
+import { choose, expect, revealLibrary, SESSION } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -186,6 +186,7 @@ test("FRS-04 (#103 P2-2) a verification plan that fails (error, then unknown) st
   });
   expect(created.status(), await created.text()).toBe(201);
   await app.reload();
+  await revealLibrary(app); // #100 UX-034: opened on request only
   await choose(app, "v1-preset-select", /FRS-04 English/);
   await app.getByTestId("nav-setup").click();
   await app.getByTestId("fsetup-ready-check").click();
