@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import stat
 import sys
 import zipfile
@@ -20,6 +22,9 @@ from utteran.native import (
 sys.path.insert(0, str(Path(__file__).parents[1] / "tools"))
 import native_dist
 from native_dist import DistError, pack, verify
+
+import utteran.native_dist as product_dist
+from utteran.native_dist import native_build_id
 
 
 def _fake_build(native_dir: Path, variant: str = "cpu", requires: list[str] | None = None) -> Path:
@@ -55,7 +60,7 @@ def _fake_build(native_dir: Path, variant: str = "cpu", requires: list[str] | No
             variant: {
                 "executable": str(executable.resolve()),
                 "patch_level": WHISPER_CPP_PATCH_LEVEL,
-                "cmake_flags": ["-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=OFF"],
+                "cmake_flags": ["-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=OFF", "-DGGML_NATIVE=OFF"],
                 "requires": requires or [],
             }
         },
@@ -254,3 +259,170 @@ def test_smoke_uses_absolute_paths_for_relative_extract_target(
     assert cwd == tmp_path.resolve() / "install"
     assert Path(command[0]).is_absolute()
     assert Path(command[0]).parent == cwd and Path(command[0]).is_file()
+
+
+# --------------------------------------------------------------------------- #8 H7 (0.1.81)
+
+
+@pytest.mark.parametrize(
+    "name", ["CON", "nul.dll", "Aux.txt", "COM1.dll", "lpt9", "evil.dll.", "licenses/PRN.txt"]
+)
+def test_verify_refuses_windows_reserved_and_trailing_dot_names(packed: Path, name: str) -> None:
+    def add(entries: dict[str, bytes]) -> None:
+        entries[name] = b"x"
+        manifest = json.loads(entries["manifest.json"])
+        manifest["files"].append(
+            {"path": name, "sha256": hashlib.sha256(b"x").hexdigest(), "size": 1}
+        )
+        entries["manifest.json"] = json.dumps(manifest).encode()
+
+    _rewrite(packed, add)
+    with pytest.raises(DistError, match="not allowed"):
+        verify(packed, variant="cpu")
+
+
+def test_pack_refuses_a_host_specific_build(tmp_path: Path) -> None:
+    _fake_build(tmp_path / "native")
+    manifest_path = NativeBuilder(tmp_path / "native").manifest_path
+    data = json.loads(manifest_path.read_text())
+    data["backends"]["cpu"]["cmake_flags"] = ["-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=OFF"]
+    manifest_path.write_text(json.dumps(data))
+    with pytest.raises(DistError, match="not built for distribution"):
+        pack(tmp_path / "native", "cpu", tmp_path / "out")
+
+
+def test_pack_records_build_identity_separate_from_the_app_version(packed: Path) -> None:
+    with zipfile.ZipFile(packed) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    assert manifest["distribution"] == {
+        "build_id": native_build_id(),
+        "cpu_baseline": "x86-64-avx2",
+    }
+    assert WHISPER_CPP_COMMIT[:12] in native_build_id()
+    assert "0.1." not in native_build_id()
+
+
+def test_verify_refuses_another_native_build_id(packed: Path) -> None:
+    _edit_manifest(packed, lambda m: m["distribution"].update(build_id="whisper.cpp-old"))
+    with pytest.raises(DistError, match="native build id"):
+        verify(packed, variant="cpu")
+
+
+def test_verify_extracts_the_bytes_it_hashed_even_if_the_file_is_swapped(
+    packed: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trusted = hashlib.sha256(packed.read_bytes()).hexdigest()
+    swapped = tmp_path / "swapped.zip"
+    shutil.copy(packed, swapped)
+
+    def tamper(entries: dict[str, bytes]) -> None:
+        entries["ggml.dll"] = b"attacker"
+        manifest = json.loads(entries["manifest.json"])
+        for item in manifest["files"]:
+            if item["path"] == "ggml.dll":
+                item.update(sha256=hashlib.sha256(b"attacker").hexdigest(), size=8)
+        entries["manifest.json"] = json.dumps(manifest).encode()
+
+    _rewrite(swapped, tamper)
+    real_zipfile = zipfile.ZipFile
+
+    def swap_then_open(file: Any, *args: Any, **kwargs: Any) -> zipfile.ZipFile:
+        os.replace(swapped, packed)  # after the hash check, before reading entries
+        return real_zipfile(file, *args, **kwargs)
+
+    monkeypatch.setattr(product_dist.zipfile, "ZipFile", swap_then_open)
+    target = tmp_path / "install"
+    verify(packed, variant="cpu", expected_sha256=trusted, extract_to=target)
+    assert (target / "ggml.dll").read_bytes() == b"synthetic ggml"
+
+
+def _synthetic_pe(imports: list[str], delay: list[str] = ()) -> bytes:  # type: ignore[assignment]
+    """Minimal PE32+ with one section holding import and delay-import tables."""
+    section_rva, raw = 0x1000, 0x200
+    body = bytearray(0x400)
+    names_at = 0x200
+    name_rvas = []
+    cursor = names_at
+    for name in [*imports, *delay]:
+        body[cursor : cursor + len(name)] = name.encode()
+        name_rvas.append(section_rva + cursor)
+        cursor += len(name) + 1
+    for index in range(len(imports)):
+        body[20 * index + 12 : 20 * index + 16] = name_rvas[index].to_bytes(4, "little")
+    delay_at = 0x100
+    for index in range(len(delay)):
+        offset = delay_at + 32 * index
+        body[offset + 4 : offset + 8] = name_rvas[len(imports) + index].to_bytes(4, "little")
+    header = bytearray(0x200)
+    header[:2] = b"MZ"
+    header[0x3C:0x40] = (0x40).to_bytes(4, "little")
+    header[0x40:0x44] = b"PE\0\0"
+    coff = 0x44
+    header[coff + 2 : coff + 4] = (1).to_bytes(2, "little")
+    header[coff + 16 : coff + 18] = (240).to_bytes(2, "little")
+    optional = coff + 20
+    header[optional : optional + 2] = (0x20B).to_bytes(2, "little")
+    directories = optional + 112
+    header[directories + 8 : directories + 12] = section_rva.to_bytes(4, "little")
+    if delay:
+        header[directories + 104 : directories + 108] = (section_rva + delay_at).to_bytes(
+            4, "little"
+        )
+    table = optional + 240
+    header[table + 8 : table + 12] = len(body).to_bytes(4, "little")
+    header[table + 12 : table + 16] = section_rva.to_bytes(4, "little")
+    header[table + 16 : table + 20] = len(body).to_bytes(4, "little")
+    header[table + 20 : table + 24] = raw.to_bytes(4, "little")
+    return bytes(header) + bytes(body)
+
+
+def test_pe_imports_reads_normal_and_delay_load_tables(tmp_path: Path) -> None:
+    path = tmp_path / "x.dll"
+    path.write_bytes(_synthetic_pe(["KERNEL32.dll", "ggml.dll"], ["vulkan-1.dll"]))
+    assert native_dist.pe_imports(path) == {"KERNEL32.dll", "ggml.dll", "vulkan-1.dll"}
+    path.write_bytes(b"not a pe")
+    with pytest.raises(DistError, match="not a PE"):
+        native_dist.pe_imports(path)
+
+
+def _win_manifest(files: list[str]) -> dict[str, Any]:
+    return {"platform": "win-amd64", "files": [{"path": name} for name in files]}
+
+
+def test_dependency_check_allows_bundle_os_and_declared_runtime_only(tmp_path: Path) -> None:
+    (tmp_path / "whisper-cli.exe").write_bytes(
+        _synthetic_pe(["whisper.dll", "KERNEL32.dll", "MSVCP140.dll", "VCOMP140.DLL"])
+    )
+    (tmp_path / "whisper.dll").write_bytes(_synthetic_pe(["vulkan-1.dll"]))
+    manifest = _win_manifest(["whisper-cli.exe", "whisper.dll"])
+    assert native_dist.check_dependencies(tmp_path, manifest, "vulkan") == [
+        "kernel32.dll",
+        "msvcp140.dll",
+        "vcomp140.dll",
+        "vulkan-1.dll",
+    ]
+    with pytest.raises(DistError, match=r"undeclared DLL: vulkan-1\.dll"):
+        native_dist.check_dependencies(tmp_path, manifest, "cpu")
+    (tmp_path / "whisper.dll").write_bytes(_synthetic_pe(["glslang.dll"]))
+    with pytest.raises(DistError, match=r"undeclared DLL: glslang\.dll"):
+        native_dist.check_dependencies(tmp_path, manifest, "vulkan")
+
+
+def test_smoke_runs_under_a_clean_path_and_checks_the_transcription(
+    packed: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "install"
+    manifest = verify(packed, variant="cpu", extract_to=target)
+    seen: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run(command: list[str], *, env: dict[str, str], **_: Any) -> Any:
+        seen.append((command, env))
+        if "-oj" in command:
+            Path(command[command.index("-of") + 1] + ".json").write_text('{"transcription": []}')
+        return type("Result", (), {"returncode": 0, "stderr": b""})()
+
+    monkeypatch.setenv("PATH", "/developer/tools")
+    monkeypatch.setattr(native_dist.subprocess, "run", fake_run)
+    native_dist.smoke(target, manifest, "cpu", model=tmp_path / "m.bin", audio=tmp_path / "a.wav")
+    assert len(seen) == 2
+    assert all("/developer/tools" not in env.get("PATH", "") for _, env in seen)

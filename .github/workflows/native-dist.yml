@@ -1,0 +1,160 @@
+name: Native distribution (whisper.cpp)
+
+# #8 H7: build, pack and verify the prebuilt whisper.cpp variants on GitHub-hosted
+# Windows runners. Separate from the product CI and from any Rust safe-fs workflow.
+# PR runs only produce short-lived development Actions artifacts: no release,
+# no write permission. Publishing a fixed native release is a separate owner step.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - ".github/workflows/native-dist.yml"
+      - "src/utteran/native.py"
+      - "src/utteran/native_dist.py"
+      - "tools/native_dist.py"
+      - "pyproject.toml"
+      - "uv.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-dist-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # LunarG SDK (glslc, headers, vulkan-1.lib), pinned with the digest LunarG publishes.
+  VULKAN_SDK_VERSION: "1.4.341.1"
+  VULKAN_SDK_SHA256: "bcf2d75aa9556889ab974858666e20b3655b6055a0db704ccb47279ff33b5bfe"
+  # CPU smoke transcription model: ggerganov/whisper.cpp at a fixed revision (LFS sha256).
+  SMOKE_MODEL_URL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny-q5_1.bin"
+  SMOKE_MODEL_SHA256: "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
+
+jobs:
+  build:
+    name: Windows x64 ${{ matrix.variant }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu, vulkan, openvino, openvino_vulkan]
+    env:
+      # Short root: ggml's nested Vulkan shader build is close to MSVC FileTracker's path limit.
+      UTTERAN_NATIVE_DIR: C:\un
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install the locked build environment
+        run: uv sync --locked --extra whisper-cpp
+      - name: Install the locked OpenVINO package
+        if: contains(matrix.variant, 'openvino')
+        run: |
+          $version = uv run --no-sync python -c "import tomllib; d = tomllib.load(open('uv.lock', 'rb')); print(next(p['version'] for p in d['package'] if p['name'] == 'openvino'))"
+          if ($LASTEXITCODE -ne 0 -or -not $version) { throw "openvino version not found in uv.lock" }
+          Write-Host "openvino==$version (uv.lock)"
+          uv pip install "openvino==$version"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install the pinned Vulkan SDK
+        if: contains(matrix.variant, 'vulkan')
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "vulkansdk.exe"
+          curl.exe -fsSL --retry 3 -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:VULKAN_SDK_SHA256) { throw "Vulkan SDK SHA-256 mismatch: $hash" }
+          $root = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+          $process = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @(
+            "--root", $root, "--accept-licenses", "--default-answer", "--confirm-command", "install")
+          if ($process.ExitCode -ne 0) { throw "Vulkan SDK installer exit $($process.ExitCode)" }
+          if (-not (Test-Path "$root\Bin\glslc.exe")) { throw "glslc missing after install" }
+          "VULKAN_SDK=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$root\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build (compile-only distribution path, portable CPU baseline)
+        timeout-minutes: 80
+        run: |
+          uv run --no-sync utteran native build --variant ${{ matrix.variant }} --distribution --managed-root
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Pack
+        run: |
+          uv run --no-sync python tools/native_dist.py pack --native-dir $env:UTTERAN_NATIVE_DIR --variant ${{ matrix.variant }} --out dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist | Format-Table Name, Length
+          Get-Content dist\*.sha256
+      - name: Prepare the CPU smoke transcription input
+        if: matrix.variant == 'cpu'
+        run: |
+          $model = Join-Path $env:RUNNER_TEMP "smoke-model.bin"
+          curl.exe -fsSL --retry 3 -o $model $env:SMOKE_MODEL_URL
+          if ($LASTEXITCODE -ne 0) { throw "model download failed" }
+          $hash = (Get-FileHash $model -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:SMOKE_MODEL_SHA256) { throw "smoke model SHA-256 mismatch: $hash" }
+          # Synthetic 3 s 16 kHz mono tone: proves the decode path runs, not accuracy.
+          uv run --no-sync python -c "import math, struct, sys, wave; w = wave.open(sys.argv[1], 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b''.join(struct.pack('<h', int(3000 * math.sin(2 * math.pi * 440 * i / 16000))) for i in range(48000))); w.close()" (Join-Path $env:RUNNER_TEMP "smoke.wav")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify, extract, PE dependency check and clean-PATH smoke
+        run: |
+          $archive = Get-ChildItem dist\*.zip | Select-Object -First 1
+          $sha = (Get-Content "$($archive.FullName).sha256").Split(" ")[0]
+          $cmd = @("verify", $archive.FullName, "--variant", "${{ matrix.variant }}", "--sha256", $sha,
+                    "--extract-to", (Join-Path $env:RUNNER_TEMP "extract"), "--smoke")
+          if ("${{ matrix.variant }}" -eq "cpu") {
+            $cmd += @("--model", (Join-Path $env:RUNNER_TEMP "smoke-model.bin"), "--audio", (Join-Path $env:RUNNER_TEMP "smoke.wav"))
+          }
+          if ("${{ matrix.variant }}".Contains("vulkan")) {
+            # The GPU driver provides the Vulkan loader on user machines; the runner has no GPU.
+            if (Test-Path "$env:SystemRoot\System32\vulkan-1.dll") {
+              Write-Host "Vulkan loader: System32"
+            } else {
+              $loader = Get-ChildItem -Path $env:VULKAN_SDK -Recurse -Filter vulkan-1.dll | Select-Object -First 1
+              if (-not $loader) { throw "no Vulkan loader on the runner" }
+              Write-Host "Vulkan loader: SDK $($loader.DirectoryName)"
+              $cmd += @("--runtime-dir", $loader.DirectoryName)
+            }
+          }
+          uv run --no-sync python tools/native_dist.py @args
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload the development artifact (not a release)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.variant }}
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.variant }}-logs
+          path: C:\un\win-amd64\logs\
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Build provenance for the exact archives, only on a manual run (never on PRs).
+  # It complements, and never replaces, the fixed digest catalog Setup trusts.
+  attest:
+    name: Attest build provenance
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.zip

@@ -1573,6 +1573,14 @@ def native_build_command(
     ] = False,
     config_path: Annotated[Path | None, typer.Option("--config")] = None,
     managed_root: Annotated[bool, typer.Option("--managed-root", hidden=True)] = False,
+    distribution: Annotated[
+        bool,
+        typer.Option(
+            "--distribution",
+            hidden=True,
+            help="開発/CI用: GPU probeなしのcompile-only・可搬CPU命令セットで配布用にビルド",
+        ),
+    ] = False,
 ) -> None:
     """Build whisper.cpp variants whose prerequisites are currently satisfied."""
     try:
@@ -1586,7 +1594,7 @@ def native_build_command(
             "処理中は終了せず、そのままお待ちください。"
         )
         builder = NativeBuilder(native_dir)
-        manifest = builder.build_all(variants=variants, force=force)
+        manifest = builder.build_all(variants=variants, force=force, distribution=distribution)
     except UtteranError as exc:
         _exit_expected(exc)
     errors = cast(dict[str, str], manifest.get("errors", {}))

@@ -102,6 +102,11 @@ _BUILD_DIR_SLUGS: dict[str, str] = {
 }
 VARIANT_NAMES: tuple[str, ...] = ("cpu", "openvino", "vulkan", "openvino_vulkan")
 
+#: Distribution builds (#8 H7) must not inherit the CI runner's CPU: ggml's
+#: GGML_NATIVE=OFF keeps its default x86-64 baseline (SSE4.2/AVX/AVX2/BMI2/FMA/F16C).
+DIST_CPU_BASELINE = "x86-64-avx2"
+DIST_CMAKE_FLAGS: tuple[str, ...] = ("-DGGML_NATIVE=OFF",)
+
 _ENV_NATIVE_DIR = "UTTERAN_NATIVE_DIR"
 
 
@@ -280,6 +285,13 @@ def probe_openvino_gpu() -> tuple[PrerequisiteCheck, str | None]:
         return PrerequisiteCheck(True), full_name
     except Exception as exc:  # report any OpenVINO init failure as unavailable
         return PrerequisiteCheck(False, f"OpenVINO初期化に失敗しました: {exc}"), None
+
+
+def _probe_openvino_package() -> PrerequisiteCheck:
+    """Compile-only check: the openvino package is importable (no device needed)."""
+    if importlib.util.find_spec("openvino") is None:
+        return PrerequisiteCheck(False, "openvino パッケージがありません。")
+    return PrerequisiteCheck(True)
 
 
 def resolve_openvino_cmake_dir() -> Path | None:
@@ -591,9 +603,17 @@ class NativeBuilder:
         *,
         variants: Sequence[str] = VARIANT_NAMES,
         force: bool = False,
+        distribution: bool = False,
     ) -> dict[str, Any]:
-        """Build every requested, prerequisite-satisfying variant; skip the rest."""
+        """Build every requested, prerequisite-satisfying variant; skip the rest.
+
+        ``distribution`` is the explicit developer/CI compile-only path (#8 H7):
+        it skips the build-time OpenVINO *GPU* probe (CI has no GPU; the package
+        and its CMake config are still required) and builds for the portable CPU
+        baseline. Runtime device/route/readiness checks are untouched.
+        """
         self._ensure_source(force=force)
+        extra = DIST_CMAKE_FLAGS if distribution else ()
         cmake = self._find_cmake()
         existing = self.load_manifest()
         results: dict[str, BuildResult] = {}
@@ -605,7 +625,7 @@ class NativeBuilder:
                 results["cpu"] = self._build_variant(
                     "cpu",
                     cmake,
-                    ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=OFF"),
+                    ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=OFF", *extra),
                     force=force,
                     existing=existing,
                 )
@@ -614,7 +634,7 @@ class NativeBuilder:
 
         openvino_ok = False
         if "openvino" in requested or "openvino_vulkan" in requested:
-            check, _device = probe_openvino_gpu()
+            check = _probe_openvino_package() if distribution else probe_openvino_gpu()[0]
             openvino_dir = resolve_openvino_cmake_dir() if check.available else None
             if not check.available:
                 errors["openvino"] = check.detail or "OpenVINOが利用できません。"
@@ -629,6 +649,7 @@ class NativeBuilder:
                             "-DWHISPER_OPENVINO=ON",
                             "-DGGML_VULKAN=OFF",
                             f"-DOpenVINO_DIR={openvino_dir}",
+                            *extra,
                         ),
                         force=force,
                         existing=existing,
@@ -652,7 +673,7 @@ class NativeBuilder:
                     results["vulkan"] = self._build_variant(
                         "vulkan",
                         cmake,
-                        ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=ON"),
+                        ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=ON", *extra),
                         force=force,
                         existing=existing,
                         requires=("vulkan",),
@@ -673,6 +694,7 @@ class NativeBuilder:
                             "-DWHISPER_OPENVINO=ON",
                             "-DGGML_VULKAN=ON",
                             f"-DOpenVINO_DIR={openvino_dir}",
+                            *extra,
                         ),
                         force=force,
                         existing=existing,

@@ -21,13 +21,11 @@ Usage::
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.metadata
 import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -37,6 +35,8 @@ from pathlib import Path
 from typing import Any
 
 from utteran.native import (
+    DIST_CMAKE_FLAGS,
+    DIST_CPU_BASELINE,
     MANIFEST_SCHEMA_VERSION,
     VARIANT_NAMES,
     WHISPER_CPP_COMMIT,
@@ -44,52 +44,46 @@ from utteran.native import (
     WHISPER_CPP_REPOSITORY,
     WHISPER_CPP_TAG,
     NativeBuilder,
-    platform_key,
+    resolve_runtime_library_dirs,
+)
+from utteran.native_dist import (
+    DIST_KIND,
+    MANIFEST_NAME,
+    MAX_ENTRIES,
+    MAX_FILE_BYTES,
+    VARIANT_REQUIRES,
+    DistError,
+    archive_name,
+    entry_name_allowed,
+    native_build_id,
+    sha256_file,
+    verify,
 )
 
-DIST_KIND = "utteran-native-dist"
-MANIFEST_NAME = "manifest.json"
-MAX_ENTRIES = 256
-MAX_FILE_BYTES = 512 * 1024 * 1024
-MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
-MAX_MANIFEST_BYTES = 1024 * 1024
-_CHUNK = 1024 * 1024
-# Flat payload plus licenses/: no drive letters, ADS, backslashes, dot segments.
-_ENTRY_PATTERN = re.compile(r"(?:licenses/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+__all__ = ["DistError", "check_dependencies", "pack", "smoke", "verify"]
+
 # Windows DLLs sit beside whisper-cli. POSIX builds keep the SONAME-named copy
 # (libggml.so.0) only; Linux/macOS archives are a mechanism check, not a target.
 _SHARED_LIBRARY = re.compile(r".+\.(?:dll|dylib|so\.\d+)", re.IGNORECASE)
 # whisper.cpp's top-level MIT LICENSE also covers the vendored ggml.
 _LICENSE_SOURCES = (("LICENSE", "whisper.cpp-LICENSE"),)
-# Mirrors the `requires` NativeBuilder.build_all records per variant.
-_VARIANT_REQUIRES: Mapping[str, tuple[str, ...]] = {
-    "cpu": (),
-    "openvino": ("openvino",),
-    "vulkan": ("vulkan",),
-    "openvino_vulkan": ("openvino", "vulkan"),
-}
 # Not bundled: the user's driver/runtime provides them and they are checked separately.
 _RUNTIME_NOTES: Mapping[str, str] = {
     "openvino": "OpenVINO runtime DLLs come from the active profile venv (not bundled).",
     "vulkan": "Vulkan loader (vulkan-1) comes from the GPU driver (not bundled).",
 }
 _WINDOWS_RUNTIME_NOTE = "Microsoft Visual C++ runtime incl. vcomp140 (not bundled)."
-
-
-class DistError(Exception):
-    """A distribution archive could not be produced or failed verification."""
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        while chunk := stream.read(_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def archive_name(platform: str, variant: str) -> str:
-    return f"utteran-whisper-cpp-{WHISPER_CPP_TAG}-{platform}-{variant}.zip"
+# Imports a bundled PE may leave to the OS / runtime prerequisites (case-insensitive).
+_SYSTEM_IMPORTS = re.compile(
+    r"(?:api-ms-win-.*|ext-ms-.*|kernel32|kernelbase|user32|advapi32|shell32|ole32|oleaut32|"
+    r"ws2_32|bcrypt|ntdll|shlwapi|gdi32|winmm|dbghelp|psapi|setupapi|cfgmgr32|version|"
+    r"msvcp140(?:_\w+)?|vcruntime140(?:_\d)?|vcomp140|ucrtbase)\.dll",
+    re.IGNORECASE,
+)
+_RUNTIME_IMPORTS: Mapping[str, re.Pattern[str]] = {
+    "vulkan": re.compile(r"vulkan-1\.dll", re.IGNORECASE),
+    "openvino": re.compile(r"openvino(?:_\w+)?\.dll|tbb\w*\.dll", re.IGNORECASE),
+}
 
 
 def _cmake_provenance(build_dir: Path) -> dict[str, str]:
@@ -112,6 +106,10 @@ def _cmake_provenance(build_dir: Path) -> dict[str, str]:
 
 def _dependency_versions(requires: Sequence[str]) -> dict[str, str]:
     versions: dict[str, str] = {}
+    if "vulkan" in requires:
+        # The LunarG SDK root ends in its version (e.g. C:/VulkanSDK/1.4.341.1); only that is kept.
+        sdk = os.environ.get("VULKAN_SDK")
+        versions["vulkan_sdk"] = Path(sdk).name if sdk else "unknown"
     if "openvino" in requires:
         try:
             versions["openvino"] = importlib.metadata.version("openvino")
@@ -143,8 +141,14 @@ def pack(native_dir: Path, variant: str, out_dir: Path) -> Path:
             f"run `utteran native build --variant {variant}` first"
         )
     entry = manifest["backends"][variant]
+    flags = [str(flag) for flag in entry.get("cmake_flags", [])]
+    if not set(DIST_CMAKE_FLAGS) <= set(flags):
+        raise DistError(
+            f"{variant} was not built for distribution (host-specific CPU flags); "
+            f"run `utteran native build --variant {variant} --distribution --force`"
+        )
     requires = tuple(str(item) for item in entry.get("requires", []))
-    if requires != _VARIANT_REQUIRES[variant]:
+    if requires != VARIANT_REQUIRES[variant]:
         raise DistError(f"{variant} build records unexpected requires: {list(requires)}")
 
     payload: dict[str, Path] = {executable.name: executable}
@@ -161,7 +165,7 @@ def pack(native_dir: Path, variant: str, out_dir: Path) -> Path:
 
     files = []
     for name, path in sorted(payload.items()):
-        if not _ENTRY_PATTERN.fullmatch(name):
+        if not entry_name_allowed(name):
             raise DistError(f"file name not allowed in an archive: {name}")
         size = path.stat().st_size
         if size > MAX_FILE_BYTES:
@@ -182,11 +186,12 @@ def pack(native_dir: Path, variant: str, out_dir: Path) -> Path:
             "repository": WHISPER_CPP_REPOSITORY,
         },
         "built_at": manifest.get("built_at"),
+        "distribution": {"build_id": native_build_id(), "cpu_baseline": DIST_CPU_BASELINE},
         "backends": {
             variant: {
                 "executable": executable.name,
                 "patch_level": WHISPER_CPP_PATCH_LEVEL,
-                "cmake_flags": list(entry.get("cmake_flags", [])),
+                "cmake_flags": flags,
                 "requires": list(requires),
             }
         },
@@ -196,6 +201,8 @@ def pack(native_dir: Path, variant: str, out_dir: Path) -> Path:
             "dependencies": _dependency_versions(requires),
             "runtime_requirements": runtime,
             "ci_run": _ci_run(),
+            # Build recipe only; compatibility is decided by build_id, not the app version.
+            "utteran_source_commit": os.environ.get("GITHUB_SHA"),
         },
     }
 
@@ -220,186 +227,134 @@ def pack(native_dir: Path, variant: str, out_dir: Path) -> Path:
     return target
 
 
-def _read_sidecar(archive_path: Path) -> str:
-    sidecar = archive_path.with_name(archive_path.name + ".sha256")
-    try:
-        fields = sidecar.read_text(encoding="utf-8").split()
-    except OSError as exc:
-        raise DistError(f"no expected SHA-256: pass --sha256 or provide {sidecar.name}") from exc
-    if len(fields) != 2 or fields[1] != archive_path.name:
-        raise DistError(f"malformed {sidecar.name}")
-    return fields[0]
+def pe_imports(path: Path) -> set[str]:
+    """DLL names a PE32+ file imports (normal and delay-load), read from its headers."""
+    data = path.read_bytes()
+
+    def u16(offset: int) -> int:
+        return int.from_bytes(data[offset : offset + 2], "little")
+
+    def u32(offset: int) -> int:
+        return int.from_bytes(data[offset : offset + 4], "little")
+
+    if data[:2] != b"MZ":
+        raise DistError(f"not a PE file: {path.name}")
+    header = u32(0x3C)
+    if data[header : header + 4] != b"PE\0\0":
+        raise DistError(f"not a PE file: {path.name}")
+    sections, optional_size = u16(header + 6), u16(header + 20)
+    optional = header + 24
+    if u16(optional) != 0x20B:
+        raise DistError(f"not a 64-bit PE file: {path.name}")
+    directories = optional + 112
+    table = optional + optional_size
+    spans = [
+        (u32(entry + 12), max(u32(entry + 8), u32(entry + 16)), u32(entry + 20))
+        for entry in (table + 40 * index for index in range(sections))
+    ]
+
+    def offset(rva: int) -> int:
+        for start, size, raw in spans:
+            if start <= rva < start + size:
+                return raw + rva - start
+        raise DistError(f"malformed import table: {path.name}")
+
+    def name(rva: int) -> str:
+        start = offset(rva)
+        return data[start : data.index(b"\0", start)].decode("ascii")
+
+    found: set[str] = set()
+    for index, size, name_field in ((1, 20, 12), (13, 32, 4)):
+        rva = u32(directories + 8 * index)
+        if not rva:
+            continue
+        cursor = offset(rva)
+        while any(data[cursor : cursor + size]):
+            found.add(name(u32(cursor + name_field)))
+            cursor += size
+    return found
 
 
-def _validate_manifest(manifest: Any, *, variant: str, platform: str) -> dict[str, dict[str, Any]]:
-    """Return the expected entries by path, or raise on any mismatch."""
-    if not isinstance(manifest, dict):
-        raise DistError("manifest is not an object")
-    if manifest.get("kind") != DIST_KIND or manifest.get("schema_version") != (
-        MANIFEST_SCHEMA_VERSION
-    ):
-        raise DistError("not a supported distribution manifest")
-    if manifest.get("platform") != platform:
-        raise DistError(f"platform mismatch: {manifest.get('platform')!r} != {platform!r}")
-    whisper_cpp = manifest.get("whisper_cpp")
-    if (
-        not isinstance(whisper_cpp, dict)
-        or whisper_cpp.get("commit") != WHISPER_CPP_COMMIT
-        or whisper_cpp.get("patch_level") != WHISPER_CPP_PATCH_LEVEL
-    ):
-        raise DistError("whisper.cpp commit/patch level differs from this Utteran version")
-    backends = manifest.get("backends")
-    if not isinstance(backends, dict) or list(backends) != [variant]:
-        raise DistError(f"variant mismatch: archive holds {list(backends or {})}, need {variant}")
-    backend = backends[variant]
-    if (
-        not isinstance(backend, dict)
-        or backend.get("patch_level") != WHISPER_CPP_PATCH_LEVEL
-        or backend.get("requires") != list(_VARIANT_REQUIRES[variant])
-        or backend.get("executable") not in {"whisper-cli", "whisper-cli.exe"}
-    ):
-        raise DistError(f"{variant} backend entry is inconsistent")
-    files = manifest.get("files")
-    if not isinstance(files, list) or not files or len(files) + 1 > MAX_ENTRIES:
-        raise DistError("manifest file list is missing or too long")
-    expected: dict[str, dict[str, Any]] = {}
-    seen: set[str] = set()
-    total = 0
-    for item in files:
-        if not isinstance(item, dict):
-            raise DistError("malformed file entry")
-        path, digest, size = item.get("path"), item.get("sha256"), item.get("size")
-        if not isinstance(path, str) or not _ENTRY_PATTERN.fullmatch(path):
-            raise DistError(f"file name not allowed: {path!r}")
-        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-            raise DistError(f"malformed sha256 for {path}")
-        if not isinstance(size, int) or isinstance(size, bool) or not 0 <= size <= MAX_FILE_BYTES:
-            raise DistError(f"size out of range for {path}")
-        if path.casefold() in seen or path.casefold() == MANIFEST_NAME:
-            raise DistError(f"duplicate file entry: {path}")
-        seen.add(path.casefold())
-        total += size
-        expected[path] = item
-    if total > MAX_TOTAL_BYTES:
-        raise DistError("archive payload too large")
-    if backend["executable"] not in expected:
-        raise DistError("executable is not listed in the manifest")
-    return expected
+def check_dependencies(extracted: Path, manifest: Mapping[str, Any], variant: str) -> list[str]:
+    """Every bundled PE import resolves to the bundle, the OS, or a declared runtime.
 
-
-def verify(
-    archive_path: Path,
-    *,
-    variant: str,
-    platform: str | None = None,
-    expected_sha256: str | None = None,
-    extract_to: Path | None = None,
-) -> dict[str, Any]:
-    """Check archive hash, entries and every file hash; optionally extract atomically.
-
-    ``extract_to`` must not exist yet: an install never lands on top of an
-    older native tree, and a failed check leaves nothing at that path.
+    Returns the sorted external DLLs (for the CI log). POSIX archives are skipped.
     """
-    if variant not in VARIANT_NAMES:
-        raise DistError(f"unknown variant: {variant}")
-    platform = platform or platform_key()
-    expected_archive = (expected_sha256 or _read_sidecar(archive_path)).lower()
-    if sha256_file(archive_path) != expected_archive:
-        raise DistError("archive SHA-256 mismatch")
-    if extract_to is not None and (extract_to.exists() or extract_to.is_symlink()):
-        raise DistError(f"extraction target already exists: {extract_to}")
-
-    staging: Path | None = None
-    manifest: dict[str, Any]
-    try:
-        with zipfile.ZipFile(archive_path) as archive:
-            infos = archive.infolist()
-            if len(infos) > MAX_ENTRIES:
-                raise DistError("too many archive entries")
-            names = [info.filename for info in infos]
-            if len({name.casefold() for name in names}) != len(names):
-                raise DistError("duplicate archive entries")
-            for info in infos:
-                mode = info.external_attr >> 16
-                if info.is_dir() or stat.S_ISLNK(mode) or info.flag_bits & 0x1:
-                    raise DistError(f"entry type not allowed: {info.filename}")
-            manifest_info = next((i for i in infos if i.filename == MANIFEST_NAME), None)
-            if manifest_info is None or manifest_info.file_size > MAX_MANIFEST_BYTES:
-                raise DistError("manifest.json missing or too large")
-            try:
-                manifest = json.loads(archive.read(manifest_info).decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise DistError("manifest.json is not valid JSON") from exc
-            expected = _validate_manifest(manifest, variant=variant, platform=platform)
-            if set(names) != set(expected) | {MANIFEST_NAME}:
-                raise DistError("archive entries differ from the manifest file list")
-
-            if extract_to is not None:
-                extract_to.parent.mkdir(parents=True, exist_ok=True)
-                staging = Path(
-                    tempfile.mkdtemp(dir=extract_to.parent, prefix=f".{extract_to.name}.partial-")
-                )
-            for info in infos:
-                if info.filename == MANIFEST_NAME:
-                    continue
-                item = expected[info.filename]
-                if info.file_size != item["size"]:
-                    raise DistError(f"size mismatch: {info.filename}")
-                digest = hashlib.sha256()
-                written = 0
-                sink = None
-                if staging is not None:
-                    destination = staging / info.filename
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    sink = destination.open("xb")
-                try:
-                    with archive.open(info) as stream:
-                        while chunk := stream.read(_CHUNK):
-                            written += len(chunk)
-                            if written > item["size"]:
-                                raise DistError(f"size mismatch: {info.filename}")
-                            digest.update(chunk)
-                            if sink is not None:
-                                sink.write(chunk)
-                finally:
-                    if sink is not None:
-                        sink.close()
-                if written != item["size"] or digest.hexdigest() != item["sha256"]:
-                    raise DistError(f"SHA-256 mismatch: {info.filename}")
-            if staging is not None and extract_to is not None:
-                (staging / MANIFEST_NAME).write_bytes(archive.read(manifest_info))
-                executable = staging / manifest["backends"][variant]["executable"]
-                executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
-                staging.rename(extract_to)
-                staging = None
-    except zipfile.BadZipFile as exc:
-        raise DistError("not a valid zip archive") from exc
-    finally:
-        if staging is not None:
-            shutil.rmtree(staging, ignore_errors=True)
-    return manifest
+    if not str(manifest.get("platform", "")).startswith("win-"):
+        return []
+    files = [str(item["path"]) for item in manifest["files"]]
+    binaries = [name for name in files if name.lower().endswith((".exe", ".dll"))]
+    if not binaries:
+        return []
+    bundled = {name.lower() for name in files}
+    allowed = [_SYSTEM_IMPORTS] + [_RUNTIME_IMPORTS[r] for r in VARIANT_REQUIRES[variant]]
+    external: set[str] = set()
+    for binary in binaries:
+        for imported in pe_imports(extracted / binary):
+            if imported.lower() in bundled:
+                continue
+            if not any(pattern.fullmatch(imported) for pattern in allowed):
+                raise DistError(f"{binary} imports an undeclared DLL: {imported}")
+            external.add(imported.lower())
+    return sorted(external)
 
 
-def smoke(extracted: Path, manifest: Mapping[str, Any], variant: str) -> None:
-    """Run ``whisper-cli --help`` from a verified extraction to catch missing DLLs."""
+def _clean_env(extracted: Path, variant: str, runtime_dirs: Sequence[Path]) -> dict[str, str]:
+    """No developer PATH: only the OS, the variant's declared runtime dirs and the bundle."""
+    env = dict(os.environ)
+    dirs = [*runtime_dirs, *resolve_runtime_library_dirs(variant)]
+    if sys.platform.startswith("win"):
+        system_root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        env["PATH"] = os.pathsep.join(
+            [str(path) for path in dirs] + [rf"{system_root}\System32", system_root]
+        )
+    else:
+        # Windows searches the executable's folder; POSIX builds carry a build-tree RUNPATH.
+        env["PATH"] = os.pathsep.join(["/usr/bin", "/bin"])
+        library_path = os.pathsep.join([str(extracted), *map(str, dirs)])
+        env["LD_LIBRARY_PATH"] = library_path
+        env["DYLD_LIBRARY_PATH"] = library_path
+    return env
+
+
+def smoke(
+    extracted: Path,
+    manifest: Mapping[str, Any],
+    variant: str,
+    *,
+    runtime_dirs: Sequence[Path] = (),
+    model: Path | None = None,
+    audio: Path | None = None,
+) -> None:
+    """Start ``whisper-cli`` from a verified extraction under a clean PATH.
+
+    ``--help`` catches missing DLLs. With ``model`` and ``audio`` it also runs one
+    short real transcription to JSON (CPU only in CI: no GPU result is claimed).
+    """
     # Absolute, so a relative --extract-to does not resolve again against cwd.
     extracted = extracted.resolve()
     executable = extracted / manifest["backends"][variant]["executable"]
-    env = dict(os.environ)
-    if not sys.platform.startswith("win"):
-        # Windows searches the executable's folder; POSIX builds carry a build-tree RUNPATH.
-        env["LD_LIBRARY_PATH"] = str(extracted)
-        env["DYLD_LIBRARY_PATH"] = str(extracted)
-    result = subprocess.run(
-        [str(executable), "--help"],
-        cwd=extracted,
-        env=env,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise DistError(f"smoke run failed with exit code {result.returncode}")
+    env = _clean_env(extracted, variant, runtime_dirs)
+    commands: list[list[str]] = [[str(executable), "--help"]]
+    output = Path(tempfile.mkdtemp(prefix="utteran-native-smoke-")) / "result"
+    if model is not None and audio is not None:
+        commands.append(
+            [str(executable), "-m", str(model.resolve()), "-f", str(audio.resolve()),
+             "-l", "ja", "-t", "2", "-oj", "-of", str(output)]
+        )  # fmt: skip
+    for command in commands:
+        result = subprocess.run(
+            command, cwd=extracted, env=env, capture_output=True, timeout=600, check=False
+        )
+        if result.returncode != 0:
+            tail = result.stderr.decode("utf-8", errors="replace")[-2000:]
+            raise DistError(f"smoke run failed with exit code {result.returncode}: {tail}")
+    if len(commands) > 1:
+        try:
+            json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise DistError("smoke transcription wrote no JSON result") from exc
+        shutil.rmtree(output.parent, ignore_errors=True)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -415,7 +370,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     verify_parser.add_argument("--platform", default=None)
     verify_parser.add_argument("--sha256", default=None)
     verify_parser.add_argument("--extract-to", type=Path, default=None)
-    verify_parser.add_argument("--smoke", action="store_true", help="needs --extract-to")
+    verify_parser.add_argument(
+        "--smoke", action="store_true", help="needs --extract-to; also checks PE imports"
+    )
+    verify_parser.add_argument(
+        "--runtime-dir", type=Path, action="append", default=[],
+        help="declared runtime DLL folder for the clean-PATH smoke (e.g. the Vulkan loader)",
+    )  # fmt: skip
+    verify_parser.add_argument("--model", type=Path, default=None, help="smoke transcription")
+    verify_parser.add_argument("--audio", type=Path, default=None, help="smoke transcription")
     args = parser.parse_args(argv)
     try:
         if args.command == "pack":
@@ -424,6 +387,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.smoke and args.extract_to is None:
             parser.error("--smoke needs --extract-to")
+        if (args.model is None) != (args.audio is None):
+            parser.error("--model and --audio go together")
         manifest = verify(
             args.archive,
             variant=args.variant,
@@ -433,8 +398,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(f"verified: {args.archive.name} ({len(manifest['files'])} files)")
         if args.smoke:
-            smoke(args.extract_to, manifest, args.variant)
-            print("smoke: ok")
+            external = check_dependencies(args.extract_to, manifest, args.variant)
+            print(f"dependencies: ok (external: {', '.join(external) or '-'})")
+            smoke(
+                args.extract_to,
+                manifest,
+                args.variant,
+                runtime_dirs=args.runtime_dir,
+                model=args.model,
+                audio=args.audio,
+            )
+            print("smoke: ok" + (" (transcription)" if args.model else ""))
         return 0
     except (DistError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"error: {exc}", file=sys.stderr)
