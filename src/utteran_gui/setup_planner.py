@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from utteran_contracts.native_catalog import current_platform_key, native_asset
 from utteran_contracts.setup import (
     ASR_BACKENDS,
     EXECUTABLE_BACKENDS,
@@ -335,16 +336,22 @@ def build_plan(request: SetupPlanRequest, observation: SetupObservation) -> Plan
                 target=variant,
             )
         )
+        prebuilt = native_asset(current_platform_key(), variant)
         changes.append(
             SetupChange(
                 resource_kind="native",
                 resource_id=variant,
                 action="verify",
-                reason_code="model_present_unverified",
+                # #8 H7: a pinned asset is fetched and verified; without one the step
+                # stays the explicit local build (MSVC/SDK, size unknown).
+                reason_code="native_prebuilt" if prebuilt else "model_present_unverified",
             )
         )
         prior = (*prior, "native")
-        unknown_size = True
+        if prebuilt is None:
+            unknown_size = True
+        else:
+            download += prebuilt.size  # upper bound: a verified existing asset is reused
         if variant in {"openvino", "openvino_vulkan"}:
             steps.append(
                 SetupStep(

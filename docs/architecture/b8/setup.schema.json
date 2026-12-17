@@ -1739,7 +1739,8 @@
             "profile_missing",
             "profile_compatible",
             "model_not_observed",
-            "model_present_unverified"
+            "model_present_unverified",
+            "native_prebuilt"
           ],
           "title": "Reason Code",
           "type": "string"
