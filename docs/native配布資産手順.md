@@ -1,37 +1,48 @@
-# whisper.cpp native配布資産の生成・検証手順（#8 H7先行準備）
+# whisper.cpp native配布資産の生成・検証・導入（#8 H7）
 
-開発者・CI向けの手順です。製品のSetupはまだこの資産を取得しません（正式な取得経路、Release公開、署名はH7・#7の別作業）。
+開発者・CI・保守者向けの手順です。利用者は通常の［セットアップ］から使います。
 
-## 流れ
+## 全体像
 
-1. 既存の `NativeBuilder` でvariantをビルドします（MSVC・Vulkan SDK・OpenVINOなど、variantの前提が必要です）。
-   ```powershell
-   uv run utteran native build --variant cpu
-   ```
-2. ビルド済みvariantを1つのzipにまとめます。zipの隣に `<zip>.sha256`（`sha256sum` 形式）が出力されます。
-   ```powershell
-   uv run python tools/native_dist.py pack --native-dir <native_dir> --variant cpu --out dist
-   ```
-3. 検証します。`--extract-to` は存在しない新しいフォルダだけを受け付け、全件の検証が通った後に一括で配置します。`--smoke` は展開したファイルで `whisper-cli --help` を実行し、DLLの不足を検出します。
-   ```powershell
-   uv run python tools/native_dist.py verify dist/<zip> --variant cpu --extract-to <new_dir> --smoke
-   ```
+1. **生成（CI）**：`.github/workflows/native-dist.yml` が GitHub-hosted の Windows runner（`windows-2022`）で、Windows x64 の `cpu` / `vulkan` / `openvino` / `openvino_vulkan` をビルドし、pack・検証して開発用 Actions Artifacts（14日保持）に保存します。PRでは読み取り権限だけで、Releaseは作りません。手動実行（`workflow_dispatch`、default branchへの反映後）のときだけ build provenance の attestation を付けます。
+2. **公開（別承認）**：オーナー承認後、アプリの版と独立した固定の native release（例：`native-whisper-cpp-v1.9.2-r1`）に asset として公開します。
+3. **pin（別作業）**：公開した asset の URL・SHA-256・サイズを `src/utteran_contracts/native_catalog.py` の `NATIVE_ASSETS` に固定します。これが信頼源です。zipの隣のsidecarやattestationだけを根拠にしません。
+4. **導入（Setup）**：新UIの［セットアップ］の whisper.cpp 準備段階が、pin済みのvariantなら `utteran native install` を実行し、取得→検証→原子的配置を行います。pinがないvariantは従来どおり明示の local build（MSVC・Vulkan SDK等が必要）です。
 
-## zipの中身
+## ビルド（compile-only 配布経路）
 
-- `whisper-cli(.exe)`、同じフォルダのDLL（Windows）、`licenses/whisper.cpp-LICENSE`（vendored ggmlも含むMIT）。
-- `manifest.json`：ローカルmanifestの `schema_version` / `platform` / `whisper_cpp` / `backends` の形を流用し、`kind: utteran-native-dist`、`files`（path・sha256・size）、`provenance`（コンパイラーID・版、CMakeの版・generator、OpenVINO版、同梱しない実行時前提、CIのrun URL）を加えたものです。絶対パスは記録しません。
-- 同梱しないもの：VC++ runtime（vcomp140を含む）、Vulkan loader（GPU driver）、OpenVINO runtime（profile venv）。
+```powershell
+uv run utteran native build --variant vulkan --distribution --managed-root
+```
 
-## verifyが拒否するもの
+- `--distribution`（非表示・開発/CI用）：OpenVINO のビルド時 GPU probe を省き（`openvino` パッケージとCMake構成は必須）、`-DGGML_NATIVE=OFF` で runner に依存しない x86-64 AVX2 基準（SSE4.2/AVX/AVX2/BMI2/FMA/F16C）でビルドします。実行時の device/route/readiness/fail-closed 検査は変わりません。
+- whisper.cpp は v1.9.2 `306c88f`・既存 patch level のまま。OpenVINO は `uv.lock` の版、Vulkan SDK は LunarG 1.4.341.1（公開SHA-256で照合）。
+- `pack` は `--distribution` でビルドしていないもの（runner固有の命令セット）を拒否します。
 
-- zip全体のSHA-256の不一致、期待値（`--sha256` または sidecar）がない場合。
-- platform・variant・whisper.cppのcommit/patch levelがこの版と異なる場合（旧nativeの混在防止）。variantと `requires` の不整合。
-- 許可外のentry名（`..`、絶対パス、ドライブ、`\`、サブフォルダは `licenses/` だけ）、大文字小文字を無視した重複、ディレクトリ・symlink・暗号化entry、manifestに無い・足りないentry、件数とサイズの上限超過、各ファイルのサイズとSHA-256の不一致。
+## zipとmanifest
+
+- `whisper-cli.exe`、同じフォルダのDLL、`licenses/whisper.cpp-LICENSE`（vendored ggmlも含むMIT）、`manifest.json`。
+- `manifest.json`：`platform`・`whisper_cpp`（tag/commit/patch level/repository）・`backends`（cmake flags・requires）・`files`（path/sha256/size）・`distribution`（`build_id`、`cpu_baseline`）・`provenance`（コンパイラーID/版、CMake版/generator、OpenVINO版、Vulkan SDK版、同梱しない実行時前提、CI run URL、ビルド元 commit）。絶対パスは記録しません。
+- `build_id` は `whisper.cpp-<tag>-<commit12>+<patch level>+<cpu baseline>` で、アプリの版を含みません（アプリ確定→再ビルド→hash変化の循環を避けるため）。
+- 同梱しないもの：VC++ runtime（vcomp140を含む。Setupの環境確認で案内）、Vulkan loader（GPU driver）、OpenVINO runtime（profile venv、版一致を導入時に確認）。
+
+## 検証（`tools/native_dist.py verify`）が拒否するもの
+
+- 信頼済みSHA-256（`--sha256`、Setupでは固定カタログ）との不一致。archiveは1回だけ開き、hashを取ったbytesをそのまま読むので、照合後の差し替えは効きません。
+- platform・variant・whisper.cpp commit/patch level・`build_id` の不一致、variantと `requires` の不整合。
+- 許可外のentry名（`..`、絶対パス、ドライブ、`\`、`licenses/` 以外のサブフォルダ、Windows予約名 `CON`/`NUL`/`COM1` 等、末尾dot）、大文字小文字を無視した重複、ディレクトリ・symlink・暗号化entry、manifestとentryの不一致、件数・サイズ上限超過、各ファイルのサイズ・SHA-256不一致。
 - 既存の展開先。失敗時は一時フォルダを削除し、展開先には何も残しません。
+- `--smoke`：同梱PEのimportを解析し、同梱・OS・variantの宣言済み実行時前提（Vulkan loader、OpenVINO）以外のDLLを拒否します。その後、開発者PATHを外した clean PATH で `whisper-cli --help` を起動します。`--model`/`--audio` で短尺の実推論（CIではCPUの合成音のみ）も行います。
 
-## 注意
+## 導入（`utteran native install`）
 
-- SHA-256は破損と取り違えの検出です。署名や配布元の信頼の証明ではありません。zipの隣にあるsidecarは同じ経路から来るため、信頼の根拠になりません。正式な取得では固定の信頼源（署名・provenance、#7）と組み合わせます。
-- 対象はWindowsのcpu / openvino / vulkan / openvino_vulkanです。Linux・macOSのzipは仕組みの確認用で、配布対象ではありません（POSIXのビルドはビルドツリーのRUNPATHを持つため、smokeでは `LD_LIBRARY_PATH` を展開先に向けます）。
-- CI上での生成用workflowは追加していません。`workflow_dispatch` のworkflowはdefault branch（main）に存在しないと手動実行できないため、CIで回す場合はmainへの追加を別途オーナーが判断します。Actionsの一時artifactは正式Releaseではありません。
+- 固定カタログのentryがなければ拒否します（無断のlocal build・CPU fallbackはしません）。
+- 既存の検証済み資産は再利用します：明示の local build はそのまま使い、置き換えません。同じdigestの配布版は全ファイルのhashが一致すれば再利用し、壊れていれば取得し直します。
+- 取得は https のみ、カタログのサイズを超えたら中止、SHA-256不一致は拒否、通信失敗は最大3回まで再試行します。GitHub CLIやログインは不要です。
+- 検証後、CPUのAVX2とOpenVINOの版を確認し、新しいフォルダへ展開してから既存のvariantフォルダと入れ替え、既存の local manifest に記録します。途中で失敗したら以前のフォルダとmanifestに戻します。中断で残った作業フォルダは次回に破棄します。
+- 配置後は既存の `worker_executable`・capability smoke・readiness がそのまま判定します。GPUの実動作は導入では主張しません。
+
+## 未了・別承認
+
+- 正式Releaseへの公開、カタログへのpin、署名（#7）、固定配布物を使うIntel短尺の実機受入。
+- 旧GUIのセットアップウィザード（legacy）は従来の local build のままです。
