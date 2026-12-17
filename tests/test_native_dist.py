@@ -249,6 +249,8 @@ def test_smoke_uses_absolute_paths_for_relative_extract_target(
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(native_dist.subprocess, "run", fake_run)
+    # Synthetic bytes are not PE files; the import check has its own tests.
+    monkeypatch.setattr(native_dist, "check_dependencies", lambda *_a: [])
     assert (
         native_dist.main(
             ["verify", str(packed), "--variant", "cpu", "--extract-to", "install", "--smoke"]
@@ -327,7 +329,10 @@ def test_verify_extracts_the_bytes_it_hashed_even_if_the_file_is_swapped(
     real_zipfile = zipfile.ZipFile
 
     def swap_then_open(file: Any, *args: Any, **kwargs: Any) -> zipfile.ZipFile:
-        os.replace(swapped, packed)  # after the hash check, before reading entries
+        try:
+            os.replace(swapped, packed)  # after the hash check, before reading entries
+        except PermissionError:
+            assert sys.platform == "win32"  # Windows refuses to replace the open archive
         return real_zipfile(file, *args, **kwargs)
 
     monkeypatch.setattr(product_dist.zipfile, "ZipFile", swap_then_open)
