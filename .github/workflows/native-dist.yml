@@ -11,6 +11,7 @@ on:
       - ".github/workflows/native-dist.yml"
       - "src/utteran/native.py"
       - "src/utteran/native_dist.py"
+      - "src/utteran_contracts/native_catalog.py"
       - "tools/native_dist.py"
       - "pyproject.toml"
       - "uv.lock"
@@ -122,6 +123,22 @@ jobs:
           }
           uv run --no-sync python tools/native_dist.py @cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Setup install path against the CI artifact (fixture catalog)
+        env:
+          UTTERAN_NATIVE_DIR: C:\ui
+        run: |
+          # The product path (`utteran native install`) with this run's archive pinned by
+          # its digest in a developer catalog file; the shipped catalog stays empty.
+          $archive = Get-ChildItem dist\*.zip | Select-Object -First 1
+          $catalog = Join-Path $env:RUNNER_TEMP "catalog.json"
+          uv run --no-sync python -c "import hashlib, json, pathlib, sys; a = pathlib.Path(sys.argv[1]); d = a.read_bytes(); json.dump([{'platform': 'win-amd64', 'variant': sys.argv[2], 'url': a.resolve().as_uri(), 'sha256': hashlib.sha256(d).hexdigest(), 'size': len(d)}], open(sys.argv[3], 'w'))" $archive.FullName ${{ matrix.variant }} $catalog
+          foreach ($expected in @("installed", "reused")) {
+            $output = uv run --no-sync utteran native install --variant ${{ matrix.variant }} --managed-root --catalog-file $catalog
+            if ($LASTEXITCODE -ne 0) { $output; exit $LASTEXITCODE }
+            $output
+            if (-not ($output -match "\($expected\)")) { throw "expected $expected" }
+          }
+          uv run --no-sync utteran native status
       - name: Upload the development artifact (not a release)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
