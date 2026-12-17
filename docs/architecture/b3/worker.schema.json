@@ -94,6 +94,94 @@
       "title": "ASRSettings",
       "type": "object"
     },
+    "AsrRuntimeDiagnostic": {
+      "additionalProperties": false,
+      "description": "faster-whisper load result (wire revision 3): requested vs. effective precision.\n\n``effective_compute_type`` is what CTranslate2 reported after loading; ``unknown``\nwhen it could not be read. ``compute_check`` mirrors the #128 acceptance decision.",
+      "properties": {
+        "compute_check": {
+          "enum": [
+            "accepted",
+            "rejected"
+          ],
+          "title": "Compute Check",
+          "type": "string"
+        },
+        "device_index": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device Index"
+        },
+        "device_kind": {
+          "enum": [
+            "cpu",
+            "cuda",
+            "xpu",
+            "other"
+          ],
+          "title": "Device Kind",
+          "type": "string"
+        },
+        "effective_compute_type": {
+          "enum": [
+            "default",
+            "auto",
+            "int8",
+            "int8_float32",
+            "int8_float16",
+            "int8_bfloat16",
+            "int16",
+            "float16",
+            "bfloat16",
+            "float32",
+            "other",
+            "unknown"
+          ],
+          "title": "Effective Compute Type",
+          "type": "string"
+        },
+        "kind": {
+          "const": "asr_runtime",
+          "default": "asr_runtime",
+          "title": "Kind",
+          "type": "string"
+        },
+        "requested_compute_type": {
+          "enum": [
+            "default",
+            "auto",
+            "int8",
+            "int8_float32",
+            "int8_float16",
+            "int8_bfloat16",
+            "int16",
+            "float16",
+            "bfloat16",
+            "float32",
+            "other",
+            "unknown"
+          ],
+          "title": "Requested Compute Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "device_kind",
+        "requested_compute_type",
+        "effective_compute_type",
+        "compute_check"
+      ],
+      "title": "AsrRuntimeDiagnostic",
+      "type": "object"
+    },
     "DiarizationDeviceDiagnostic": {
       "additionalProperties": false,
       "description": "Circumstantial diarization device evidence (wire revision 2).\n\nTensor placement and allocated memory are not proof of kernel execution, so\n``kernel_execution`` is always ``unknown``.",
@@ -436,7 +524,271 @@
       "title": "GenAISettings",
       "type": "object"
     },
+    "GpuIdentityDiagnostic": {
+      "additionalProperties": false,
+      "description": "Outcome of the bound physical-GPU check (wire revision 3). Never a UUID/digest.",
+      "properties": {
+        "kind": {
+          "const": "gpu_identity",
+          "default": "gpu_identity",
+          "title": "Kind",
+          "type": "string"
+        },
+        "result": {
+          "enum": [
+            "matched",
+            "mismatch",
+            "unknown",
+            "device_changed",
+            "not_bound"
+          ],
+          "title": "Result",
+          "type": "string"
+        },
+        "target": {
+          "enum": [
+            "asr",
+            "diarization"
+          ],
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "result"
+      ],
+      "title": "GpuIdentityDiagnostic",
+      "type": "object"
+    },
     "JsonValue": {},
+    "MemoryAssessmentDiagnostic": {
+      "additionalProperties": false,
+      "description": "Advisory pre-run memory guard decision and its basis (wire revision 3).\n\nEvery byte value is an estimate or an OS/allocator reading taken before the run;\n``None`` means unknown, never zero. ``model_source`` says whether the estimate came\nfrom this device's own scoped calibration or from a bundled default.",
+      "properties": {
+        "base_bytes": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Bytes"
+        },
+        "budget_bytes": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Bytes"
+        },
+        "budget_metric": {
+          "anyOf": [
+            {
+              "enum": [
+                "process_working_set",
+                "device_allocator_peak"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Metric"
+        },
+        "budget_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "cuda_free_vram",
+                "xpu_limit_or_system_available",
+                "system_available",
+                "unknown",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Source"
+        },
+        "capacity_bytes": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Capacity Bytes"
+        },
+        "comparable": {
+          "default": false,
+          "title": "Comparable",
+          "type": "boolean"
+        },
+        "device_kind": {
+          "enum": [
+            "cpu",
+            "cuda",
+            "xpu",
+            "other"
+          ],
+          "title": "Device Kind",
+          "type": "string"
+        },
+        "estimate_bytes": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Estimate Bytes"
+        },
+        "guard": {
+          "enum": [
+            "auto",
+            "warn",
+            "off"
+          ],
+          "title": "Guard",
+          "type": "string"
+        },
+        "kind": {
+          "const": "memory_assessment",
+          "default": "memory_assessment",
+          "title": "Kind",
+          "type": "string"
+        },
+        "model_metric": {
+          "anyOf": [
+            {
+              "enum": [
+                "process_working_set",
+                "device_allocator_peak"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Metric"
+        },
+        "model_sample_count": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Sample Count"
+        },
+        "model_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "local_calibration",
+                "bundled_default",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Source"
+        },
+        "reason": {
+          "enum": [
+            "guard_off",
+            "no_model",
+            "budget_unknown",
+            "metric_mismatch",
+            "base_exceeds_capacity",
+            "base_exceeds_available",
+            "near_budget",
+            "within_budget",
+            "other"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "safety_margin": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Safety Margin"
+        },
+        "stage": {
+          "const": "diarization",
+          "default": "diarization",
+          "title": "Stage",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "safe",
+            "danger",
+            "unknown",
+            "not_assessed"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "guard",
+        "status",
+        "reason",
+        "device_kind"
+      ],
+      "title": "MemoryAssessmentDiagnostic",
+      "type": "object"
+    },
     "NativeDiagnostic": {
       "additionalProperties": false,
       "properties": {
@@ -1749,8 +2101,11 @@
         "observation": {
           "discriminator": {
             "mapping": {
+              "asr_runtime": "#/$defs/AsrRuntimeDiagnostic",
               "diarization_device": "#/$defs/DiarizationDeviceDiagnostic",
               "ffmpeg": "#/$defs/FFmpegDiagnostic",
+              "gpu_identity": "#/$defs/GpuIdentityDiagnostic",
+              "memory_assessment": "#/$defs/MemoryAssessmentDiagnostic",
               "native": "#/$defs/NativeDiagnostic",
               "native_inputs": "#/$defs/NativeInputsDiagnostic",
               "stage_outcome": "#/$defs/StageOutcomeDiagnostic",
@@ -1780,6 +2135,15 @@
             },
             {
               "$ref": "#/$defs/DiarizationDeviceDiagnostic"
+            },
+            {
+              "$ref": "#/$defs/AsrRuntimeDiagnostic"
+            },
+            {
+              "$ref": "#/$defs/GpuIdentityDiagnostic"
+            },
+            {
+              "$ref": "#/$defs/MemoryAssessmentDiagnostic"
             }
           ],
           "title": "Observation"

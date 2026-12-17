@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any, ClassVar
 
+from pydantic import ValidationError
+
 from utteran.asr.base import ASRBackend
 from utteran.ctranslate2_compute import compute_type_accepted
 from utteran.devices import (
@@ -18,6 +20,7 @@ from utteran.devices import (
     select_faster_whisper_device,
     suppress_torch_import,
 )
+from utteran.diagnostics import record_diagnostic
 from utteran.errors import (
     BackendUnavailableError,
     CancelledError,
@@ -36,6 +39,11 @@ from utteran.types import (
     Segment,
     TranscriptionResult,
     Word,
+)
+from utteran_contracts.diagnostics import (
+    AsrRuntimeDiagnostic,
+    compute_type_class,
+    device_kind_class,
 )
 
 
@@ -200,6 +208,13 @@ class FasterWhisperBackend(ASRBackend):
                     requested_compute_type=selected_compute_type,
                     effective_compute_type=effective_compute,
                 )
+                _record_runtime(
+                    selected_device,
+                    device_index,
+                    selected_compute_type,
+                    effective_compute,
+                    accepted=False,
+                )
                 self.unload()
                 raise ComputeTypeMismatchError(
                     "CTranslate2 compute type mismatch: requested "
@@ -210,6 +225,9 @@ class FasterWhisperBackend(ASRBackend):
         self._device = f"cuda:{device_index}" if selected_device == "cuda" else selected_device
         self.effective_compute_type = effective_compute
         self.supported_compute_types = supported_compute
+        _record_runtime(
+            selected_device, device_index, selected_compute_type, effective_compute, accepted=True
+        )
         structured_event(
             "asr_backend_resolved",
             backend=self.name,
@@ -383,3 +401,21 @@ def _raise_inference_error(error: Exception, record: BackendFailureRecord) -> No
         "faster-whisper の推論に失敗しました。入力音声、モデル、実行デバイスを確認してください。"
         f"{hint}"
     ) from error
+
+
+def _record_runtime(
+    device: str, index: int | None, requested: object, effective: object, *, accepted: bool
+) -> None:
+    """Typed attempt observation of the #128 precision decision (worker revision 3)."""
+    kind = device_kind_class(device)
+    try:
+        observation = AsrRuntimeDiagnostic(
+            device_kind=kind,
+            device_index=index if kind == "cuda" and isinstance(index, int) else None,
+            requested_compute_type=compute_type_class(requested),
+            effective_compute_type=compute_type_class(effective),
+            compute_check="accepted" if accepted else "rejected",
+        )
+    except ValidationError:  # a diagnostic never fails the load it describes
+        return
+    record_diagnostic(observation)

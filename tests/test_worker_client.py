@@ -576,7 +576,7 @@ def test_diagnostic_event_privacy_and_parent_opt_in(
     assert _attempt_fields(caplog)["observations"] == "unavailable"
 
 
-def test_parent_advertises_revision_2_and_keeps_every_kind(
+def test_parent_advertises_revision_3_and_keeps_every_kind(
     worker_request: WorkerRequest, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     from utteran_contracts.diagnostics import (
@@ -599,7 +599,7 @@ def test_parent_advertises_revision_2_and_keeps_every_kind(
     monkeypatch.setenv("UTTERAN_WORKER_DIAGNOSTICS", "1")  # ambient value must not leak
     with pytest.raises(Exception):  # noqa: B017 - only the launch environment matters
         peer(monkeypatch, "error").execute(_attempt_request(worker_request))
-    assert seen["UTTERAN_WORKER_DIAGNOSTICS"] == "2"
+    assert seen["UTTERAN_WORKER_DIAGNOSTICS"] == "3"
 
     attempt = worker_client._AttemptDiagnostic()
     attempt.observe(FFmpegDiagnostic(status="completed", returncode=0))

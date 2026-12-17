@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal, cast, get_args
 
 from pydantic import (
     BaseModel,
@@ -22,8 +22,12 @@ DIAGNOSTICS_ENV = "UTTERAN_WORKER_DIAGNOSTICS"
 # ``diarization_device``. Any other value disables diagnostics. A worker never emits a
 # kind the parent did not advertise; the parent accepts both revisions. The revision-2
 # ffmpeg fields are omitted when unset, so revision-1 frames keep the legacy shape.
+# "3" (0.1.80, H6-D) = revision 2 plus the job-only kinds ``asr_runtime``,
+# ``gpu_identity`` and ``memory_assessment`` (``JobDiagnostic``). They exist only on the
+# worker wire: the Setup smoke trace keeps the revision-2 ``Diagnostic`` union.
 DIAGNOSTICS_REVISION_LEGACY = "1"
 DIAGNOSTICS_REVISION_STAGES = "2"
+DIAGNOSTICS_REVISION_JOB = "3"
 # Reserved exit evidence that a child could not confirm its own descendants exited.
 # It must not collide with codes a crash produces on its own, or an ordinary native
 # crash would hold the shared heavy slot for good: 0-2 (Python), 3 (MSVC abort(),
@@ -230,6 +234,105 @@ class DiarizationDeviceDiagnostic(_Diagnostic):
     dof_warnings: Count = 0
 
 
+ComputeType = Literal[
+    "default",
+    "auto",
+    "int8",
+    "int8_float32",
+    "int8_float16",
+    "int8_bfloat16",
+    "int16",
+    "float16",
+    "bfloat16",
+    "float32",
+    "other",
+    "unknown",
+]
+_COMPUTE_TYPES: frozenset[str] = frozenset(get_args(ComputeType)) - {"other", "unknown"}
+
+
+def compute_type_class(value: object) -> ComputeType:
+    """Fixed class of a CTranslate2 compute type; anything else is ``other``."""
+    if value is None:
+        return "unknown"
+    return cast(
+        ComputeType, value if isinstance(value, str) and value in _COMPUTE_TYPES else "other"
+    )
+
+
+def device_kind_class(device: object) -> DeviceKind:
+    """Fixed device kind (``cuda:1`` -> ``cuda``); anything unrecognised is ``other``."""
+    kind = str(device).partition(":")[0] if device is not None else ""
+    return cast(DeviceKind, kind if kind in {"cpu", "cuda", "xpu"} else "other")
+
+
+class AsrRuntimeDiagnostic(_Diagnostic):
+    """faster-whisper load result (wire revision 3): requested vs. effective precision.
+
+    ``effective_compute_type`` is what CTranslate2 reported after loading; ``unknown``
+    when it could not be read. ``compute_check`` mirrors the #128 acceptance decision.
+    """
+
+    kind: Literal["asr_runtime"] = "asr_runtime"
+    device_kind: DeviceKind
+    device_index: Count | None = None
+    requested_compute_type: ComputeType
+    effective_compute_type: ComputeType
+    compute_check: Literal["accepted", "rejected"]
+
+
+class GpuIdentityDiagnostic(_Diagnostic):
+    """Outcome of the bound physical-GPU check (wire revision 3). Never a UUID/digest."""
+
+    kind: Literal["gpu_identity"] = "gpu_identity"
+    target: Literal["asr", "diarization"]
+    result: Literal["matched", "mismatch", "unknown", "device_changed", "not_bound"]
+
+
+MemoryReason = Literal[
+    "guard_off",
+    "no_model",
+    "budget_unknown",
+    "metric_mismatch",
+    "base_exceeds_capacity",
+    "base_exceeds_available",
+    "near_budget",
+    "within_budget",
+    "other",
+]
+BudgetSource = Literal[
+    "cuda_free_vram", "xpu_limit_or_system_available", "system_available", "unknown", "other"
+]
+MemoryMetricClass = Literal["process_working_set", "device_allocator_peak"]
+
+
+class MemoryAssessmentDiagnostic(_Diagnostic):
+    """Advisory pre-run memory guard decision and its basis (wire revision 3).
+
+    Every byte value is an estimate or an OS/allocator reading taken before the run;
+    ``None`` means unknown, never zero. ``model_source`` says whether the estimate came
+    from this device's own scoped calibration or from a bundled default.
+    """
+
+    kind: Literal["memory_assessment"] = "memory_assessment"
+    stage: Literal["diarization"] = "diarization"
+    guard: Literal["auto", "warn", "off"]
+    status: Literal["safe", "danger", "unknown", "not_assessed"]
+    reason: MemoryReason
+    device_kind: DeviceKind
+    estimate_bytes: Count | None = None
+    base_bytes: Count | None = None
+    budget_bytes: Count | None = None
+    capacity_bytes: Count | None = None
+    safety_margin: Annotated[float, Field(ge=0, le=1)] | None = None
+    budget_source: BudgetSource | None = None
+    budget_metric: MemoryMetricClass | None = None
+    model_source: Literal["local_calibration", "bundled_default", "other"] | None = None
+    model_metric: MemoryMetricClass | None = None
+    model_sample_count: Count | None = None
+    comparable: StrictBool = False
+
+
 Diagnostic = Annotated[
     NativeDiagnostic
     | NativeInputsDiagnostic
@@ -238,5 +341,20 @@ Diagnostic = Annotated[
     | WorkerPhaseDiagnostic
     | StageOutcomeDiagnostic
     | DiarizationDeviceDiagnostic,
+    Field(discriminator="kind"),
+]
+JOB_ONLY_DIAGNOSTICS = (AsrRuntimeDiagnostic, GpuIdentityDiagnostic, MemoryAssessmentDiagnostic)
+# Worker wire union: every ``Diagnostic`` kind plus the revision-3 job-only kinds.
+JobDiagnostic = Annotated[
+    NativeDiagnostic
+    | NativeInputsDiagnostic
+    | FFmpegDiagnostic
+    | WorkerConfigurationDiagnostic
+    | WorkerPhaseDiagnostic
+    | StageOutcomeDiagnostic
+    | DiarizationDeviceDiagnostic
+    | AsrRuntimeDiagnostic
+    | GpuIdentityDiagnostic
+    | MemoryAssessmentDiagnostic,
     Field(discriminator="kind"),
 ]

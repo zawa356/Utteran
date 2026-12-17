@@ -322,6 +322,7 @@ def _serve_with_diagnostics(
     from utteran_contracts.diagnostics import (
         DiarizationDeviceDiagnostic,
         FFmpegDiagnostic,
+        GpuIdentityDiagnostic,
         StageOutcomeDiagnostic,
     )
 
@@ -338,6 +339,7 @@ def _serve_with_diagnostics(
                 inference="completed",
             )
         )
+        record_diagnostic(GpuIdentityDiagnostic(target="asr", result="matched"))
         raise RuntimeError("synthetic")
 
     monkeypatch.setattr("utteran.worker_runtime.execute", fake_execute)
@@ -363,9 +365,10 @@ def _serve_with_diagnostics(
     [
         (None, []),
         ("0", []),
-        ("3", []),
+        ("4", []),
         ("1", ["ffmpeg"]),
         ("2", ["ffmpeg", "stage_outcome", "diarization_device"]),
+        ("3", ["ffmpeg", "stage_outcome", "diarization_device", "gpu_identity"]),
     ],
 )
 def test_worker_emits_new_diagnostic_kinds_only_for_advertised_revision(

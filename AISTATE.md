@@ -1,5 +1,10 @@
 # AI 作業状態
 
+## H6-D 前半 Worker診断ログ欠損の限定修正（2026-12-17 JST、開発版0.1.80）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/104#issuecomment-7795894686)。基点 #129 `3357521`（stacked Draft）。v1 ジョブで `utteran.log` が 0 byte。根因は `utteran/worker.py` の `logging.disable(sys.maxsize)`（意図的）と `job_log` の即時ファイル作成、および実効精度・GPU照合・メモリ事前判定が構造化ログにしか無かったこと。型付き Worker 診断 revision 3（`asr_runtime`/`gpu_identity`/`memory_assessment`）を追加し、親の `app.log` `worker_attempt_diagnostic` に試行ID付きで記録。`job_log` は `delay=True`。
+- 合成試験（`tests/test_worker_attempt_log_h6d.py`、実worker子プロセス経路を含む）。Intel/CUDA 実機の短尺確認はレビュー/CI 後の別工程。PR は Draft、レビュー待ち。
+
 ## #128 CUDA int8 の正常な精度具体化を許容（2026-12-16 JST、開発版0.1.79）
 
 - [正式指示](https://github.com/zawa356/Utteran/issues/128)。基点 #127 `ef52604`（stacked Draft）。H6-C 実機（1070 Ti、CC 6.1）で要求 `int8` → replica `int8_float32` を v1 が route mismatch で拒否していた P1 を修正。規則は `src/utteran/ctranslate2_compute.py` に一本化し、`FasterWhisperBackend.load`（local-only、Worker/Setup）と B4 smoke `compute_check` で共用。CUDA の具体化は `select_faster_whisper_device` が既に取得している GPU ごとの `get_supported_compute_types` に含まれる場合だけ許容。要求値/実効値を structured_event に区別して記録。

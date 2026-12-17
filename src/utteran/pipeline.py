@@ -10,6 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
+from pydantic import ValidationError
+
 from utteran.align import align_transcription_with_statistics, speaker_turn_statistics
 from utteran.asr.base import ASRBackend
 from utteran.asr.registry import create_asr_backend, validate_asr_configuration
@@ -56,7 +58,12 @@ from utteran.types import (
     Segment,
     TranscriptionResult,
 )
-from utteran_contracts.diagnostics import StageOutcome, StageOutcomeDiagnostic
+from utteran_contracts.diagnostics import (
+    MemoryAssessmentDiagnostic,
+    StageOutcome,
+    StageOutcomeDiagnostic,
+    device_kind_class,
+)
 
 
 class BackendPool:
@@ -806,6 +813,7 @@ def _diarize_with_memory_guard(
         scope=calibration_scope(selected, config.diarization.model),
     )
     _report_memory_decision(decision, config.diarization.memory_guard, progress)
+    _record_memory_decision(decision, config.diarization.memory_guard)
     effective = config.model_copy(deep=True)
     effective.diarization.device = selected
     fallback: dict[str, str] | None = None
@@ -967,6 +975,84 @@ def _report_memory_decision(
         logging.getLogger(__name__).warning(message)
         if progress is not None:
             progress(ProgressEvent("diarization", 0.0, None, message, event_type="warning"))
+
+
+_BUDGET_SOURCES = {
+    "cuda-free-vram": "cuda_free_vram",
+    "min(xpu-limit,system-available)": "xpu_limit_or_system_available",
+    "system-available": "system_available",
+    "unknown": "unknown",
+}
+_MEMORY_REASONS = frozenset(
+    {
+        "no_model",
+        "budget_unknown",
+        "metric_mismatch",
+        "base_exceeds_capacity",
+        "base_exceeds_available",
+        "near_budget",
+        "within_budget",
+    }
+)
+
+
+def _record_memory_decision(decision: MemoryDecision, guard: str) -> None:
+    """Typed, value-bounded attempt record of the advisory guard (H6-D; revision 3).
+
+    Only fixed classes and byte counts: no path, device identity or reason text.
+    """
+    if not diagnostics_enabled():
+        return
+    assessment = decision.assessment
+    kind = device_kind_class(decision.selected_device)
+    selected_guard = guard if guard in {"auto", "warn", "off"} else "auto"
+    fields: dict[str, object] = {"guard": selected_guard, "device_kind": kind}
+    if assessment is None:
+        fields.update(status="not_assessed", reason="guard_off" if guard == "off" else "other")
+        _record_memory_fields(fields)
+        return
+    budget = assessment.budget
+    model = assessment.model
+
+    def count(value: int | None) -> int | None:
+        return value if isinstance(value, int) and value >= 0 else None
+
+    model_source = None
+    if model is not None:
+        model_source = (
+            "local_calibration"
+            if model.source == "local-calibration"
+            else "bundled_default"
+            if model.source.startswith("phase3d-")
+            else "other"
+        )
+    fields.update(
+        {
+            "status": assessment.status,
+            "reason": assessment.code if assessment.code in _MEMORY_REASONS else "other",
+            "estimate_bytes": count(assessment.estimate_bytes),
+            "base_bytes": count(assessment.base_bytes),
+            "budget_bytes": count(budget.usable_bytes),
+            "capacity_bytes": count(budget.capacity_bytes),
+            "safety_margin": (budget.safety_margin if 0.0 <= budget.safety_margin <= 1.0 else None),
+            "budget_source": _BUDGET_SOURCES.get(budget.source, "other"),
+            "budget_metric": budget.metric,
+            "model_source": model_source,
+            "model_metric": None if model is None else model.metric,
+            "model_sample_count": None if model is None else count(model.sample_count),
+            "comparable": assessment.comparable,
+        }
+    )
+    _record_memory_fields(fields)
+
+
+def _record_memory_fields(fields: dict[str, object]) -> None:
+    # A diagnostic is never allowed to fail the stage it describes.
+    try:
+        observation = MemoryAssessmentDiagnostic.model_validate(fields)
+    except ValidationError:
+        return
+    record_diagnostic(observation)
 
 
 def _format_assessment(assessment: MemoryAssessment) -> str:

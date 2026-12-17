@@ -14,12 +14,14 @@ from pydantic import ValidationError
 
 from utteran_contracts.diagnostics import (
     DIAGNOSTICS_ENV,
+    DIAGNOSTICS_REVISION_JOB,
     DIAGNOSTICS_REVISION_LEGACY,
     DIAGNOSTICS_REVISION_STAGES,
+    JOB_ONLY_DIAGNOSTICS,
     WORKER_CHILD_EXIT_UNCONFIRMED,
-    Diagnostic,
     DiarizationDeviceDiagnostic,
     FFmpegDiagnostic,
+    JobDiagnostic,
     StageOutcomeDiagnostic,
     WorkerPhase,
     WorkerPhaseDiagnostic,
@@ -76,14 +78,21 @@ def serve(source: BinaryIO, output: BinaryIO, profile: str) -> int:
         control_error: list[WorkerErrorCode] = []
         emit("accepted")
         revision = os.environ.get(DIAGNOSTICS_ENV)
-        diagnostics = revision in {DIAGNOSTICS_REVISION_LEGACY, DIAGNOSTICS_REVISION_STAGES}
-        stage_kinds = revision == DIAGNOSTICS_REVISION_STAGES
+        diagnostics = revision in {
+            DIAGNOSTICS_REVISION_LEGACY,
+            DIAGNOSTICS_REVISION_STAGES,
+            DIAGNOSTICS_REVISION_JOB,
+        }
+        stage_kinds = revision in {DIAGNOSTICS_REVISION_STAGES, DIAGNOSTICS_REVISION_JOB}
+        job_kinds = revision == DIAGNOSTICS_REVISION_JOB
         phase: WorkerPhase = "accepted"
 
-        def observe(observation: Diagnostic) -> None:
+        def observe(observation: JobDiagnostic) -> None:
             nonlocal phase
             if isinstance(observation, WorkerPhaseDiagnostic):
                 phase = observation.phase
+            if not job_kinds and isinstance(observation, JOB_ONLY_DIAGNOSTICS):
+                return  # parent did not advertise wire revision 3
             if not stage_kinds and isinstance(
                 observation, StageOutcomeDiagnostic | DiarizationDeviceDiagnostic
             ):
