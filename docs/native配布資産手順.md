@@ -47,5 +47,9 @@ uv run utteran native build --variant vulkan --distribution --managed-root
 
 ## 未了・別承認
 
-- 正式Releaseへの公開、カタログへのpin、署名（#7）、固定配布物を使うIntel短尺の実機受入。
+- 署名（#7）、固定配布物を使うIntel短尺の実機受入。
+
+## 公開済み資産（2026-12-17）
+
+- Release `native-whisper-cpp-v1.9.2-r1`（prerelease、latestではない、tag はビルド元 `744e384`）。CI run 50039537505 の4 variant をそのまま公開し、`NATIVE_ASSETS` に pin 済み。値は `src/utteran_contracts/native_catalog.py` が正です。
 - 旧GUIのセットアップウィザード（legacy）は従来の local build のままです。

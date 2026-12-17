@@ -35,6 +35,8 @@ def archive(tmp_path: Path) -> Path:
     return dist_tool.pack(tmp_path / "builder", "cpu", tmp_path / "out")
 
 
+#: The real shipped catalog, read before the autouse fixture swaps it out.
+_REAL_CATALOG = dict(native_catalog.NATIVE_ASSETS)
 _SHIPPED: dict[tuple[str, str], NativeAsset] = {}
 
 
@@ -543,3 +545,18 @@ def test_a_local_build_entry_keeps_the_existing_file_check(tmp_path: Path) -> No
     entry = {"executable": str(exe)}
     assert _runnable_executable(None, {}, "cpu", entry) == exe
     assert _runnable_executable(None, {}, "cpu", {**entry, "distribution": {}}) is None
+
+
+# --- pinned release native-whisper-cpp-v1.9.2-r1
+
+
+def test_the_shipped_catalog_pins_the_published_windows_release() -> None:
+    release = "https://github.com/zawa356/Utteran/releases/download/native-whisper-cpp-v1.9.2-r1/"
+    variants = ("cpu", "vulkan", "openvino", "openvino_vulkan")
+    assert set(_REAL_CATALOG) == {("win-amd64", v) for v in variants}
+    for (platform, variant), asset in _REAL_CATALOG.items():
+        assert (asset.platform, asset.variant) == (platform, variant)
+        assert asset.url == release + native_dist.archive_name(platform, variant)
+        for digest in (asset.sha256, asset.manifest_sha256):
+            assert len(digest) == 64 and int(digest, 16) >= 0 and digest == digest.lower()
+        assert 0 < asset.size < 64 * 1024 * 1024
