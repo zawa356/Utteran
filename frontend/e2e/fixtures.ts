@@ -217,6 +217,9 @@ export async function fillOutput(page: Page, folder: string): Promise<void> {
 export async function pathInput(page: Page) {
   const toggle = page.getByTestId("tx-input-path-toggle");
   const field = page.getByTestId("tx-input-path");
+  // Wait until the input card has rendered one of the two; counting earlier can see neither
+  // on a slow runner and then never open the field.
+  await expect(field.or(toggle).first()).toBeVisible();
   if ((await field.count()) === 0 && (await toggle.count()) > 0) await toggle.first().click();
   await expect(field).toBeVisible();
   return field.locator("input");
