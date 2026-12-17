@@ -32,7 +32,7 @@ gated条件をdownload前に確認してください。利用条件への同意�
 | ONNX Script | Apache-2.0 | OpenVINO encoder export時に利用します。 |
 | ONNX Runtime | MIT | 将来backend用のoptional runtimeです。 |
 | CMake | BSD-3-Clause | whisper.cpp native build用のoptional toolです。 |
-| whisper.cpp (ggml-org) | MIT | `utteran native build` がソースから取得・ビルドし、ASRに利用します。 |
+| whisper.cpp (ggml-org) | MIT | `utteran native build` がソースから取得・ビルドし、ASRに利用します。配布用 native ZIP には `licenses/`（上流LICENSE、Utteran patch、`tools/native_licenses/THIRD-PARTY-NOTICES.txt`）を同梱します。 |
 | whisper.cpp GGML Whisper models | MIT（変換元OpenAI Whisper） | repositoryへ同梱せず、選択fileだけを明示取得します。model cardも確認してください。 |
 | Silero VAD v6.2.0 / whisper.cpp GGML conversion | MIT | opt-in VAD model。repositoryへ同梱しません。 |
 | OpenVINO whisper-large-v3-turbo-fp16-ov | MIT | OpenVINO 形式の配布モデルです。 |

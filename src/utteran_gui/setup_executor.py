@@ -1044,7 +1044,15 @@ class SetupExecutor:
             step.kind == "native_build"
             and NATIVE_VERIFICATION_RECIPES.get(target) == verification.recipe_id
         ):
-            args = ["native", "build", "--variant", target, "--managed-root"]
+            # #8 H7: a pinned prebuilt asset is installed and verified, never built or
+            # replaced by a local build on failure. Without one: the explicit local build.
+            # The approved plan decides, so the run does what the review showed.
+            prebuilt = any(
+                change.resource_kind == "native" and change.reason_code == "native_prebuilt"
+                for change in content.changes
+            )
+            command = "install" if prebuilt else "build"
+            args = ["native", command, "--variant", target, "--managed-root"]
         elif (
             step.kind == "ir_build"
             and target == verification.model_ref

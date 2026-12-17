@@ -27,6 +27,7 @@ these choices):
 
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -101,6 +102,11 @@ _BUILD_DIR_SLUGS: dict[str, str] = {
     "openvino_vulkan": "ovvk",
 }
 VARIANT_NAMES: tuple[str, ...] = ("cpu", "openvino", "vulkan", "openvino_vulkan")
+
+#: Distribution builds (#8 H7) must not inherit the CI runner's CPU: ggml's
+#: GGML_NATIVE=OFF keeps its default x86-64 baseline (SSE4.2/AVX/AVX2/BMI2/FMA/F16C).
+DIST_CPU_BASELINE = "x86-64-avx2"
+DIST_CMAKE_FLAGS: tuple[str, ...] = ("-DGGML_NATIVE=OFF",)
 
 _ENV_NATIVE_DIR = "UTTERAN_NATIVE_DIR"
 
@@ -280,6 +286,13 @@ def probe_openvino_gpu() -> tuple[PrerequisiteCheck, str | None]:
         return PrerequisiteCheck(True), full_name
     except Exception as exc:  # report any OpenVINO init failure as unavailable
         return PrerequisiteCheck(False, f"OpenVINO初期化に失敗しました: {exc}"), None
+
+
+def _probe_openvino_package() -> PrerequisiteCheck:
+    """Compile-only check: the openvino package is importable (no device needed)."""
+    if importlib.util.find_spec("openvino") is None:
+        return PrerequisiteCheck(False, "openvino パッケージがありません。")
+    return PrerequisiteCheck(True)
 
 
 def resolve_openvino_cmake_dir() -> Path | None:
@@ -528,6 +541,60 @@ def _patch_whisper_cpp_routes(source_dir: Path) -> None:
     )
 
 
+DIST_MANIFEST_NAME = "manifest.json"
+
+
+def _sha256_path(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def distribution_tree_intact(directory: Path, files: Any, manifest_sha256: Any) -> bool:
+    """True only if ``directory`` holds exactly the listed files (plus the archive manifest).
+
+    Every entry must be a regular file (no link, junction or extra folder) with the
+    recorded size and SHA-256. Anything missing, changed or added makes it False.
+    """
+    if not isinstance(files, list) or not files or not isinstance(manifest_sha256, str):
+        return False
+    expected: dict[str, tuple[Any, Any]] = {DIST_MANIFEST_NAME: (None, manifest_sha256)}
+    for item in files:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            return False
+        expected[item["path"]] = (item.get("size"), item.get("sha256"))
+    try:
+        if directory.is_symlink() or not directory.is_dir():
+            return False
+        found: set[str] = set()
+        for root, folders, names in os.walk(directory, followlinks=False):
+            base = Path(root)
+            for name in folders:
+                folder = base / name
+                if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+                    return False
+            for name in names:
+                path = base / name
+                if path.is_symlink() or not path.is_file():
+                    return False
+                found.add(path.relative_to(directory).as_posix())
+        if found != set(expected):
+            return False
+        for name, (size, sha256) in expected.items():
+            path = directory / name
+            if size is not None and path.stat().st_size != size:
+                return False
+            if _sha256_path(path) != sha256:
+                return False
+    except OSError:
+        return False
+    return True
+
+
 class NativeBuilder:
     """Fetch whisper.cpp once and build the requested variants beside it."""
 
@@ -568,8 +635,8 @@ class NativeBuilder:
             return {}
         return data
 
-    def worker_executable(self, manifest: Mapping[str, Any], variant: str) -> Path | None:
-        """Resolve a private-IPC capable binary from the selected local build."""
+    def local_executable(self, manifest: Mapping[str, Any], variant: str) -> Path | None:
+        """The recorded binary when its path/patch level fit; no prebuilt trust check."""
         if variant not in VARIANT_NAMES:
             return None
         backends = manifest.get("backends")
@@ -586,14 +653,45 @@ class NativeBuilder:
             return None
         return path
 
+    def worker_executable(self, manifest: Mapping[str, Any], variant: str) -> Path | None:
+        """Resolve a runnable binary; the single entry check for every run path.
+
+        A local build keeps its existing checks. A prebuilt entry (#8 H7) is used only
+        when it is exactly the asset pinned in the shipped catalog: pinned archive and
+        manifest digests, the exact file set, the executable and this host's
+        compatibility (AVX2, OpenVINO version). A developer fixture catalog is never
+        trusted here, so a fixture install is not runnable (fail closed).
+        """
+        path = self.local_executable(manifest, variant)
+        if path is None:
+            return None
+        entry = manifest["backends"][variant]
+        if "distribution" not in entry:
+            return path
+        from utteran import native_dist
+        from utteran_contracts.native_catalog import native_asset
+
+        asset = native_asset(self.platform, variant)
+        if asset is None or not native_dist.distribution_runnable(self, variant, entry, asset):
+            return None
+        return path
+
     def build_all(
         self,
         *,
         variants: Sequence[str] = VARIANT_NAMES,
         force: bool = False,
+        distribution: bool = False,
     ) -> dict[str, Any]:
-        """Build every requested, prerequisite-satisfying variant; skip the rest."""
+        """Build every requested, prerequisite-satisfying variant; skip the rest.
+
+        ``distribution`` is the explicit developer/CI compile-only path (#8 H7):
+        it skips the build-time OpenVINO *GPU* probe (CI has no GPU; the package
+        and its CMake config are still required) and builds for the portable CPU
+        baseline. Runtime device/route/readiness checks are untouched.
+        """
         self._ensure_source(force=force)
+        extra = DIST_CMAKE_FLAGS if distribution else ()
         cmake = self._find_cmake()
         existing = self.load_manifest()
         results: dict[str, BuildResult] = {}
@@ -605,7 +703,7 @@ class NativeBuilder:
                 results["cpu"] = self._build_variant(
                     "cpu",
                     cmake,
-                    ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=OFF"),
+                    ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=OFF", *extra),
                     force=force,
                     existing=existing,
                 )
@@ -614,7 +712,7 @@ class NativeBuilder:
 
         openvino_ok = False
         if "openvino" in requested or "openvino_vulkan" in requested:
-            check, _device = probe_openvino_gpu()
+            check = _probe_openvino_package() if distribution else probe_openvino_gpu()[0]
             openvino_dir = resolve_openvino_cmake_dir() if check.available else None
             if not check.available:
                 errors["openvino"] = check.detail or "OpenVINOが利用できません。"
@@ -629,6 +727,7 @@ class NativeBuilder:
                             "-DWHISPER_OPENVINO=ON",
                             "-DGGML_VULKAN=OFF",
                             f"-DOpenVINO_DIR={openvino_dir}",
+                            *extra,
                         ),
                         force=force,
                         existing=existing,
@@ -652,7 +751,7 @@ class NativeBuilder:
                     results["vulkan"] = self._build_variant(
                         "vulkan",
                         cmake,
-                        ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=ON"),
+                        ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=ON", *extra),
                         force=force,
                         existing=existing,
                         requires=("vulkan",),
@@ -673,6 +772,7 @@ class NativeBuilder:
                             "-DWHISPER_OPENVINO=ON",
                             "-DGGML_VULKAN=ON",
                             f"-DOpenVINO_DIR={openvino_dir}",
+                            *extra,
                         ),
                         force=force,
                         existing=existing,
@@ -743,6 +843,9 @@ class NativeBuilder:
         if isinstance(backends, dict):
             for name, entry in backends.items():
                 if not isinstance(entry, dict):
+                    continue
+                if "distribution" in entry:
+                    runnable[name] = self.worker_executable(manifest, name) is not None
                     continue
                 executable = entry.get("executable")
                 runnable[name] = bool(executable) and Path(str(executable)).is_file()
