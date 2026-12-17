@@ -67,6 +67,15 @@ __all__ = ["DistError", "check_dependencies", "pack", "smoke", "verify"]
 _SHARED_LIBRARY = re.compile(r".+\.(?:dll|dylib|so\.\d+)", re.IGNORECASE)
 # whisper.cpp's top-level MIT LICENSE also covers the vendored ggml.
 _LICENSE_SOURCES = (("LICENSE", "whisper.cpp-LICENSE"),)
+# Notices for code compiled into the binaries that the upstream LICENSE does not
+# cover (Utteran patch, YaRN snippet, Vulkan/OpenVINO headers), from this repo.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_NOTICES_DIR = _REPO_ROOT / "tools" / "native_licenses"
+_REPO_LICENSE_SOURCES = (
+    (_REPO_ROOT / "LICENSE", "utteran-LICENSE"),
+    (_NOTICES_DIR / "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-NOTICES.txt"),
+    (_NOTICES_DIR / "Apache-2.0.txt", "Apache-2.0.txt"),
+)
 # Not bundled: the user's driver/runtime provides them and they are checked separately.
 _RUNTIME_NOTES: Mapping[str, str] = {
     "openvino": "OpenVINO runtime DLLs come from the active profile venv (not bundled).",
@@ -159,6 +168,10 @@ def pack(native_dir: Path, variant: str, out_dir: Path) -> Path:
         license_path = builder.source_dir / source
         if not license_path.is_file():
             raise DistError(f"license file missing from the whisper.cpp source: {source}")
+        payload[f"licenses/{name}"] = license_path
+    for license_path, name in _REPO_LICENSE_SOURCES:
+        if not license_path.is_file():
+            raise DistError(f"license notice missing from the repository: {name}")
         payload[f"licenses/{name}"] = license_path
     if len(payload) + 1 > MAX_ENTRIES:
         raise DistError("too many files for one archive")

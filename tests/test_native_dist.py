@@ -112,6 +112,9 @@ def test_pack_records_files_hashes_and_provenance_without_paths(
         "ggml.dll",
         "libggml.so.0",
         "licenses/whisper.cpp-LICENSE",
+        "licenses/utteran-LICENSE",
+        "licenses/THIRD-PARTY-NOTICES.txt",
+        "licenses/Apache-2.0.txt",
     }
     assert manifest["whisper_cpp"]["commit"] == WHISPER_CPP_COMMIT
     assert manifest["backends"]["cpu"]["executable"] == executable

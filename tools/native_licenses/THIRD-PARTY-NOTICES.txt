@@ -1,0 +1,89 @@
+Third-party notices for the Utteran prebuilt whisper.cpp archives
+=================================================================
+
+These archives (utteran-whisper-cpp-v1.9.2-<platform>-<variant>.zip) contain
+whisper-cli, whisper and ggml libraries built from whisper.cpp v1.9.2
+(https://github.com/ggml-org/whisper.cpp, commit
+306c88f4d1286aec1bf96e544632897886af5501) with the Utteran patch applied
+(patch level recorded in manifest.json). The same notices ship in every
+variant; each section says which variants contain the code it covers.
+
+1. whisper.cpp and ggml (all variants)
+   License: MIT. Copyright (c) 2023-2026 The ggml authors.
+   Full text: licenses/whisper.cpp-LICENSE (the upstream LICENSE file).
+
+2. Utteran patch to whisper.cpp (all variants)
+   License: MIT. Copyright (c) 2026 utteran contributors.
+   Full text: licenses/utteran-LICENSE.
+
+3. YaRN RoPE scaling code inside ggml-cpu (all variants)
+   Source: ggml/src/ggml-cpu/ops.cpp, "based on
+   LlamaYaRNScaledRotaryEmbedding.py from https://github.com/jquesnelle/yarn".
+   License: MIT.
+
+   Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+4. stb_vorbis and miniaudio inside whisper-cli (all variants)
+   whisper.cpp examples/stb_vorbis.c (Sean Barrett) and examples/miniaudio.h
+   (David Reid) are each offered under a public-domain dedication
+   (www.unlicense.org) or an MIT / MIT-0 license; they are used here under
+   the public-domain alternative. Listed for information.
+
+5. Vulkan headers inside ggml-vulkan (variants: vulkan, openvino_vulkan)
+   Source: Khronos Vulkan-Headers as shipped in the LunarG Vulkan SDK
+   1.4.341.1 (vulkan.hpp: "Apache-2.0 OR MIT"; vulkan_core.h: Apache-2.0).
+   vulkan.hpp is used under the MIT alternative; the Apache-2.0 text is in
+   licenses/Apache-2.0.txt. The Vulkan loader (vulkan-1.dll) is NOT bundled:
+   it comes from the GPU driver.
+
+   Copyright (c) 2015-2026 The Khronos Group Inc.
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+6. OpenVINO headers inside whisper (variants: openvino, openvino_vulkan)
+   Source: OpenVINO 2026.2.1 C++ headers (https://github.com/openvinotoolkit/openvino).
+   License: Apache-2.0. Copyright (C) 2018-2026 Intel Corporation.
+   Full text: licenses/Apache-2.0.txt. The upstream release carries no NOTICE
+   file. The OpenVINO runtime DLLs are NOT bundled: they come from the
+   OpenVINO package that Utteran installs into its own Python environment.
+
+Not bundled (provided by the system or installed separately)
+-----------------------------------------------------------
+- Microsoft Visual C++ runtime (msvcp140, vcruntime140, vcomp140).
+- Vulkan loader vulkan-1.dll (GPU driver).
+- OpenVINO runtime DLLs (OpenVINO Python package).
+- Whisper models: downloaded separately from their own publishers.

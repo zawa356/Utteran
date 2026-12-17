@@ -21,7 +21,7 @@ uv run utteran native build --variant vulkan --distribution --managed-root
 
 ## zipとmanifest
 
-- `whisper-cli.exe`、同じフォルダのDLL、`licenses/whisper.cpp-LICENSE`（vendored ggmlも含むMIT）、`manifest.json`。
+- `whisper-cli.exe`、同じフォルダのDLL、`manifest.json`、`licenses/`：`whisper.cpp-LICENSE`（上流LICENSE、vendored ggmlも含むMIT）、`utteran-LICENSE`（Utteran patch）、`THIRD-PARTY-NOTICES.txt`（YaRN片MIT、Vulkan headers、OpenVINO headers、stb_vorbis/miniaudio、非同梱runtime）、`Apache-2.0.txt`。後3者の元は `tools/native_licenses/`。
 - `manifest.json`：`platform`・`whisper_cpp`（tag/commit/patch level/repository）・`backends`（cmake flags・requires）・`files`（path/sha256/size）・`distribution`（`build_id`、`cpu_baseline`）・`provenance`（コンパイラーID/版、CMake版/generator、OpenVINO版、Vulkan SDK版、同梱しない実行時前提、CI run URL、ビルド元 commit）。絶対パスは記録しません。
 - `build_id` は `whisper.cpp-<tag>-<commit12>+<patch level>+<cpu baseline>` で、アプリの版を含みません（アプリ確定→再ビルド→hash変化の循環を避けるため）。
 - 同梱しないもの：VC++ runtime（vcomp140を含む。Setupの環境確認で案内）、Vulkan loader（GPU driver）、OpenVINO runtime（profile venv、版一致を導入時に確認）。
