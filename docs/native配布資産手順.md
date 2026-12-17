@@ -6,7 +6,7 @@
 
 1. **生成（CI）**：`.github/workflows/native-dist.yml` が GitHub-hosted の Windows runner（`windows-2022`）で、Windows x64 の `cpu` / `vulkan` / `openvino` / `openvino_vulkan` をビルドし、pack・検証して開発用 Actions Artifacts（14日保持）に保存します。PRでは読み取り権限だけで、Releaseは作りません。手動実行（`workflow_dispatch`、default branchへの反映後）のときだけ build provenance の attestation を付けます。
 2. **公開（別承認）**：オーナー承認後、アプリの版と独立した固定の native release（例：`native-whisper-cpp-v1.9.2-r1`）に asset として公開します。
-3. **pin（別作業）**：公開した asset の URL・SHA-256・サイズを `src/utteran_contracts/native_catalog.py` の `NATIVE_ASSETS` に固定します。これが信頼源です。zipの隣のsidecarやattestationだけを根拠にしません。
+3. **pin（別作業）**：公開した asset の URL・SHA-256・サイズと、archive内 `manifest.json` の SHA-256（`manifest_sha256`、native-dist の Pack ログに出力）を `src/utteran_contracts/native_catalog.py` の `NATIVE_ASSETS` に固定します。これが信頼源です。zipの隣のsidecarやattestationだけを根拠にしません。
 4. **導入（Setup）**：新UIの［セットアップ］の whisper.cpp 準備段階が、pin済みのvariantなら `utteran native install` を実行し、取得→検証→原子的配置を行います。pinがないvariantは従来どおり明示の local build（MSVC・Vulkan SDK等が必要）です。
 
 ## ビルド（compile-only 配布経路）
@@ -38,6 +38,7 @@ uv run utteran native build --variant vulkan --distribution --managed-root
 
 - 固定カタログのentryがなければ拒否します（無断のlocal build・CPU fallbackはしません）。
 - 既存の検証済み資産は再利用します：明示の local build はそのまま使い、置き換えません。配布版は、検証済みarchiveを `<native>/<platform>/dist/` に保持し、再利用のたびにそのarchiveをカタログのdigestで照合したうえで、local manifestの記録がarchiveのmanifestと一致し、variantフォルダが**ちょうど**そのファイル集合（余分なDLL・link・フォルダなし、各hash一致）で、CPU・OpenVINO版の互換性が保たれていることを確認します。食い違いは保持archive（なければ再取得）から入れ直し、互換性の不一致は拒否します。
+- 実行入口（`worker_executable`。private worker・通常CLI経路・fallback・status・capabilities 共通）も、Setupを通さずに毎回同じ基準で確認します：同梱の固定カタログ（開発用 `--catalog-file` は対象外）の archive／manifest digest が記録と一致し、展開済み `manifest.json` がpinした digest のまま、そのfile listどおりの正確なファイル集合・exe、このCPUのAVX2、OpenVINO版の一致。満たさなければ使いません（fail closed）。archiveの再展開はしません。明示の local build は従来どおりです。
 - 実行経路でも、`worker_executable` が配布版のvariantフォルダを毎回同じ基準（正確なファイル集合・hash・exeの位置・導入時のOpenVINO版）で再確認し、満たさなければ使いません。
 - 導入は platform フォルダ単位で排他（OSのファイルロック）し、作業は variant ごとの `dl-<slug>` で行います。旧フォルダは作業フォルダの外の `<slug>.previous` に退避し、manifestの記録が確認できるまで消しません。途中終了やrollbackの失敗で残った場合は、次回の導入が最初に復元（または記録済みなら破棄）し、復元できなければ安全に停止します。
 - 取得は https のみ、カタログのサイズを超えたら中止、SHA-256不一致は拒否、通信失敗は最大3回まで再試行します。GitHub CLIやログインは不要です。

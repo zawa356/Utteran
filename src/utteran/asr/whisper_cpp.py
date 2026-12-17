@@ -112,6 +112,8 @@ class WhisperCppBackend(ASRBackend):
         self._variant = ""
         self._device = ""
         self._backends: dict[str, Any] = {}
+        self._builder: NativeBuilder | None = None
+        self._manifest: dict[str, Any] = {}
         self._fallback_attempted = False
         self._runtime_sha256: str | None = None
         self._hardware_sha256: str | None = None
@@ -168,15 +170,17 @@ class WhisperCppBackend(ASRBackend):
         if requested == "auto":
             requested = _choose_variant(backends)
         backend = backends.get(requested)
-        executable = backend.get("executable") if isinstance(backend, dict) else None
-        if not executable or not Path(str(executable)).is_file():
+        executable = _runnable_executable(builder, manifest, requested, backend)
+        if executable is None:
             raise BackendUnavailableError(
                 f"whisper.cpp構成を利用できません: {requested}。"
                 f"`utteran native build --variant {requested}`を実行してください。"
             )
         self._entry = entry
         self._model_path = model_path
-        self._executable = Path(str(executable))
+        self._executable = executable
+        self._builder = builder
+        self._manifest = manifest
         self._variant = requested
         self._device = requested
         self._backends = backends
@@ -310,8 +314,14 @@ class WhisperCppBackend(ASRBackend):
                 )
                 self._variant = fallback
                 self._device = fallback
-                backend = self._backends[fallback]
-                self._executable = Path(str(backend["executable"]))
+                checked = _runnable_executable(
+                    self._builder, self._manifest, fallback, self._backends[fallback]
+                )
+                if checked is None:
+                    raise BackendUnavailableError(
+                        f"whisper.cpp構成を利用できません: {fallback}"
+                    ) from error
+                self._executable = checked
                 command = build_command(
                     self._executable,
                     staged_model,
@@ -1291,6 +1301,27 @@ def _token_timestamp_statistics(data: dict[str, Any]) -> dict[str, int]:
             statistics["offset_absolute_count"] += int(segment_start <= start < end <= segment_end)
             statistics["offset_relative_count"] += int(0.0 <= start < end <= segment_duration)
     return statistics
+
+
+def _runnable_executable(
+    builder: NativeBuilder | None,
+    manifest: dict[str, Any],
+    variant: str,
+    backend: Any,
+) -> Path | None:
+    """The executable to run for ``variant``, or None.
+
+    A local build keeps the existing file check. A prebuilt entry (#8 H7) goes through
+    the same pinned-catalog check as the private worker path on every load/fallback.
+    """
+    executable = backend.get("executable") if isinstance(backend, dict) else None
+    if not executable or not Path(str(executable)).is_file():
+        return None
+    if "distribution" in backend and (
+        builder is None or builder.worker_executable(manifest, variant) != Path(str(executable))
+    ):
+        return None
+    return Path(str(executable))
 
 
 def _choose_variant(backends: dict[str, Any]) -> str:

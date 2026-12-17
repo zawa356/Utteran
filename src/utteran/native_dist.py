@@ -12,6 +12,7 @@ tree is kept. Packing lives in ``tools/native_dist.py`` (developer/CI only).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib.metadata
 import json
@@ -39,6 +40,7 @@ from utteran.native import (
     NativeBuilder,
     NativeBuildError,
     _now,
+    distribution_tree_intact,
     platform_key,
 )
 from utteran_contracts.native_catalog import NATIVE_BUILD_ID_PREFIX, NativeAsset
@@ -316,7 +318,11 @@ def load_catalog_file(path: Path, platform: str, variant: str) -> NativeAsset | 
     except (OSError, ValueError, TypeError) as exc:
         raise DistError(f"catalog file is invalid: {exc}") from exc
     for asset in assets:
-        if not _HEX64.fullmatch(asset.sha256) or not isinstance(asset.size, int):
+        if (
+            not _HEX64.fullmatch(asset.sha256)
+            or not _HEX64.fullmatch(asset.manifest_sha256)
+            or not isinstance(asset.size, int)
+        ):
             raise DistError("catalog file has a malformed entry")
     return next((a for a in assets if (a.platform, a.variant) == (platform, variant)), None)
 
@@ -385,10 +391,68 @@ def _check_compatibility(
             )
 
 
+@functools.cache
 def _detect_avx2() -> bool | None:
     from utteran.devices import detect_cpu
 
-    return detect_cpu().avx2
+    return detect_cpu().avx2  # the CPU does not change while the process runs
+
+
+def distribution_runnable(
+    builder: NativeBuilder,
+    variant: str,
+    entry: Mapping[str, Any],
+    asset: NativeAsset,
+    *,
+    check_host: bool = True,
+    cpu_avx2: Callable[[], bool | None] | None = None,
+    openvino_version: Callable[[], str | None] | None = None,
+) -> bool:
+    """True only if the installed prebuilt is exactly ``asset`` and fits this host.
+
+    Trust comes from the pinned digests, never from the mutable local record: the
+    installed ``manifest.json`` must hash to the pinned manifest digest, its file list
+    (sizes/hashes) must match the tree exactly, and the recorded executable must be
+    the one it names. Cheap enough to run before every use (no archive re-extraction).
+    """
+    record = entry.get("distribution")
+    build_dir = builder.build_dir(variant)
+    if (
+        not isinstance(record, dict)
+        or (asset.platform, asset.variant) != (builder.platform, variant)
+        or record.get("sha256") != asset.sha256
+        or record.get("manifest_sha256") != asset.manifest_sha256
+    ):
+        return False
+    manifest_path = build_dir / MANIFEST_NAME
+    try:
+        if manifest_path.is_symlink():
+            return False
+        data = manifest_path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != asset.manifest_sha256:
+            return False
+        dist_manifest = json.loads(data)
+        validate_manifest(dist_manifest, variant=variant, platform=builder.platform)
+        executable = build_dir / dist_manifest["backends"][variant]["executable"]
+        if Path(str(entry.get("executable", ""))).resolve() != executable.resolve():
+            return False
+    except (OSError, ValueError, DistError):
+        return False
+    if record.get("files") != dist_manifest["files"] or not distribution_tree_intact(
+        build_dir, dist_manifest["files"], asset.manifest_sha256
+    ):
+        return False
+    if check_host:
+        try:
+            _check_compatibility(
+                dist_manifest,
+                variant,
+                cpu_avx2=cpu_avx2 or _detect_avx2,
+                openvino_version=openvino_version or _installed_openvino,
+            )
+        except DistError:
+            return False
+    return True
 
 
 def _installed_openvino() -> str | None:
@@ -431,7 +495,7 @@ def _kept_archive(builder: NativeBuilder, asset: NativeAsset) -> Path:
     return builder.platform_dir / "dist" / archive_name(asset.platform, asset.variant)
 
 
-def _recover(builder: NativeBuilder, variant: str) -> None:
+def _recover(builder: NativeBuilder, variant: str, asset: NativeAsset) -> None:
     """Finish or undo a swap an earlier run could not complete (the backup is never dropped
     unless the manifest provably committed the new tree)."""
     backup = _backup_dir(builder, variant)
@@ -439,9 +503,9 @@ def _recover(builder: NativeBuilder, variant: str) -> None:
         return
     build_dir = builder.build_dir(variant)
     manifest = builder.load_manifest()
-    if build_dir.exists() and builder.worker_executable(manifest, variant) is not None:
+    if build_dir.exists() and builder.local_executable(manifest, variant) is not None:
         entry = manifest["backends"][variant]
-        if isinstance(entry.get("distribution"), dict):
+        if distribution_runnable(builder, variant, entry, asset, check_host=False):
             shutil.rmtree(backup)  # the new tree is committed and intact
             return
     try:
@@ -465,9 +529,14 @@ def _reusable(
     entry = manifest.get("backends", {}).get(variant) if manifest else None
     record = entry.get("distribution") if isinstance(entry, dict) else None
     archive = _kept_archive(builder, asset)
-    if not isinstance(record, dict) or record.get("sha256") != asset.sha256:
+    if not isinstance(entry, dict) or not isinstance(record, dict):
         return None
-    if not archive.is_file() or builder.worker_executable(manifest, variant) is None:
+    if (
+        record.get("sha256") != asset.sha256
+        or not archive.is_file()
+        or builder.local_executable(manifest, variant) is None
+        or not distribution_runnable(builder, variant, entry, asset, check_host=False)
+    ):
         return None
     try:
         dist_manifest = verify(
@@ -513,13 +582,13 @@ def install_prebuilt(
         )
 
     with _install_lock(builder.platform_dir):
-        _recover(builder, variant)
+        _recover(builder, variant, asset)
         manifest = builder.load_manifest()
         current = manifest.get("backends", {}).get(variant) if manifest else None
         if (
             isinstance(current, dict)
             and "distribution" not in current
-            and builder.worker_executable(manifest, variant) is not None
+            and builder.local_executable(manifest, variant) is not None
         ):
             report(f"検証済みの既存ビルド({variant})を再利用します。")
             return "reused"  # an explicit local build stays; it is never replaced silently
@@ -578,6 +647,8 @@ def _install(
                 expected_sha256=asset.sha256,
                 extract_to=extracted,
             )
+        if sha256_file(extracted / MANIFEST_NAME) != asset.manifest_sha256:
+            raise DistError("配布物のmanifestが固定カタログのdigestと一致しません")
         compatible(dist_manifest)
         backup = _backup_dir(builder, variant)  # outside ``work``: never removed by cleanup
         if build_dir.exists():

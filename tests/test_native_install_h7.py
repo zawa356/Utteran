@@ -35,7 +35,18 @@ def archive(tmp_path: Path) -> Path:
     return dist_tool.pack(tmp_path / "builder", "cpu", tmp_path / "out")
 
 
-def _asset(archive: Path, **override: Any) -> NativeAsset:
+_SHIPPED: dict[tuple[str, str], NativeAsset] = {}
+
+
+@pytest.fixture(autouse=True)
+def shipped_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand-in for the shipped catalog (runtime trust root) and an AVX2 host."""
+    _SHIPPED.clear()
+    monkeypatch.setattr(native_catalog, "NATIVE_ASSETS", types.MappingProxyType(_SHIPPED))
+    monkeypatch.setattr(native_dist, "_detect_avx2", lambda: True)
+
+
+def _asset(archive: Path, *, pin: bool = True, **override: Any) -> NativeAsset:
     data = archive.read_bytes()
     fields = {
         "platform": NativeBuilder(archive.parent).platform,
@@ -43,9 +54,15 @@ def _asset(archive: Path, **override: Any) -> NativeAsset:
         "url": "https://example.com/native.zip",
         "sha256": hashlib.sha256(data).hexdigest(),
         "size": len(data),
+        "manifest_sha256": hashlib.sha256(
+            zipfile.ZipFile(archive).read("manifest.json")
+        ).hexdigest(),
     }
     fields.update(override)
-    return NativeAsset(**fields)
+    asset = NativeAsset(**fields)
+    if pin:
+        _SHIPPED[(asset.platform, asset.variant)] = asset
+    return asset
 
 
 class Server:
@@ -215,7 +232,7 @@ def test_cli_install_refuses_without_a_pinned_asset_and_uses_a_fixture_catalog(
     runner = CliRunner()
     result = runner.invoke(app, ["native", "install", "--variant", "cpu", "--managed-root"])
     assert result.exit_code != 0 and "未登録" in result.output
-    asset = _asset(archive, url=archive.resolve().as_uri())
+    asset = _asset(archive, pin=False, url=archive.resolve().as_uri())
     catalog = tmp_path / "catalog.json"
     catalog.write_text(json.dumps([asset.__dict__]), encoding="utf-8")
     result = runner.invoke(
@@ -224,6 +241,10 @@ def test_cli_install_refuses_without_a_pinned_asset_and_uses_a_fixture_catalog(
     )
     assert result.exit_code == 0, result.output
     builder = NativeBuilder(tmp_path / "native")
+    # A developer catalog can stage files but is never a runtime trust root.
+    assert builder.local_executable(builder.load_manifest(), "cpu") is not None
+    assert builder.worker_executable(builder.load_manifest(), "cpu") is None
+    _SHIPPED[(asset.platform, "cpu")] = asset
     assert builder.worker_executable(builder.load_manifest(), "cpu") is not None
 
 
@@ -381,7 +402,12 @@ def _intel_plan(tmp_path: Path, variant: str = "vulkan") -> Any:
 
 def _pin(monkeypatch: pytest.MonkeyPatch, variant: str, size: int = 12_345_678) -> None:
     asset = NativeAsset(
-        native_catalog.current_platform_key(), variant, "https://example.com/a.zip", "a" * 64, size
+        native_catalog.current_platform_key(),
+        variant,
+        "https://example.com/a.zip",
+        "a" * 64,
+        size,
+        "b" * 64,
     )
     monkeypatch.setattr(
         native_catalog, "NATIVE_ASSETS", types.MappingProxyType({(asset.platform, variant): asset})
@@ -426,3 +452,94 @@ def test_setup_runs_what_the_approved_plan_showed(
     executor._native_asset(object(), step, content)  # type: ignore[arg-type]
     assert seen == [["native", command, "--variant", "vulkan", "--managed-root"]]
     assert finished == ["succeeded"]
+
+
+# --- owner re-review (5b18659)
+
+
+def test_runs_check_the_pinned_manifest_not_the_local_record(archive: Path, tmp_path: Path) -> None:
+    from utteran.asr.whisper_cpp import _runnable_executable
+
+    builder = NativeBuilder(tmp_path / "native")
+    _install(builder, _asset(archive), Server(archive.read_bytes()))
+    manifest = builder.load_manifest()
+    entry = manifest["backends"]["cpu"]
+    assert _runnable_executable(builder, manifest, "cpu", entry) is not None
+    assert builder.status()["runnable"]["cpu"] is True
+    # Swap the exe and make the local record agree with it; the installed
+    # manifest.json is left alone, so only the pinned digests can catch it.
+    exe = Path(entry["executable"])
+    exe.write_bytes(b"swapped binary")
+    for item in entry["distribution"]["files"]:
+        if item["path"] == exe.name:
+            item.update(
+                size=exe.stat().st_size, sha256=hashlib.sha256(exe.read_bytes()).hexdigest()
+            )
+    builder.manifest_path.write_text(json.dumps(manifest))
+    manifest = builder.load_manifest()
+    assert builder.local_executable(manifest, "cpu") is not None
+    assert builder.worker_executable(manifest, "cpu") is None
+    assert _runnable_executable(builder, manifest, "cpu", manifest["backends"]["cpu"]) is None
+    assert builder.status()["runnable"]["cpu"] is False
+
+
+def test_a_rewritten_installed_manifest_does_not_match_the_pin(
+    archive: Path, tmp_path: Path
+) -> None:
+    builder = NativeBuilder(tmp_path / "native")
+    _install(builder, _asset(archive), Server(archive.read_bytes()))
+    tree_manifest = builder.build_dir("cpu") / "manifest.json"
+    data = json.loads(tree_manifest.read_text())
+    exe = builder.build_dir("cpu") / data["backends"]["cpu"]["executable"]
+    exe.write_bytes(b"swapped binary")
+    for item in data["files"]:
+        if item["path"] == exe.name:
+            item.update(
+                size=exe.stat().st_size, sha256=hashlib.sha256(exe.read_bytes()).hexdigest()
+            )
+    tree_manifest.write_text(json.dumps(data))
+    manifest = builder.load_manifest()
+    record = manifest["backends"]["cpu"]["distribution"]
+    record.update(
+        files=data["files"], manifest_sha256=hashlib.sha256(tree_manifest.read_bytes()).hexdigest()
+    )
+    builder.manifest_path.write_text(json.dumps(manifest))
+    assert builder.worker_executable(builder.load_manifest(), "cpu") is None
+
+
+def test_a_missing_or_different_pin_and_a_non_avx2_host_block_runs(
+    archive: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builder = NativeBuilder(tmp_path / "native")
+    asset = _asset(archive)
+    _install(builder, asset, Server(archive.read_bytes()))
+    assert builder.worker_executable(builder.load_manifest(), "cpu") is not None
+    key = (asset.platform, "cpu")
+    _SHIPPED.pop(key)
+    assert builder.worker_executable(builder.load_manifest(), "cpu") is None
+    _SHIPPED[key] = _asset(archive, pin=False, manifest_sha256="c" * 64)
+    assert builder.worker_executable(builder.load_manifest(), "cpu") is None
+    _SHIPPED[key] = _asset(archive, pin=False, sha256="d" * 64)
+    assert builder.worker_executable(builder.load_manifest(), "cpu") is None
+    _SHIPPED[key] = asset
+    monkeypatch.setattr(native_dist, "_detect_avx2", lambda: False)
+    assert builder.worker_executable(builder.load_manifest(), "cpu") is None
+
+
+def test_an_archive_whose_manifest_differs_from_the_pin_is_not_installed(
+    archive: Path, tmp_path: Path
+) -> None:
+    builder = NativeBuilder(tmp_path / "native")
+    with pytest.raises(DistError, match="manifest"):
+        _install(builder, _asset(archive, manifest_sha256="e" * 64), Server(archive.read_bytes()))
+    assert not builder.build_dir("cpu").exists()
+
+
+def test_a_local_build_entry_keeps_the_existing_file_check(tmp_path: Path) -> None:
+    from utteran.asr.whisper_cpp import _runnable_executable
+
+    exe = tmp_path / "whisper-cli"
+    exe.write_bytes(b"local")
+    entry = {"executable": str(exe)}
+    assert _runnable_executable(None, {}, "cpu", entry) == exe
+    assert _runnable_executable(None, {}, "cpu", {**entry, "distribution": {}}) is None

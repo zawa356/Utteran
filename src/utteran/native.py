@@ -554,16 +554,6 @@ def _sha256_path(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _openvino_matches(built: Any) -> bool:
-    """A prebuilt OpenVINO variant runs only against the OpenVINO version it was built with."""
-    if built is None:
-        return True
-    try:
-        return bool(importlib.metadata.version("openvino") == built)
-    except importlib.metadata.PackageNotFoundError:
-        return False
-
-
 def distribution_tree_intact(directory: Path, files: Any, manifest_sha256: Any) -> bool:
     """True only if ``directory`` holds exactly the listed files (plus the archive manifest).
 
@@ -645,8 +635,8 @@ class NativeBuilder:
             return {}
         return data
 
-    def worker_executable(self, manifest: Mapping[str, Any], variant: str) -> Path | None:
-        """Resolve a private-IPC capable binary from the selected local build."""
+    def local_executable(self, manifest: Mapping[str, Any], variant: str) -> Path | None:
+        """The recorded binary when its path/patch level fit; no prebuilt trust check."""
         if variant not in VARIANT_NAMES:
             return None
         backends = manifest.get("backends")
@@ -661,19 +651,28 @@ class NativeBuilder:
             or path.name not in {"whisper-cli.exe", "whisper-cli"}
         ):
             return None
-        distribution = entry.get("distribution")
-        if distribution is not None and not (
-            # #8 H7: a prebuilt tree is used only while it is exactly the verified file set
-            # (no extra DLL beside the exe can be loaded) and the exe sits at its root.
-            isinstance(distribution, dict)
-            and path.resolve().parent == self.build_dir(variant).resolve()
-            and distribution_tree_intact(
-                self.build_dir(variant),
-                distribution.get("files"),
-                distribution.get("manifest_sha256"),
-            )
-            and _openvino_matches(distribution.get("openvino"))
-        ):
+        return path
+
+    def worker_executable(self, manifest: Mapping[str, Any], variant: str) -> Path | None:
+        """Resolve a runnable binary; the single entry check for every run path.
+
+        A local build keeps its existing checks. A prebuilt entry (#8 H7) is used only
+        when it is exactly the asset pinned in the shipped catalog: pinned archive and
+        manifest digests, the exact file set, the executable and this host's
+        compatibility (AVX2, OpenVINO version). A developer fixture catalog is never
+        trusted here, so a fixture install is not runnable (fail closed).
+        """
+        path = self.local_executable(manifest, variant)
+        if path is None:
+            return None
+        entry = manifest["backends"][variant]
+        if "distribution" not in entry:
+            return path
+        from utteran import native_dist
+        from utteran_contracts.native_catalog import native_asset
+
+        asset = native_asset(self.platform, variant)
+        if asset is None or not native_dist.distribution_runnable(self, variant, entry, asset):
             return None
         return path
 
@@ -844,6 +843,9 @@ class NativeBuilder:
         if isinstance(backends, dict):
             for name, entry in backends.items():
                 if not isinstance(entry, dict):
+                    continue
+                if "distribution" in entry:
+                    runnable[name] = self.worker_executable(manifest, name) is not None
                     continue
                 executable = entry.get("executable")
                 runnable[name] = bool(executable) and Path(str(executable)).is_file()

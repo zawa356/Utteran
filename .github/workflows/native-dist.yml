@@ -90,6 +90,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist | Format-Table Name, Length
           Get-Content dist\*.sha256
+          # Catalog pin #2: digest of the archive's manifest.json (checked before every run).
+          uv run --no-sync python -c "import hashlib, sys, zipfile; print('manifest_sha256', hashlib.sha256(zipfile.ZipFile(sys.argv[1]).read('manifest.json')).hexdigest())" (Get-ChildItem dist\*.zip | Select-Object -First 1).FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Prepare the CPU smoke transcription input
         if: matrix.variant == 'cpu'
         run: |
@@ -131,7 +134,7 @@ jobs:
           # its digest in a developer catalog file; the shipped catalog stays empty.
           $archive = Get-ChildItem dist\*.zip | Select-Object -First 1
           $catalog = Join-Path $env:RUNNER_TEMP "catalog.json"
-          uv run --no-sync python -c "import hashlib, json, pathlib, sys; a = pathlib.Path(sys.argv[1]); d = a.read_bytes(); json.dump([{'platform': 'win-amd64', 'variant': sys.argv[2], 'url': a.resolve().as_uri(), 'sha256': hashlib.sha256(d).hexdigest(), 'size': len(d)}], open(sys.argv[3], 'w'))" $archive.FullName ${{ matrix.variant }} $catalog
+          uv run --no-sync python -c "import hashlib, json, pathlib, sys, zipfile; a = pathlib.Path(sys.argv[1]); d = a.read_bytes(); json.dump([{'platform': 'win-amd64', 'variant': sys.argv[2], 'url': a.resolve().as_uri(), 'sha256': hashlib.sha256(d).hexdigest(), 'size': len(d), 'manifest_sha256': hashlib.sha256(zipfile.ZipFile(a).read('manifest.json')).hexdigest()}], open(sys.argv[3], 'w'))" $archive.FullName ${{ matrix.variant }} $catalog
           foreach ($expected in @("installed", "reused")) {
             $output = uv run --no-sync utteran native install --variant ${{ matrix.variant }} --managed-root --catalog-file $catalog
             if ($LASTEXITCODE -ne 0) { $output; exit $LASTEXITCODE }
