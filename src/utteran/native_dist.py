@@ -18,12 +18,14 @@ import json
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any
 
@@ -396,19 +398,92 @@ def _installed_openvino() -> str | None:
         return None
 
 
-def _installed_intact(directory: Path, files: Any) -> bool:
-    if not isinstance(files, list) or not files:
-        return False
+@contextmanager
+def _install_lock(directory: Path) -> Iterator[None]:
+    """One install at a time per native platform folder; the OS drops it if we die."""
+    directory.mkdir(parents=True, exist_ok=True)
+    handle = (directory / "install.lock").open("a+b")
     try:
-        return all(
-            isinstance(item, dict)
-            and (directory / str(item["path"])).is_file()
-            and (directory / str(item["path"])).stat().st_size == item["size"]
-            and sha256_file(directory / str(item["path"])) == item["sha256"]
-            for item in files
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        raise DistError("別のwhisper.cpp導入が実行中です。完了後に再試行してください。") from exc
+    try:
+        yield
+    finally:
+        handle.close()  # closing releases the lock on both platforms
+
+
+def _backup_dir(builder: NativeBuilder, variant: str) -> Path:
+    return builder.build_dir(variant).with_name(builder.build_dir(variant).name + ".previous")
+
+
+def _kept_archive(builder: NativeBuilder, asset: NativeAsset) -> Path:
+    """The verified archive is kept so a reuse is checked against the pinned digest."""
+    return builder.platform_dir / "dist" / archive_name(asset.platform, asset.variant)
+
+
+def _recover(builder: NativeBuilder, variant: str) -> None:
+    """Finish or undo a swap an earlier run could not complete (the backup is never dropped
+    unless the manifest provably committed the new tree)."""
+    backup = _backup_dir(builder, variant)
+    if not backup.exists():
+        return
+    build_dir = builder.build_dir(variant)
+    manifest = builder.load_manifest()
+    if build_dir.exists() and builder.worker_executable(manifest, variant) is not None:
+        entry = manifest["backends"][variant]
+        if isinstance(entry.get("distribution"), dict):
+            shutil.rmtree(backup)  # the new tree is committed and intact
+            return
+    try:
+        if build_dir.exists():
+            shutil.rmtree(build_dir)  # an uncommitted or broken new tree
+        backup.replace(build_dir)
+    except OSError as exc:
+        raise DistError(
+            f"中断された導入から以前のwhisper.cpp({variant})を戻せませんでした。"
+            f"以前の資産は {backup} に残しています。"
+        ) from exc
+
+
+def _reusable(
+    builder: NativeBuilder,
+    variant: str,
+    asset: NativeAsset,
+    manifest: Mapping[str, Any],
+) -> Mapping[str, Any] | None:
+    """The kept archive's manifest when the installed tree is exactly that pinned asset."""
+    entry = manifest.get("backends", {}).get(variant) if manifest else None
+    record = entry.get("distribution") if isinstance(entry, dict) else None
+    archive = _kept_archive(builder, asset)
+    if not isinstance(record, dict) or record.get("sha256") != asset.sha256:
+        return None
+    if not archive.is_file() or builder.worker_executable(manifest, variant) is None:
+        return None
+    try:
+        dist_manifest = verify(
+            archive, variant=variant, platform=builder.platform, expected_sha256=asset.sha256
         )
-    except (OSError, KeyError):
-        return False
+    except DistError:
+        return None
+    # The local record must be what the pinned archive says, not only self-consistent.
+    if record.get("files") != dist_manifest["files"] or record.get(
+        "manifest_sha256"
+    ) != sha256_file(builder.build_dir(variant) / MANIFEST_NAME):
+        return None
+    with zipfile.ZipFile(archive) as opened:
+        if hashlib.sha256(opened.read(MANIFEST_NAME)).hexdigest() != record["manifest_sha256"]:
+            return None
+    return dist_manifest
 
 
 def install_prebuilt(
@@ -428,77 +503,123 @@ def install_prebuilt(
         raise DistError(f"catalog entry does not match variant {variant}")
     if asset.platform != builder.platform:
         raise DistError(f"配布物のplatformが異なります: {asset.platform} != {builder.platform}")
-    manifest = builder.load_manifest()
-    build_dir = builder.build_dir(variant)
-    current = manifest.get("backends", {}).get(variant) if manifest else None
-    if isinstance(current, dict) and builder.worker_executable(manifest, variant) is not None:
-        record = current.get("distribution")
-        if record is None:
-            report(f"検証済みの既存ビルド({variant})を再利用します。")
-            return "reused"  # an explicit local build stays; it is never replaced silently
-        if (
-            isinstance(record, dict)
-            and record.get("sha256") == asset.sha256
-            and _installed_intact(build_dir, record.get("files"))
-        ):
-            report(f"検証済みの配布版({variant})を再利用します。")
-            return "reused"
 
-    work = builder.platform_dir / "dl"
-    if work.is_dir():
-        shutil.rmtree(work)  # leftovers of an interrupted install: never trusted
-    work.mkdir(parents=True)
-    try:
-        archive = work / archive_name(asset.platform, variant)
-        report(f"配布版whisper.cpp({variant}、{asset.size} bytes)を取得します。")
-        _download(asset, archive, opener=opener, attempts=attempts, sleep=sleep, report=report)
-        extracted = work / "x"
-        dist_manifest = verify(
-            archive,
-            variant=variant,
-            platform=builder.platform,
-            expected_sha256=asset.sha256,
-            extract_to=extracted,
-        )
+    def compatible(dist_manifest: Mapping[str, Any]) -> None:
         _check_compatibility(
             dist_manifest,
             variant,
             cpu_avx2=cpu_avx2 or _detect_avx2,
             openvino_version=openvino_version or _installed_openvino,
         )
-        backup = work / "previous"
+
+    with _install_lock(builder.platform_dir):
+        _recover(builder, variant)
+        manifest = builder.load_manifest()
+        current = manifest.get("backends", {}).get(variant) if manifest else None
+        if (
+            isinstance(current, dict)
+            and "distribution" not in current
+            and builder.worker_executable(manifest, variant) is not None
+        ):
+            report(f"検証済みの既存ビルド({variant})を再利用します。")
+            return "reused"  # an explicit local build stays; it is never replaced silently
+        reusable = _reusable(builder, variant, asset, manifest)
+        if reusable is not None:
+            compatible(reusable)  # an incompatible host is refused, never reused
+            report(f"検証済みの配布版({variant})を再利用します。")
+            return "reused"
+        _install(builder, variant, asset, manifest, compatible, opener, attempts, sleep, report)
+    report(f"配布版whisper.cpp({variant})を検証して配置しました。")
+    return "installed"
+
+
+def _install(
+    builder: NativeBuilder,
+    variant: str,
+    asset: NativeAsset,
+    manifest: Mapping[str, Any],
+    compatible: Callable[[Mapping[str, Any]], None],
+    opener: Opener,
+    attempts: int,
+    sleep: Callable[[float], None],
+    report: Callable[[str], None],
+) -> None:
+    build_dir = builder.build_dir(variant)
+    work = build_dir.with_name(f"dl-{build_dir.name}")  # per variant, under the install lock
+    if work.exists():
+        shutil.rmtree(work)  # only downloads/extractions of an interrupted run: never trusted
+    work.mkdir(parents=True)
+    kept = _kept_archive(builder, asset)
+    try:
+        archive = kept
+        if not (kept.is_file() and kept.stat().st_size == asset.size):
+            archive = work / kept.name
+            report(f"配布版whisper.cpp({variant}、{asset.size} bytes)を取得します。")
+            _download(asset, archive, opener=opener, attempts=attempts, sleep=sleep, report=report)
+        extracted = work / "x"
+        try:
+            dist_manifest = verify(
+                archive,
+                variant=variant,
+                platform=builder.platform,
+                expected_sha256=asset.sha256,
+                extract_to=extracted,
+            )
+        except DistError:
+            if archive != kept:
+                raise
+            kept.unlink()  # a damaged kept copy: fetch the pinned asset again
+            archive = work / kept.name
+            _download(asset, archive, opener=opener, attempts=attempts, sleep=sleep, report=report)
+            dist_manifest = verify(
+                archive,
+                variant=variant,
+                platform=builder.platform,
+                expected_sha256=asset.sha256,
+                extract_to=extracted,
+            )
+        compatible(dist_manifest)
+        backup = _backup_dir(builder, variant)  # outside ``work``: never removed by cleanup
         if build_dir.exists():
             build_dir.replace(backup)
         placed = False
         try:
             extracted.replace(build_dir)
             placed = True
-            backend = dist_manifest["backends"][variant]
-            _record(builder, manifest, variant, backend, asset, dist_manifest["files"])
+            _record(builder, manifest, variant, dist_manifest, asset)
         except BaseException:
-            if placed:
-                shutil.rmtree(build_dir, ignore_errors=True)
-            if backup.exists():
-                backup.replace(build_dir)  # the previous tree and manifest stay as they were
+            try:
+                if placed:
+                    shutil.rmtree(build_dir)
+                if backup.exists():
+                    backup.replace(build_dir)  # previous tree; the manifest was not changed
+            except OSError as exc:
+                raise DistError(
+                    f"whisper.cpp({variant})の導入に失敗し、以前の状態へ戻せませんでした。"
+                    f"以前の資産は {backup} に残しています。次回の導入で復元します。"
+                ) from exc
             raise
+        if archive != kept:
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            archive.replace(kept)
+        shutil.rmtree(backup, ignore_errors=True)  # committed: the old tree is no longer used
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    report(f"配布版whisper.cpp({variant})を検証して配置しました。")
-    return "installed"
 
 
 def _record(
     builder: NativeBuilder,
     manifest: Mapping[str, Any],
     variant: str,
-    backend: Mapping[str, Any],
+    dist_manifest: Mapping[str, Any],
     asset: NativeAsset,
-    files: list[dict[str, Any]],
 ) -> None:
     """Add the installed variant to the existing local manifest (others are kept)."""
+    backend = dist_manifest["backends"][variant]
     backends = dict(manifest.get("backends", {})) if manifest else {}
     errors = dict(manifest.get("errors", {})) if manifest else {}
     errors.pop(variant, None)
+    dependencies = dist_manifest.get("provenance", {}).get("dependencies", {})
     backends[variant] = {
         "executable": str((builder.build_dir(variant) / backend["executable"]).resolve()),
         "patch_level": WHISPER_CPP_PATCH_LEVEL,
@@ -507,7 +628,10 @@ def _record(
         "distribution": {
             "build_id": native_build_id(),
             "sha256": asset.sha256,
-            "files": files,
+            "files": dist_manifest["files"],
+            "manifest_sha256": sha256_file(builder.build_dir(variant) / MANIFEST_NAME),
+            # Checked again before each run: the profile's OpenVINO must stay this version.
+            "openvino": dependencies.get("openvino") if "openvino" in backend["requires"] else None,
         },
     }
     builder._write_manifest(

@@ -27,6 +27,7 @@ these choices):
 
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -540,6 +541,70 @@ def _patch_whisper_cpp_routes(source_dir: Path) -> None:
     )
 
 
+DIST_MANIFEST_NAME = "manifest.json"
+
+
+def _sha256_path(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _openvino_matches(built: Any) -> bool:
+    """A prebuilt OpenVINO variant runs only against the OpenVINO version it was built with."""
+    if built is None:
+        return True
+    try:
+        return bool(importlib.metadata.version("openvino") == built)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+
+
+def distribution_tree_intact(directory: Path, files: Any, manifest_sha256: Any) -> bool:
+    """True only if ``directory`` holds exactly the listed files (plus the archive manifest).
+
+    Every entry must be a regular file (no link, junction or extra folder) with the
+    recorded size and SHA-256. Anything missing, changed or added makes it False.
+    """
+    if not isinstance(files, list) or not files or not isinstance(manifest_sha256, str):
+        return False
+    expected: dict[str, tuple[Any, Any]] = {DIST_MANIFEST_NAME: (None, manifest_sha256)}
+    for item in files:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            return False
+        expected[item["path"]] = (item.get("size"), item.get("sha256"))
+    try:
+        if directory.is_symlink() or not directory.is_dir():
+            return False
+        found: set[str] = set()
+        for root, folders, names in os.walk(directory, followlinks=False):
+            base = Path(root)
+            for name in folders:
+                folder = base / name
+                if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+                    return False
+            for name in names:
+                path = base / name
+                if path.is_symlink() or not path.is_file():
+                    return False
+                found.add(path.relative_to(directory).as_posix())
+        if found != set(expected):
+            return False
+        for name, (size, sha256) in expected.items():
+            path = directory / name
+            if size is not None and path.stat().st_size != size:
+                return False
+            if _sha256_path(path) != sha256:
+                return False
+    except OSError:
+        return False
+    return True
+
+
 class NativeBuilder:
     """Fetch whisper.cpp once and build the requested variants beside it."""
 
@@ -594,6 +659,20 @@ class NativeBuilder:
             or not path.is_file()
             or not path.resolve().is_relative_to(self.build_dir(variant).resolve())
             or path.name not in {"whisper-cli.exe", "whisper-cli"}
+        ):
+            return None
+        distribution = entry.get("distribution")
+        if distribution is not None and not (
+            # #8 H7: a prebuilt tree is used only while it is exactly the verified file set
+            # (no extra DLL beside the exe can be loaded) and the exe sits at its root.
+            isinstance(distribution, dict)
+            and path.resolve().parent == self.build_dir(variant).resolve()
+            and distribution_tree_intact(
+                self.build_dir(variant),
+                distribution.get("files"),
+                distribution.get("manifest_sha256"),
+            )
+            and _openvino_matches(distribution.get("openvino"))
         ):
             return None
         return path

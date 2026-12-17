@@ -5,15 +5,18 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shutil
 import sys
 import types
 import urllib.error
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
+import utteran.native as native_module
 from test_native_dist import _fake_build
 from utteran import native_dist
 from utteran.native import WHISPER_CPP_PATCH_LEVEL, NativeBuilder
@@ -76,7 +79,12 @@ def test_install_places_asset_in_the_builder_layout_for_existing_consumers(
     assert entry["patch_level"] == WHISPER_CPP_PATCH_LEVEL
     assert entry["distribution"]["sha256"] == asset.sha256
     assert "-DGGML_NATIVE=OFF" in entry["cmake_flags"]
-    assert sorted(p.name for p in builder.platform_dir.iterdir()) == ["cpu", "manifest.json"]
+    assert sorted(p.name for p in builder.platform_dir.iterdir()) == [
+        "cpu",
+        "dist",
+        "install.lock",
+        "manifest.json",
+    ]
 
 
 def test_verified_assets_are_reused_and_a_damaged_one_is_replaced(
@@ -116,12 +124,13 @@ def test_corrupt_downloads_are_refused_and_the_previous_tree_is_kept(
     asset = _asset(archive)
     _install(builder, asset, Server(archive.read_bytes()))
     (builder.build_dir("cpu") / "ggml.dll").write_bytes(b"damaged")  # forces a re-fetch
+    shutil.rmtree(builder.platform_dir / "dist")  # and no kept copy to reinstall from
     before = builder.manifest_path.read_text()
     with pytest.raises(DistError, match=message):
         _install(builder, asset, Server(data(archive.read_bytes())))
     assert builder.manifest_path.read_text() == before
     assert (builder.build_dir("cpu") / "ggml.dll").read_bytes() == b"damaged"
-    assert not (builder.platform_dir / "dl").exists()
+    assert not (builder.platform_dir / "dl-cpu").exists()
 
 
 def test_network_failures_are_retried_then_reported(archive: Path, tmp_path: Path) -> None:
@@ -165,11 +174,11 @@ def test_openvino_variants_need_the_runtime_version_they_were_built_against() ->
 
 def test_leftovers_of_an_interrupted_install_are_discarded(archive: Path, tmp_path: Path) -> None:
     builder = NativeBuilder(tmp_path / "native")
-    stale = builder.platform_dir / "dl" / "x"
+    stale = builder.platform_dir / "dl-cpu" / "x"
     stale.mkdir(parents=True)
     (stale / "whisper-cli").write_bytes(b"half written")
     assert _install(builder, _asset(archive), Server(archive.read_bytes())) == "installed"
-    assert not (builder.platform_dir / "dl").exists()
+    assert not (builder.platform_dir / "dl-cpu").exists()
 
 
 def test_a_failed_manifest_write_restores_the_previous_tree(
@@ -216,6 +225,132 @@ def test_cli_install_refuses_without_a_pinned_asset_and_uses_a_fixture_catalog(
     assert result.exit_code == 0, result.output
     builder = NativeBuilder(tmp_path / "native")
     assert builder.worker_executable(builder.load_manifest(), "cpu") is not None
+
+
+# --------------------------------------------------------------------------- owner review (b800c40)
+
+
+def test_an_extra_dll_beside_the_exe_is_never_used_and_the_tree_is_restored(
+    archive: Path, tmp_path: Path
+) -> None:
+    builder = NativeBuilder(tmp_path / "native")
+    server = Server(archive.read_bytes())
+    _install(builder, _asset(archive), server)
+    extra = builder.build_dir("cpu") / "openvino.dll"
+    extra.write_bytes(b"unverified")
+    assert builder.worker_executable(builder.load_manifest(), "cpu") is None
+    assert _install(builder, _asset(archive), server) == "installed"
+    assert server.calls == 1  # reinstalled from the kept, digest-checked archive
+    assert not extra.exists()
+    assert builder.worker_executable(builder.load_manifest(), "cpu") is not None
+
+
+def test_a_local_record_that_disagrees_with_the_pinned_archive_is_not_reused(
+    archive: Path, tmp_path: Path
+) -> None:
+    builder = NativeBuilder(tmp_path / "native")
+    server = Server(archive.read_bytes())
+    _install(builder, _asset(archive), server)
+    data = json.loads(builder.manifest_path.read_text())
+    data["backends"]["cpu"]["distribution"]["files"].pop()  # self-declared, not the archive's
+    builder.manifest_path.write_text(json.dumps(data))
+    assert _install(builder, _asset(archive), server) == "installed"
+    assert len(builder.load_manifest()["backends"]["cpu"]["distribution"]["files"]) == len(
+        json.loads(zipfile.ZipFile(archive).read("manifest.json"))["files"]
+    )
+    shutil.rmtree(builder.platform_dir / "dist")  # no pinned copy left to compare with
+    assert _install(builder, _asset(archive), server) == "installed"
+    assert server.calls == 2
+
+
+def test_an_openvino_change_after_install_blocks_runs_and_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_build(tmp_path / "builder", "openvino", requires=["openvino"])
+    monkeypatch.setattr(dist_tool, "_dependency_versions", lambda _r: {"openvino": "2026.2.1"})
+    packed = dist_tool.pack(tmp_path / "builder", "openvino", tmp_path / "out")
+    builder = NativeBuilder(tmp_path / "native")
+    asset = _asset(packed, variant="openvino")
+    server = Server(packed.read_bytes())
+    runtime = {"openvino": "2026.2.1"}
+    monkeypatch.setattr(native_module.importlib.metadata, "version", lambda _n: runtime["openvino"])
+
+    def install() -> str:
+        return install_prebuilt(
+            builder,
+            "openvino",
+            asset,
+            opener=server,
+            sleep=lambda _s: None,
+            cpu_avx2=lambda: True,
+            openvino_version=lambda: runtime["openvino"],
+        )
+
+    assert install() == "installed"
+    assert builder.worker_executable(builder.load_manifest(), "openvino") is not None
+    runtime["openvino"] = "2026.3.0"  # the profile was rebuilt with another OpenVINO
+    assert builder.worker_executable(builder.load_manifest(), "openvino") is None
+    with pytest.raises(DistError, match="OpenVINO"):
+        install()
+
+
+def test_an_install_interrupted_after_moving_the_old_tree_is_recovered(
+    archive: Path, tmp_path: Path
+) -> None:
+    builder = NativeBuilder(tmp_path / "native")
+    server = Server(archive.read_bytes())
+    _install(builder, _asset(archive), server)
+    backup = builder.build_dir("cpu").with_name("cpu.previous")
+    builder.build_dir("cpu").replace(backup)  # killed right after moving the old tree away
+    (builder.platform_dir / "dl-cpu").mkdir()
+    shutil.rmtree(builder.platform_dir / "dist")
+    with pytest.raises(DistError, match="取得できませんでした"):
+        _install(builder, _asset(archive), Server(b"", failures=3))
+    assert not backup.exists()  # restored before the failed fetch, not thrown away
+    assert builder.worker_executable(builder.load_manifest(), "cpu") is not None
+    # Killed after placing an unrecorded new tree: the old one comes back.
+    builder.build_dir("cpu").replace(backup)
+    builder.build_dir("cpu").mkdir()
+    (builder.build_dir("cpu") / "whisper-cli").write_bytes(b"unrecorded")
+    assert _install(builder, _asset(archive), Server(archive.read_bytes())) == "installed"
+    assert not backup.exists()
+
+
+def test_a_failed_rollback_keeps_the_old_tree_for_the_next_run(
+    archive: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builder = NativeBuilder(tmp_path / "native")
+    _install(builder, _asset(archive), Server(archive.read_bytes()))
+    (builder.build_dir("cpu") / "ggml.dll").write_bytes(b"damaged")
+    backup = builder.build_dir("cpu").with_name("cpu.previous")
+    real_replace = Path.replace
+
+    def fail_restore(self: Path, target: Any) -> Any:
+        if self == backup:
+            raise OSError("synthetic rename failure")
+        return real_replace(self, target)
+
+    def fail_record(*_a: Any) -> None:
+        raise OSError("synthetic disk full")
+
+    monkeypatch.setattr(Path, "replace", fail_restore)
+    monkeypatch.setattr(native_dist, "_record", fail_record)
+    with pytest.raises(DistError, match="残しています"):
+        _install(builder, _asset(archive), Server(archive.read_bytes()))
+    assert (backup / "ggml.dll").read_bytes() == b"damaged"  # kept, not deleted with dl-cpu
+    monkeypatch.undo()
+    assert _install(builder, _asset(archive), Server(archive.read_bytes())) == "installed"
+    assert not backup.exists()
+
+
+def test_one_install_at_a_time(archive: Path, tmp_path: Path) -> None:
+    builder = NativeBuilder(tmp_path / "native")
+    with (
+        native_dist._install_lock(builder.platform_dir),
+        pytest.raises(DistError, match="実行中"),
+    ):
+        _install(builder, _asset(archive), Server(archive.read_bytes()))
+    assert _install(builder, _asset(archive), Server(archive.read_bytes())) == "installed"
 
 
 # --------------------------------------------------------------------------- Setup plan/run

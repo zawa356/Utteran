@@ -37,9 +37,11 @@ uv run utteran native build --variant vulkan --distribution --managed-root
 ## 導入（`utteran native install`）
 
 - 固定カタログのentryがなければ拒否します（無断のlocal build・CPU fallbackはしません）。
-- 既存の検証済み資産は再利用します：明示の local build はそのまま使い、置き換えません。同じdigestの配布版は全ファイルのhashが一致すれば再利用し、壊れていれば取得し直します。
+- 既存の検証済み資産は再利用します：明示の local build はそのまま使い、置き換えません。配布版は、検証済みarchiveを `<native>/<platform>/dist/` に保持し、再利用のたびにそのarchiveをカタログのdigestで照合したうえで、local manifestの記録がarchiveのmanifestと一致し、variantフォルダが**ちょうど**そのファイル集合（余分なDLL・link・フォルダなし、各hash一致）で、CPU・OpenVINO版の互換性が保たれていることを確認します。食い違いは保持archive（なければ再取得）から入れ直し、互換性の不一致は拒否します。
+- 実行経路でも、`worker_executable` が配布版のvariantフォルダを毎回同じ基準（正確なファイル集合・hash・exeの位置・導入時のOpenVINO版）で再確認し、満たさなければ使いません。
+- 導入は platform フォルダ単位で排他（OSのファイルロック）し、作業は variant ごとの `dl-<slug>` で行います。旧フォルダは作業フォルダの外の `<slug>.previous` に退避し、manifestの記録が確認できるまで消しません。途中終了やrollbackの失敗で残った場合は、次回の導入が最初に復元（または記録済みなら破棄）し、復元できなければ安全に停止します。
 - 取得は https のみ、カタログのサイズを超えたら中止、SHA-256不一致は拒否、通信失敗は最大3回まで再試行します。GitHub CLIやログインは不要です。
-- 検証後、CPUのAVX2とOpenVINOの版を確認し、新しいフォルダへ展開してから既存のvariantフォルダと入れ替え、既存の local manifest に記録します。途中で失敗したら以前のフォルダとmanifestに戻します。中断で残った作業フォルダは次回に破棄します。
+- 検証後、CPUのAVX2とOpenVINOの版を確認し、新しいフォルダへ展開してから既存のvariantフォルダと入れ替え、既存の local manifest に記録します。途中で失敗したら以前のフォルダとmanifestに戻します。中断で残った作業フォルダ（取得・展開途中のもの）は次回に破棄します。
 - 配置後は既存の `worker_executable`・capability smoke・readiness がそのまま判定します。GPUの実動作は導入では主張しません。
 
 ## 未了・別承認
