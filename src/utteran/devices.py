@@ -26,8 +26,10 @@ from types import ModuleType
 from typing import Any, Literal, cast
 
 from utteran.audio import ffmpeg_version, find_ffmpeg
+from utteran.diagnostics import record_diagnostic
 from utteran.errors import BackendUnavailableError, ConfigurationError, FfmpegNotFoundError
 from utteran.logging import structured_event
+from utteran_contracts.diagnostics import GpuIdentityDiagnostic
 from utteran_paths import resolve_data_paths
 
 _DLL_DIRECTORY_HANDLES: list[Any] = []
@@ -646,11 +648,13 @@ def verify_expected_cuda_identity(target: IdentityTarget, device: str) -> None:
     with _EXPECTED_CUDA_IDENTITIES_LOCK:
         binding = _EXPECTED_CUDA_IDENTITIES.get(target)
     if binding is None:
+        if device.startswith("cuda"):
+            record_diagnostic(GpuIdentityDiagnostic(target=target, result="not_bound"))
         return
     expected_device, expected_digest = binding
     label = _TARGET_LABEL[target]
     if device != expected_device:
-        structured_event("cuda_identity_check", target=target, result="device_changed")
+        _identity_result(target, "device_changed")
         raise BackendUnavailableError(
             f"{label}の実行デバイスが選択した GPU ({expected_device}) と異なります。"
             + _RESELECT_GUIDANCE
@@ -658,18 +662,33 @@ def verify_expected_cuda_identity(target: IdentityTarget, device: str) -> None:
     index = int(expected_device.partition(":")[2])
     actual = runtime_cuda_identity_digest(index)
     if actual is None:
-        structured_event("cuda_identity_check", target=target, result="unknown")
+        _identity_result(target, "unknown")
         raise BackendUnavailableError(
             f"{label}用に選択した GPU ({expected_device}) が同じ個体か確認できません。"
             + _RESELECT_GUIDANCE
         )
     if actual != expected_digest:
-        structured_event("cuda_identity_check", target=target, result="mismatch")
+        _identity_result(target, "mismatch")
         raise BackendUnavailableError(
             f"{label}用に選択した GPU が {expected_device} にありません"
             " (GPU 構成または並び順が変わりました)。" + _RESELECT_GUIDANCE
         )
-    structured_event("cuda_identity_check", target=target, result="matched")
+    _identity_result(target, "matched")
+
+
+def _identity_result(
+    target: IdentityTarget,
+    result: Literal["matched", "mismatch", "unknown", "device_changed"],
+) -> None:
+    """Keep the #126 event and add the attempt-correlated typed observation."""
+    structured_event("cuda_identity_check", target=target, result=result)
+    record_diagnostic(
+        GpuIdentityDiagnostic(
+            target=target,
+            result=result,
+            driver_check="not_checked" if result == "device_changed" else result,
+        )
+    )
 
 
 def run_isolated_probe(

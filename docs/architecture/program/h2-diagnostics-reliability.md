@@ -221,3 +221,23 @@ uv.lockの `pyannote-audio` 4.0.7 のsdistを読取専用で確認した（venv�
   - 明示deviceのOOMで再試行しないこと。autoのOOMでは1回だけ再試行すること（既存）。
 - P2-1：旧ファイルを読取専用で扱うこと。旧profileが交互に書き込んでも新しい点が残ること。既定のパスが分かれていること。
 - P1-2：digestにUUIDを含めないこと、同名GPU、照合不能、旧cacheの破棄、照合済みGPUだけを名称で表示すること、序数の入れ替え後の拒否、ASRと話者分離を別々に照合すること、不正な形式、CLI引数、`BackendPool` の読込直前の拒否、digestなしの序数の契約、frontendの往復。
+
+## H6-D 前半 — Worker診断ログ欠損の限定修正（0.1.80、2026-12-17）
+
+[正式指示](https://github.com/zawa356/Utteran/issues/104#issuecomment-7795894686)。基点 #129 `3357521`。CUDA 4件・Intel 2件の成功ジョブで、ジョブ作業フォルダの `utteran.log` が 0 byte だった（[共通残件](https://github.com/zawa356/Utteran/issues/104#issuecomment-7795838650)）。`app.log` の `worker_attempt_diagnostic` は存在したが、実効演算精度・GPU個体照合・メモリ事前判定の内訳がなかった。
+
+**原因（固定基点で再現）。** 実Worker子プロセス＋実pipeline（合成backend）で同じ0 byteを再現した。
+1. `utteran/worker.py` はプロセス全体で `logging.disable(sys.maxsize)` を設定する。第三者ライブラリの生出力を事後の正規表現で秘匿できないための意図的な設計で、変更しない。一方、`job_log` は `FileHandler` を即時に開くため、記録が1件もない空ファイルを作っていた。CLIは同じ `job_log` に記録が入る。
+2. #128の `asr_backend_resolved`（要求/実効の演算精度）、#126の `cuda_identity_check`、話者分離のメモリ事前判定は、構造化ログイベントか警告文にしかなかった。Worker内ではこれらが捨てられ、親へ送る型付き診断にも含まれていなかった。別の記録経路はない（`app.log` は親が書く型付き診断だけ）。
+
+**修正。**
+- 型付きWorker診断の wire revision 3 を追加した。新しい種類は `asr_runtime`（device種別・CUDA序数、要求/実効の演算精度の固定分類、`compute_check` accepted/rejected）、`gpu_identity`（対象 asr/diarization、結果 matched/mismatch/unknown/device_changed/not_bound）、`memory_assessment`（guard、safe/danger/unknown/not_assessed、理由の固定分類、推定・基礎・予算・容量のバイト数、安全率、予算のsourceと指標、モデルの出所と指標・点数、比較可否）。不明は `null`/`unknown` で、値を作らない。UUID・digest・パス・理由の文章・例外本文は含めない。
+- 親（`worker_client`）は revision 3 を宣言し、`gpu_identity` は対象ごとに保持する。記録先は既存の `app.log` の `worker_attempt_diagnostic`（ジョブID・試行ID付き）で、既存の［ログフォルダを開く］導線から辿れる。revision 2 以下の親には新しい種類を送らない。旧Workerに revision 3 を渡すと診断なしになる（profileは版の変更で再構築されるため、通常の組合せではない）。
+- Setupの簡易試験の記録は revision 2 の `Diagnostic` のまま（8種類・種類の重複不可の検証）で、新しい種類は記録しない。B4/B8のschemaは変更なし。
+- `job_log` は最初の記録でファイルを開く（`delay=True`）。CLIの `utteran.log` は従来どおり。Workerでは空ファイルを作らない。
+- `gpu_identity` は対象ごとに最新の照合を保持する。話者分離は driver API の照合（`BackendPool`）の後、読込前・移動後に PyTorch 側でも照合する（`community.verify_torch_cuda_identity`）。この後段の結果（不一致・属性取得の例外・序数不一致）も記録し、先行する matched を上書きする（オーナーレビュー P2-1）。`driver_check`／`torch_check` で根拠を区別し、torch に UUID 属性がない場合の一致は `torch_check=unavailable`（driver API のみの根拠）とする。
+- 既存の構造化イベント（#128・#126）は維持し、同じ事実の型付き記録を追加した。診断の生成に失敗しても、対象の段階を失敗させない。親のログ書込失敗がプロセス・IPCの結果を変えない既存の扱いは不変。
+
+**回帰（合成、実GPUなし）。** `tests/test_worker_attempt_log_h6d.py`。実Worker子プロセス経路での成功・代表失敗（話者分離GPU照合の不一致）・2試行の非混同と、空の `utteran.log` が残らないこと。修正前の固定基点では、実Worker経路の3件が `asr_runtime`・`gpu_identity`・`memory_assessment` の欠落でFAIL。faster-whisper読込の許容/拒否、GPU照合の各結果と値の非記録、メモリ判定（guard off・予算不明・safe・danger）、revision 2 の親への非送信、Setup traceの除外、ログ無効時の `job_log`。`tests/test_worker_protocol.py` の revision 別の送信試験に revision 3 と未知値を追加。P2-1：`tests/test_multi_cuda_selection_126.py` の driver一致／torch不一致の読込前拒否で、試行記録が matched から mismatch（driver matched / torch mismatch）、序数違いで device_changed に変わること（修正前FAIL）。torch 側の unavailable／error／driver不一致の記録。
+
+**観測の限界。** whisper.cpp（Intel Vulkan）の精度は既存の `native`/`native_inputs` 診断が担い、`asr_runtime` は faster-whisper だけ。CUDAのASRプロセス別VRAMはWDDMで取得できず、`memory_assessment` の対象は話者分離の事前判定だけ（ASRのreadiness `memory_unknown` は親側の既存表示）。実機確認は[範囲縮小](https://github.com/zawa356/Utteran/issues/104#issuecomment-7796172682)により Intel の短尺1件のみで、レビュー・CI成功後の別工程。CUDA の 0.1.80 実GPU再試験は NOT_RUN（0.1.79 の CUDA 実機証拠を保持）。

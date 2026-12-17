@@ -452,7 +452,11 @@ def job_log(path: Path, level: str = "info") -> Iterator[None]:
     previous_level = root.level
     if previous_level > selected_level:
         root.setLevel(selected_level)
-    handler = logging.FileHandler(path, encoding="utf-8")
+    # Opened on the first record: the v1 profile worker disables logging for the whole
+    # process (raw third-party records are not safe to keep), and an eagerly opened file
+    # left a misleading 0-byte utteran.log in every job directory (H6-D). The worker's
+    # attempt facts are typed diagnostics in the GUI app.log (worker_attempt_diagnostic).
+    handler = logging.FileHandler(path, encoding="utf-8", delay=True)
     handler.setLevel(selected_level)
     handler.setFormatter(JsonFormatter())
     root.addHandler(handler)

@@ -23,10 +23,11 @@ from pydantic import ValidationError
 
 from utteran_contracts.diagnostics import (
     DIAGNOSTICS_ENV,
-    DIAGNOSTICS_REVISION_STAGES,
+    DIAGNOSTICS_REVISION_JOB,
     WORKER_CHILD_EXIT_UNCONFIRMED,
-    Diagnostic,
     FFmpegDiagnostic,
+    GpuIdentityDiagnostic,
+    JobDiagnostic,
     NativeDiagnostic,
     WorkerPhaseDiagnostic,
 )
@@ -92,7 +93,7 @@ class _AttemptDiagnostic:
     phase: str = "request_validation"
     started: datetime = field(default_factory=lambda: datetime.now(UTC))
     event_count: int = 0
-    observations: dict[str, Diagnostic] = field(default_factory=dict)
+    observations: dict[str, JobDiagnostic] = field(default_factory=dict)
     returncode: int | None = None
     cleanup: str = "not_spawned"
     cleanup_faults: list[str] = field(default_factory=list)
@@ -105,14 +106,20 @@ class _AttemptDiagnostic:
     diagnostics_dropped: int = 0
     parent_timeout: str = "none"
 
-    def observe(self, observation: Diagnostic) -> None:
+    def observe(self, observation: JobDiagnostic) -> None:
         # Counted for the public sequence even when dropped below.
         self.event_count += 1
-        if self.event_count > _MAX_DIAGNOSTIC_EVENTS and observation.kind in self.observations:
+        # The ASR and the diarization GPU checks are separate facts of one attempt.
+        key = (
+            f"{observation.kind}:{observation.target}"
+            if isinstance(observation, GpuIdentityDiagnostic)
+            else observation.kind
+        )
+        if self.event_count > _MAX_DIAGNOSTIC_EVENTS and key in self.observations:
             # Bounded by kind already. Excess diagnostics must not replace the worker's
             # own terminal error (H1-01): count them, keep the latest of each kind.
             self.diagnostics_dropped += 1
-        self.observations[observation.kind] = observation
+        self.observations[key] = observation
         if (
             isinstance(observation, (NativeDiagnostic, FFmpegDiagnostic))
             and observation.status == "child_exit_unconfirmed"
@@ -351,7 +358,7 @@ class WorkerClient:
         environment = bridge_environment(request.profile, self.adapter.environment(request.profile))
         # bridge_environment filters inherited UTTERAN_WORKER_DIAGNOSTICS. Only this
         # parent opts in, so old parents continue to receive the original v1 event set.
-        environment[DIAGNOSTICS_ENV] = DIAGNOSTICS_REVISION_STAGES
+        environment[DIAGNOSTICS_ENV] = DIAGNOSTICS_REVISION_JOB
         diagnostic.phase = "launch"
         kwargs = build_popen_kwargs(cwd=self.adapter.repo_root, env=environment)
         kwargs.update(

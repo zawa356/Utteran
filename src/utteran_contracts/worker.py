@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from utteran_contracts.diagnostics import Diagnostic
+from utteran_contracts.diagnostics import JobDiagnostic
 from utteran_contracts.settings import CUDA_DEVICE_REF_PATTERN
 
 PROTOCOL_VERSION = 1
@@ -179,7 +179,7 @@ class WorkerProgress(Event):
 
 class WorkerDiagnostic(Event):
     type: Literal["diagnostic"] = "diagnostic"
-    observation: Diagnostic
+    observation: JobDiagnostic
 
 
 class WorkerArtifact(IPCModel):

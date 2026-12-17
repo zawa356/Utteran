@@ -73,7 +73,12 @@ from utteran.types import TranscriptionResult
 from utteran_contracts import ProcessingSettings
 from utteran_contracts.base import VersionedContract
 from utteran_contracts.capabilities import CapabilityObservation, ExecutionIdentity, ModelID
-from utteran_contracts.diagnostics import WORKER_CHILD_EXIT_UNCONFIRMED, Diagnostic
+from utteran_contracts.diagnostics import (
+    JOB_ONLY_DIAGNOSTICS,
+    WORKER_CHILD_EXIT_UNCONFIRMED,
+    Diagnostic,
+    JobDiagnostic,
+)
 from utteran_contracts.redaction import redact_text
 from utteran_contracts.settings import CudaDeviceSelection
 from utteran_paths import DataPaths, resolve_data_paths
@@ -177,7 +182,11 @@ class SmokeTrace:
         self.issues: list[str] = []
         self.diagnostics: dict[str, Diagnostic] = {}
 
-    def record_diagnostic(self, observation: Diagnostic) -> None:
+    def record_diagnostic(self, observation: JobDiagnostic) -> None:
+        # The Setup trace keeps the revision-2 union (at most 8 unique kinds); the
+        # job-only revision-3 kinds belong to the worker attempt log only.
+        if isinstance(observation, JOB_ONLY_DIAGNOSTICS):
+            return
         self.diagnostics[observation.kind] = observation
 
     @contextlib.contextmanager

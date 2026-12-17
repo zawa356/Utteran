@@ -124,6 +124,8 @@ class MemoryAssessment:
     model: PeakModel | None
     reason: str
     comparable: bool = False
+    # Fixed class of ``reason`` for typed diagnostics (the text is for people).
+    code: str = "other"
 
 
 @dataclass(frozen=True)
@@ -216,16 +218,31 @@ def assess_memory(
 ) -> MemoryAssessment:
     """Classify safe, danger, or unknown. Estimates warn; they never refuse a run."""
     if model is None:
-        return MemoryAssessment("unknown", None, None, budget, None, "推定式がありません")
+        return MemoryAssessment(
+            "unknown", None, None, budget, None, "推定式がありません", code="no_model"
+        )
     estimate = model.estimate_bytes(audio_minutes)
     base = round(model.base_gib * GIB)
     if budget.usable_bytes is None:
         return MemoryAssessment(
-            "unknown", estimate, base, budget, model, "利用可能メモリを取得できません"
+            "unknown",
+            estimate,
+            base,
+            budget,
+            model,
+            "利用可能メモリを取得できません",
+            code="budget_unknown",
         )
     if model.metric != budget.metric:
         return MemoryAssessment(
-            "unknown", estimate, base, budget, model, METRIC_MISMATCH_REASON, False
+            "unknown",
+            estimate,
+            base,
+            budget,
+            model,
+            METRIC_MISMATCH_REASON,
+            False,
+            code="metric_mismatch",
         )
     if budget.capacity_bytes is not None and base > round(
         budget.capacity_bytes * (1.0 - budget.safety_margin)
@@ -238,6 +255,7 @@ def assess_memory(
             model,
             "推定基礎量がデバイス容量の安全マージン内に収まりません。推定値のため実行は止めません",
             True,
+            code="base_exceeds_capacity",
         )
     if base > budget.usable_bytes:
         return MemoryAssessment(
@@ -248,6 +266,7 @@ def assess_memory(
             model,
             "基礎量が現在の空き容量を超えます。他の使用を解放してください",
             True,
+            code="base_exceeds_available",
         )
     if estimate >= round(budget.usable_bytes * danger_ratio):
         return MemoryAssessment(
@@ -258,8 +277,11 @@ def assess_memory(
             model,
             "推定ピークがメモリ予算に近いか超えます",
             True,
+            code="near_budget",
         )
-    return MemoryAssessment("safe", estimate, base, budget, model, "推定ピークは予算内です", True)
+    return MemoryAssessment(
+        "safe", estimate, base, budget, model, "推定ピークは予算内です", True, code="within_budget"
+    )
 
 
 def plan_diarization_memory(

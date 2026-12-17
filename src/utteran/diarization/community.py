@@ -6,7 +6,7 @@ import hashlib
 import importlib.metadata
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from utteran.errors import BackendUnavailableError, ModelNotFoundError
 
@@ -132,14 +132,45 @@ def verify_torch_cuda_identity(index: int, expected_digest: str) -> None:
 
     from utteran.devices import cuda_identity_digest, runtime_cuda_identity_digest
 
-    if runtime_cuda_identity_digest(index) != expected_digest:
+    actual = runtime_cuda_identity_digest(index)
+    if actual != expected_digest:
+        driver: Literal["mismatch", "unknown"] = "unknown" if actual is None else "mismatch"
+        _record_identity(driver, driver, "not_checked")
         raise BackendUnavailableError("community-1 CUDA device unverified")
     try:
         uuid = getattr(torch.cuda.get_device_properties(index), "uuid", None)
     except Exception:
+        _record_identity("unknown", "matched", "error")
         raise BackendUnavailableError("community-1 CUDA device unverified") from None
     if uuid is not None and cuda_identity_digest(f"GPU-{uuid}") != expected_digest:
+        _record_identity("mismatch", "matched", "mismatch")
         raise BackendUnavailableError("community-1 CUDA device unverified")
+    # No torch UUID attribute: the match rests on the driver API alone, and says so.
+    _record_identity("matched", "matched", "unavailable" if uuid is None else "matched")
+
+
+def _record_identity(
+    result: Literal["matched", "mismatch", "unknown"],
+    driver: Literal["matched", "mismatch", "unknown"],
+    torch_check: Literal["matched", "mismatch", "unavailable", "error", "not_checked"],
+) -> None:
+    """H6-D: the load-time check's typed outcome; it replaces the earlier driver-only
+    record of this attempt. Never the UUID, the digest or the exception text."""
+    from utteran.diagnostics import record_diagnostic
+    from utteran_contracts.diagnostics import GpuIdentityDiagnostic
+
+    record_diagnostic(
+        GpuIdentityDiagnostic(
+            target="diarization", result=result, driver_check=driver, torch_check=torch_check
+        )
+    )
+
+
+def _record_ordinal_mismatch() -> None:
+    from utteran.diagnostics import record_diagnostic
+    from utteran_contracts.diagnostics import GpuIdentityDiagnostic
+
+    record_diagnostic(GpuIdentityDiagnostic(target="diarization", result="device_changed"))
 
 
 def verify_bound_cuda_before_load(device: str) -> None:
@@ -152,6 +183,7 @@ def verify_bound_cuda_before_load(device: str) -> None:
     if bound is None:
         return
     if device != bound[0]:
+        _record_ordinal_mismatch()
         raise BackendUnavailableError("community-1 GPU ordinal mismatch")
     verify_torch_cuda_identity(int(device.partition(":")[2]), bound[1])
 
@@ -165,6 +197,8 @@ def verify_pipeline_device(pipeline: Any, device: Any) -> None:
 
         bound = expected_cuda_identity("diarization") if device.type == "cuda" else None
         if device.index != (0 if bound is None else int(bound[0].partition(":")[2])):
+            if bound is not None:
+                _record_ordinal_mismatch()
             raise BackendUnavailableError("community-1 GPU ordinal mismatch")
         if device.type == "cuda" and bound is not None:
             # #126: the chosen GPU of a host with several. Both the CUDA driver API and
