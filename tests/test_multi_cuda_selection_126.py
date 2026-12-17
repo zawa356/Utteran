@@ -721,11 +721,32 @@ def test_pyannote_refuses_a_bound_gpu_before_loading_or_moving(host, monkeypatch
     )
     digest = cuda_identity_digest(GPU_A[0])
     backend = pyannote.PyannoteBackend(offline=True)
-    with expect_cuda_identities(diarization=("cuda:1", digest)):
+    from utteran.devices import verify_expected_cuda_identity
+    from utteran.diagnostics import capture_diagnostics
+    from utteran_gui.worker_client import _AttemptDiagnostic
+
+    attempt = _AttemptDiagnostic()
+    with (
+        capture_diagnostics(attempt.observe),
+        expect_cuda_identities(diarization=("cuda:1", digest)),
+    ):
+        # BackendPool order: the driver-API check passes, then the load-time PyTorch view
+        # of the same ordinal disagrees (H6-D P2-1: the failure must replace the match).
+        verify_expected_cuda_identity("diarization", "cuda:1")
+        assert attempt.observations["gpu_identity:diarization"].result == "matched"  # type: ignore[union-attr]
         with pytest.raises(BackendUnavailableError):
             backend.load(str(tmp_path), "cuda:1")
+        last = attempt.observations["gpu_identity:diarization"].model_dump()
+        assert (last["result"], last["driver_check"], last["torch_check"]) == (
+            "mismatch",
+            "matched",
+            "mismatch",
+        )
         with pytest.raises(BackendUnavailableError):  # another ordinal than the bound one
             backend.load(str(tmp_path), "cuda:0")
+        assert attempt.observations["gpu_identity:diarization"].result == "device_changed"  # type: ignore[union-attr]
     assert loaded == []
+    for secret in (digest, GPU_A[0], GPU_B[0], GPU_B[0].removeprefix("GPU-")):
+        assert secret not in str([o.model_dump() for o in attempt.observations.values()])
     # Unbound (single GPU, CPU, explicit CLI): the pre-load check does nothing.
     community.verify_bound_cuda_before_load("cuda:0")

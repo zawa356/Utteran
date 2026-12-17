@@ -526,8 +526,19 @@
     },
     "GpuIdentityDiagnostic": {
       "additionalProperties": false,
-      "description": "Outcome of the bound physical-GPU check (wire revision 3). Never a UUID/digest.",
+      "description": "Outcome of the bound physical-GPU check (wire revision 3). Never a UUID/digest.\n\nThe latest check of a target is kept, so a later failing check (the diarization\nload-time PyTorch view, after the driver-API check) replaces an earlier match.\n``driver_check`` is the CUDA driver API UUID; ``torch_check`` is PyTorch's\n``get_device_properties().uuid``: ``unavailable`` when this torch has no such\nattribute (the match then rests on the driver API alone), ``error`` when reading it\nraised, ``not_checked`` when that check was not part of this record.",
       "properties": {
+        "driver_check": {
+          "default": "not_checked",
+          "enum": [
+            "matched",
+            "mismatch",
+            "unknown",
+            "not_checked"
+          ],
+          "title": "Driver Check",
+          "type": "string"
+        },
         "kind": {
           "const": "gpu_identity",
           "default": "gpu_identity",
@@ -551,6 +562,18 @@
             "diarization"
           ],
           "title": "Target",
+          "type": "string"
+        },
+        "torch_check": {
+          "default": "not_checked",
+          "enum": [
+            "matched",
+            "mismatch",
+            "unavailable",
+            "error",
+            "not_checked"
+          ],
+          "title": "Torch Check",
           "type": "string"
         }
       },

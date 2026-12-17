@@ -297,3 +297,47 @@ def test_job_log_is_not_left_empty_when_logging_is_disabled(tmp_path: Path) -> N
     with job_log(tmp_path / "b" / "utteran.log"):  # CLI: logging enabled, unchanged
         structured_event("job_started", job_id="x")
     assert '"job_started"' in (tmp_path / "b" / "utteran.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("properties", "driver_matches", "expected"),
+    [
+        (lambda index: object(), True, ("matched", "matched", "unavailable")),  # driver only
+        (None, True, ("unknown", "matched", "error")),  # torch raised
+        (lambda index: object(), False, ("mismatch", "mismatch", "not_checked")),
+    ],
+)
+def test_diarization_load_time_identity_states_its_basis(
+    monkeypatch: pytest.MonkeyPatch,
+    properties: Any,
+    driver_matches: bool,
+    expected: tuple[str, str, str],
+) -> None:
+    import types
+
+    from utteran.diarization import community
+    from utteran.errors import BackendUnavailableError
+
+    def raising(index: int) -> object:
+        raise RuntimeError("PRIVATE driver text")
+
+    torch = types.SimpleNamespace(
+        cuda=types.SimpleNamespace(get_device_properties=properties or raising)
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    digest = "a" * 16
+    monkeypatch.setattr(
+        "utteran.devices.runtime_cuda_identity_digest",
+        lambda index: digest if driver_matches else "b" * 16,
+    )
+    seen, capture = _captured()
+    with capture:
+        if expected[0] == "matched":
+            community.verify_torch_cuda_identity(1, digest)
+        else:
+            with pytest.raises(BackendUnavailableError):
+                community.verify_torch_cuda_identity(1, digest)
+    [observation] = seen
+    data = observation.model_dump()
+    assert (data["result"], data["driver_check"], data["torch_check"]) == expected
+    assert "PRIVATE" not in str(data) and digest not in str(data)

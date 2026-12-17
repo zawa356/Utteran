@@ -282,11 +282,23 @@ class AsrRuntimeDiagnostic(_Diagnostic):
 
 
 class GpuIdentityDiagnostic(_Diagnostic):
-    """Outcome of the bound physical-GPU check (wire revision 3). Never a UUID/digest."""
+    """Outcome of the bound physical-GPU check (wire revision 3). Never a UUID/digest.
+
+    The latest check of a target is kept, so a later failing check (the diarization
+    load-time PyTorch view, after the driver-API check) replaces an earlier match.
+    ``driver_check`` is the CUDA driver API UUID; ``torch_check`` is PyTorch's
+    ``get_device_properties().uuid``: ``unavailable`` when this torch has no such
+    attribute (the match then rests on the driver API alone), ``error`` when reading it
+    raised, ``not_checked`` when that check was not part of this record.
+    """
 
     kind: Literal["gpu_identity"] = "gpu_identity"
     target: Literal["asr", "diarization"]
     result: Literal["matched", "mismatch", "unknown", "device_changed", "not_bound"]
+    driver_check: Literal["matched", "mismatch", "unknown", "not_checked"] = "not_checked"
+    torch_check: Literal["matched", "mismatch", "unavailable", "error", "not_checked"] = (
+        "not_checked"
+    )
 
 
 MemoryReason = Literal[

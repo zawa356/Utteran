@@ -682,7 +682,13 @@ def _identity_result(
 ) -> None:
     """Keep the #126 event and add the attempt-correlated typed observation."""
     structured_event("cuda_identity_check", target=target, result=result)
-    record_diagnostic(GpuIdentityDiagnostic(target=target, result=result))
+    record_diagnostic(
+        GpuIdentityDiagnostic(
+            target=target,
+            result=result,
+            driver_check="not_checked" if result == "device_changed" else result,
+        )
+    )
 
 
 def run_isolated_probe(
