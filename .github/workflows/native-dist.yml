@@ -120,7 +120,7 @@ jobs:
               $cmd += @("--runtime-dir", $loader.DirectoryName)
             }
           }
-          uv run --no-sync python tools/native_dist.py @args
+          uv run --no-sync python tools/native_dist.py @cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the development artifact (not a release)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

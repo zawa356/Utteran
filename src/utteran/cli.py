@@ -1613,6 +1613,46 @@ def native_build_command(
         raise typer.Exit(code=3)
 
 
+@native_app.command("install")
+def native_install_command(
+    variant: Annotated[str, typer.Option("--variant", help="配布版を導入する構成名")],
+    config_path: Annotated[Path | None, typer.Option("--config")] = None,
+    managed_root: Annotated[bool, typer.Option("--managed-root", hidden=True)] = False,
+    catalog_file: Annotated[
+        Path | None,
+        typer.Option("--catalog-file", hidden=True, help="開発/CI用: 固定カタログの差し替え"),
+    ] = None,
+) -> None:
+    """Install the pinned prebuilt whisper.cpp variant (no local build, no fallback)."""
+    from utteran import native_dist
+    from utteran_contracts.native_catalog import native_asset
+
+    try:
+        if variant not in VARIANT_NAMES:
+            raise ConfigurationError(f"未知の構成です: {variant}")
+        native_dir = resolve_native_dir(
+            None if managed_root else Config.load(config_path=config_path).general.native_dir
+        )
+        builder = NativeBuilder(native_dir)
+        if catalog_file is None:
+            asset = native_asset(builder.platform, variant)
+            opener = native_dist._default_opener
+        else:
+            asset = native_dist.load_catalog_file(catalog_file, builder.platform, variant)
+            opener = native_dist.fixture_opener
+        if asset is None:
+            raise native_dist.DistError(
+                f"{builder.platform} の {variant} は配布版が未登録です。"
+                "開発者は `utteran native build` で明示的にビルドできます。"
+            )
+        outcome = native_dist.install_prebuilt(
+            builder, variant, asset, opener=opener, report=console.print
+        )
+    except UtteranError as exc:
+        _exit_expected(exc)
+    console.print(f"[green]配布版whisper.cpp:[/green] {variant} ({outcome})")
+
+
 @native_app.command("status")
 def native_status_command(
     config_path: Annotated[Path | None, typer.Option("--config")] = None,

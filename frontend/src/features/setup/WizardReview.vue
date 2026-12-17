@@ -40,7 +40,10 @@ function actionName(c: Change): string {
   return key ? t(key) : c.action;
 }
 const kept = computed(() => (plan.value ? plan.value.preserved.filter((p) => p !== plan.value?.profileKind) : []));
-const sizeUnknownReason = computed(() => plan.value?.steps.some((s) => s.kind === "venv_sync" || s.kind === "native_build") === true);
+// #8 H7: a pinned prebuilt whisper.cpp is fetched with a known size and needs no build tools.
+const nativePrebuilt = computed(() => plan.value?.changes.some((c) => c.kind === "native" && c.reason === "native_prebuilt") === true);
+const localNativeBuild = computed(() => plan.value?.steps.some((s) => s.kind === "native_build") === true && !nativePrebuilt.value);
+const sizeUnknownReason = computed(() => plan.value?.steps.some((s) => s.kind === "venv_sync") === true || localNativeBuild.value);
 const download = computed(() => {
   const p = plan.value;
   if (!p) return "";
@@ -50,7 +53,7 @@ const download = computed(() => {
 });
 const needsCredential = computed(() => (plan.value?.missingCredentials.length ?? 0) > 0);
 const needsTerms = computed(() => (plan.value?.requiredAgreements.length ?? 0) > 0);
-const native = computed(() => plan.value?.steps.some((s) => s.kind === "native_build") === true);
+const native = localNativeBuild;
 const tokenPresent = computed(() => token.value.status?.configured === true);
 </script>
 

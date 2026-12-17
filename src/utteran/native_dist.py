@@ -299,6 +299,26 @@ def _default_opener(url: str, timeout: float) -> IO[bytes]:
     return response  # type: ignore[no-any-return]
 
 
+def fixture_opener(url: str, timeout: float) -> IO[bytes]:
+    """Developer/CI catalog override only: also reads local ``file://`` fixtures."""
+    if url.startswith("file://"):
+        return Path(urllib.request.url2pathname(url[len("file://") :])).open("rb")
+    return _default_opener(url, timeout)
+
+
+def load_catalog_file(path: Path, platform: str, variant: str) -> NativeAsset | None:
+    """Read a developer/CI catalog (a JSON list of NativeAsset fields)."""
+    try:
+        items = json.loads(path.read_text(encoding="utf-8"))
+        assets = [NativeAsset(**item) for item in items]
+    except (OSError, ValueError, TypeError) as exc:
+        raise DistError(f"catalog file is invalid: {exc}") from exc
+    for asset in assets:
+        if not _HEX64.fullmatch(asset.sha256) or not isinstance(asset.size, int):
+            raise DistError("catalog file has a malformed entry")
+    return next((a for a in assets if (a.platform, a.variant) == (platform, variant)), None)
+
+
 def _download(
     asset: NativeAsset,
     target: Path,
@@ -399,8 +419,8 @@ def install_prebuilt(
     opener: Opener = _default_opener,
     attempts: int = 3,
     sleep: Callable[[float], None] = time.sleep,
-    cpu_avx2: Callable[[], bool | None] = _detect_avx2,
-    openvino_version: Callable[[], str | None] = _installed_openvino,
+    cpu_avx2: Callable[[], bool | None] | None = None,
+    openvino_version: Callable[[], str | None] | None = None,
     report: Callable[[str], None] = lambda _message: None,
 ) -> str:
     """Install the pinned asset for ``variant``; return ``"reused"`` or ``"installed"``."""
@@ -441,7 +461,10 @@ def install_prebuilt(
             extract_to=extracted,
         )
         _check_compatibility(
-            dist_manifest, variant, cpu_avx2=cpu_avx2, openvino_version=openvino_version
+            dist_manifest,
+            variant,
+            cpu_avx2=cpu_avx2 or _detect_avx2,
+            openvino_version=openvino_version or _installed_openvino,
         )
         backup = work / "previous"
         if build_dir.exists():

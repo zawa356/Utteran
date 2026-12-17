@@ -43,6 +43,8 @@ ChangeReason = Literal[
     "profile_compatible",
     "model_not_observed",
     "model_present_unverified",
+    # 0.1.81 (#8 H7): the native step installs the pinned prebuilt asset (no local build).
+    "native_prebuilt",
 ]
 StepKind = Literal[
     "hardware",
