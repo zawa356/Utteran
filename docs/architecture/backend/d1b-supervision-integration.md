@@ -64,7 +64,7 @@ GUI ProcessSupervisor: kill-on-close Job O（GUIだけがhandle保持）
           └ venv redirector ∈ S⊂O → 実interpreter ∈ S⊂O → 孫 ∈ S⊂O
 worker強制終了 → OSがSのhandleを閉じる → kill-on-closeでSの全員終了（非同期）
 外側の証明: TerminateJobObject(O) → ActiveProcesses(O)==0（nestしたSのmemberもOのmemberとして数えられる）
-breakaway: どちらのJobにもBREAKAWAY_OK/SILENT_BREAKAWAY_OKを付けない → CREATE_BREAKAWAY_FROM_JOBは拒否
+breakaway: どちらのJobにもBREAKAWAY_OK/SILENT_BREAKAWAY_OKを付けない。入れ子Jobでは外側（例: CIランナーのJob）がbreakawayを許すとCreateProcess自体は成功することがあるため、証明の根拠は「拒否されること」ではなく「CREATE_BREAKAWAY_FROM_JOBで起動した子もstage Jobのmemberに残り、stage Jobとともに終了すること」とする（Windows CIで確認）
 handle閉鎖順: 正常時は launcher が S を terminate→ActiveProcesses==0→close、その後 worker終了、GUIがOをterminate→0→close。
 ```
 
@@ -91,7 +91,7 @@ request payloadは出さない。
 | Linux: `setsid()` した子孫で、走査前に親が終了済み | **検出不能（残る抜け道）**。stage runnerと既知のnative推論libは `setsid` しない。完全に閉じるには cgroup v2（委譲された書込み可能cgroup、`cgroup.kill`・`populated=0`）が必要。CI/コンテナで委譲がないため本PRでは未実装 |
 | Linux: memberへのsignalが拒否（setuid等）/ 停止証明timeout / 自sessionの指定 / leader≤1 | False（fail closed、試験あり） |
 | macOS・その他POSIX | `/proc` もsession列挙の可搬手段もないため **常にFalse**。gate維持。runnerなし → NOT_RUN |
-| Windows（nested Job Object） | 既存方式で成立する設計。workerのTerminateProcess後に外側Jobが空を証明、venv redirector配下の実interpreterと孫が外側Jobのmember、breakaway拒否 → **Windows CIでのみ試験**（ローカルNOT_RUN、結果はPR本文） |
+| Windows（nested Job Object） | 既存方式で成立する設計。workerのTerminateProcess後に外側Jobが空を証明、venv redirector配下の実interpreterと孫が外側Jobのmember、breakaway要求の子もstage Jobに残る → **Windows CIでのみ試験**（ローカルNOT_RUN、結果はPR本文） |
 
 ## 5. 比較した他案（採らなかった理由）
 
@@ -122,7 +122,7 @@ request payloadは出さない。
 | 自session・leader≤1を拒否、PID再利用（starttime不一致）では signal しない | 実process | PASS |
 | `WorkerClient` 既定（off）: 別groupのsession memberは残る＝従来どおり（だからgate維持）。on: 停止、unconfirmedなし | 実process | PASS |
 | `WorkerClient` on + 証明不能 → `child_exit_unconfirmed`・`descendants_unverified`・`session_exit_unproven` | mock注入 | PASS |
-| Windows: 外側Job O が worker強制終了後に空を証明、stage/孫が O のmember、breakaway拒否 | 実process | Windows CIのみ（ローカルNOT_RUN） |
+| Windows: 外側Job O が worker強制終了後に空を証明、stage/孫が O のmember、breakaway要求の子も stage Job に残りともに終了 | 実process | Windows CIのみ（ローカルNOT_RUN） |
 | D1-A既存（正常/異常順序/ID/exit/EOF/入力hash/OOM/cancel/timeout/親SIGKILL・孫回収/B3 gate拒否） | 実process | PASS（回帰） |
 | macOS | — | NOT_RUN |
 | 実GPU・実モデル・Windows実機 | — | NOT_RUN |

@@ -542,23 +542,30 @@ def test_outer_job_reclaims_a_gil_holding_stage_tree_after_worker_kill(
 
 
 _BREAKAWAY = """
-import subprocess, sys
+import subprocess, sys, time
 from pathlib import Path
 try:
-    subprocess.Popen(
-        [sys.executable, "-c", "pass"], creationflags=0x01000000  # CREATE_BREAKAWAY_FROM_JOB
-    ).wait()
-    result = "allowed"
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"],
+        creationflags=0x01000000,  # CREATE_BREAKAWAY_FROM_JOB
+    )
+    Path(sys.argv[1]).write_text(f"started {child.pid}")
+    time.sleep(120)
 except OSError:
-    result = "refused"
-Path(sys.argv[1]).write_text(result)
+    Path(sys.argv[1]).write_text("refused")
 """
 
 
 @WINDOWS
-def test_stage_job_refuses_breakaway(tmp_path: Path) -> None:
+def test_a_breakaway_request_never_leaves_the_stage_job(tmp_path: Path) -> None:
+    """The stage job has no BREAKAWAY_OK. Whether Windows refuses the request or
+    starts the child anyway (nested jobs), the child must stay in the stage job and
+    end with it; a child outside the job would escape the exit proof."""
+    import ctypes
+
     from utteran.stages.launcher import _group_kwargs, _StageTree
 
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     script = tmp_path / "breakaway.py"
     script.write_text(_BREAKAWAY, encoding="utf-8")
     result = tmp_path / "result.txt"
@@ -570,13 +577,31 @@ def test_stage_job_refuses_breakaway(tmp_path: Path) -> None:
         **_group_kwargs(),
     )
     tree = _StageTree(process)
-    try:
-        process.wait(timeout=60)
-        assert result.read_text() == "refused"
-        assert not tree.survivors_after_exit()
-    finally:
-        tree.terminate()
-        tree.close()
+    with _reaper() as reaped:
+        try:
+            assert tree.job is not None
+            deadline = time.monotonic() + 60.0
+            while not (result.is_file() and result.read_text()):
+                assert process.poll() is None, "stage exited before reporting"
+                assert time.monotonic() < deadline, "timed out waiting for the stage"
+                time.sleep(0.05)
+            outcome = result.read_text()
+            if outcome != "refused":
+                kind, pid = outcome.split()
+                assert kind == "started"
+                child = Watched(int(pid))
+                reaped.append(child)
+                flag = ctypes.c_int(0)
+                assert kernel32.IsProcessInJob(
+                    ctypes.c_void_p(child.handle), ctypes.c_void_p(tree.job), ctypes.byref(flag)
+                )
+                assert flag.value == 1, "a breakaway child left the stage job"
+                tree.terminate()
+                assert _gone([child], 15.0)
+        finally:
+            tree.close()  # kill-on-close ends anything still in the stage job
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=10)
 
 
 # --- the gate and the default B3 path stay as they are ------------------------------
