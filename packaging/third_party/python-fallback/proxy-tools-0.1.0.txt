@@ -1,0 +1,24 @@
+proxy-tools 0.1.0 (PyPI: proxy-tools, a runtime dependency of pywebview)
+
+The published proxy-tools 0.1.0 distribution contains no license file.
+This note records the upstream license statements verbatim so that the
+bundle does not silently omit the package. It is not a license text.
+
+Source: https://files.pythonhosted.org/packages/f2/cf/77d3e19b7fabd03895caca7857ef51e4c409e0ca6b37ee6e9f7daa50b642/proxy_tools-0.1.0.tar.gz
+sdist sha256: ccb3751f529c047e2d8a58440d86b205303cf0fe8146f784d1cbcd94f0a28010 (pinned in uv.lock)
+
+PKG-INFO:
+  Home-page: http://github.com/jtushman/proxy_tools
+  Author: Jonathan Tushman
+  License: MIT
+  Classifier: License :: OSI Approved :: MIT License
+
+proxy_tools/__init__.py docstring:
+  Proxy. Extracted from Werkzeug
+  :copyright: (c) 2013 by Armin Ronacher (adapted by Jonathan Tushman 2014).
+  :license: BSD, see LICENSE for more details.
+
+The metadata (MIT) and the module header (BSD, LICENSE file not shipped)
+disagree, and the upstream distribution ships neither license text.
+Status: owner decision / upstream confirmation required before 0.2.0
+(docs/release/0.2.0-third-party-compliance.md).

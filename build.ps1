@@ -160,6 +160,15 @@ if ($LASTEXITCODE -ne 0) {
     throw "Inno Setup constant validation failed (exit $LASTEXITCODE)"
 }
 
+# H7 (#125): packaging\gui.spec writes THIRD_PARTY_LICENSES\ (license originals of
+# every collected component) next to the exe; never ship a GUI shell without it.
+function Assert-ThirdPartyLicenses([string]$DistDir) {
+    $Index = Join-Path (Join-Path $DistDir "THIRD_PARTY_LICENSES") "INDEX.txt"
+    if (-not (Test-Path -LiteralPath $Index -PathType Leaf)) {
+        throw "PyInstaller output lacks THIRD_PARTY_LICENSES\INDEX.txt: $DistDir"
+    }
+}
+
 Write-BuildStep "Running PyInstaller (onedir)"
 $env:UTTERAN_BUILD_VERSION = $Version
 $env:UTTERAN_BUILD_FLAVOR = "installer"
@@ -173,6 +182,7 @@ $GuiExe = Join-Path $GuiDistDir "utteran-gui.exe"
 if (-not (Test-Path -LiteralPath $GuiExe -PathType Leaf)) {
     throw "PyInstaller did not produce $GuiExe"
 }
+Assert-ThirdPartyLicenses $GuiDistDir
 $GuiVersionInfo = (Get-Item -LiteralPath $GuiExe).VersionInfo
 foreach ($EmbeddedVersion in @($GuiVersionInfo.ProductVersion, $GuiVersionInfo.FileVersion)) {
     if ($EmbeddedVersion -ne $Version) {
@@ -231,6 +241,7 @@ $PortableExe = Join-Path $PortableDistDir "utteran-gui.exe"
 if (-not (Test-Path -LiteralPath $PortableExe -PathType Leaf)) {
     throw "Portable PyInstaller did not produce $PortableExe"
 }
+Assert-ThirdPartyLicenses $PortableDistDir
 $PortableVersionInfo = (Get-Item -LiteralPath $PortableExe).VersionInfo
 foreach ($EmbeddedVersion in @($PortableVersionInfo.ProductVersion, $PortableVersionInfo.FileVersion)) {
     if ($EmbeddedVersion -ne $Version) {

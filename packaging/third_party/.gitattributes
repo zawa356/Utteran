@@ -1,0 +1,3 @@
+# License originals are byte-for-byte upstream copies (SHA-256 in manifest.json);
+# never let checkout normalise their line endings.
+* -text

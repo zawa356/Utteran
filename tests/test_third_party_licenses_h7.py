@@ -1,0 +1,346 @@
+"""H7 (#125): third-party license originals bundled into the GUI shell.
+
+Synthetic fixtures only: fake ``*.dist-info`` directories in a temporary root and a
+synthetic notice root. The real ``packaging/third_party`` originals are checked against
+their recorded digests and the versions pinned in the lock files.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sys
+import tomllib
+from importlib import metadata
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "tools"))
+import third_party_licenses as tpl
+
+ROOT = Path(__file__).parents[1]
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _make_dist(
+    site: Path,
+    name: str,
+    version: str,
+    files: dict[str, bytes],
+) -> tuple[metadata.Distribution, dict[str, Path]]:
+    """A wheel-like install: ``files`` are RECORD-relative paths below ``site``."""
+    info = f"{name.replace('-', '_')}-{version}.dist-info"
+    files = {
+        f"{info}/METADATA": f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n".encode(),
+        **files,
+    }
+    for relpath, data in files.items():
+        path = site / relpath
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    record = "".join(f"{relpath},,\n" for relpath in files) + f"{info}/RECORD,,\n"
+    (site / info / "RECORD").write_text(record, encoding="utf-8")
+    return metadata.PathDistribution(site / info), {r: site / r for r in files}
+
+
+def _notice_root(
+    tmp_path: Path, components: list[dict[str, Any]], webview2: dict[str, list[str]]
+) -> Path:
+    root = tmp_path / "notices"
+    for component in components:
+        for relpath, content in list(component["files"].items()):
+            path = root / relpath
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            component["files"][relpath] = _sha(content)
+    manifest = {"schema": 1, "webview2_binaries_sha256": webview2, "components": components}
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return root
+
+
+def _component(group: str, name: str, version: str, relpath: str) -> dict[str, Any]:
+    return {
+        "id": f"x:{name}",
+        "group": group,
+        "name": name,
+        "version": version,
+        "license": "MIT",
+        "files": {relpath: f"license of {name}\n".encode()},
+    }
+
+
+@pytest.fixture
+def fixture_env(tmp_path: Path) -> dict[str, Any]:
+    site = tmp_path / "site"
+    lib, lib_paths = _make_dist(
+        site,
+        "synthlib",
+        "1.0",
+        {
+            "synthlib/__init__.py": b"",
+            "synthlib-1.0.dist-info/licenses/LICENSE": b"synthlib MIT\n",
+            "synthlib/_vendor/inner-2.0.dist-info/LICENSE": b"vendored inner MIT\n",
+            "synthlib/_vendor/other-3.0.dist-info/LICENSE": b"vendored other BSD\n",
+        },
+    )
+    bare, bare_paths = _make_dist(site, "bare-tools", "0.1", {"bare_tools/__init__.py": b""})
+    own, own_paths = _make_dist(site, "utteran", "0.1.81", {"utteran/__init__.py": b""})
+    boot, _ = _make_dist(
+        site, "pyinstaller", "6.0", {"pyinstaller-6.0.dist-info/COPYING.txt": b"GPL+exception\n"}
+    )
+    webview_dll = b"synthetic webview2 loader"
+    view, view_paths = _make_dist(
+        site,
+        "synthview",
+        "6.2.1",
+        {
+            "synthview/__init__.py": b"",
+            "synthview/lib/WebView2Loader.dll": webview_dll,
+            "synthview-6.2.1.dist-info/LICENSE": b"synthview BSD\n",
+        },
+    )
+    components = [
+        _component("python_fallback", "bare-tools", "0.1", "python-fallback/bare-tools.txt"),
+        _component("webview2", "WebView2 SDK", "1.0", "microsoft-webview2/LICENSE.txt"),
+        _component("native_fs", "pyo3", "0.30.1", "rust/pyo3-LICENSE-MIT"),
+        _component("web_next", "vue", "3.5.44", "web-next/vue-LICENSE"),
+    ]
+    notices = _notice_root(tmp_path, components, {"WebView2Loader.dll": [_sha(webview_dll)]})
+    python_license = tmp_path / "cpython" / "LICENSE.txt"
+    python_license.parent.mkdir()
+    python_license.write_text("PSF LICENSE AGREEMENT\n", encoding="utf-8")
+    return {
+        "tmp": tmp_path,
+        "dists": [lib, bare, own, boot, view],
+        "collected": [
+            lib_paths["synthlib/__init__.py"],
+            bare_paths["bare_tools/__init__.py"],
+            own_paths["utteran/__init__.py"],
+        ],
+        "webview_dll": view_paths["synthview/lib/WebView2Loader.dll"],
+        "notices": notices,
+        "python_license": python_license,
+    }
+
+
+def _write(env: dict[str, Any], collected: list[Path], *, web_next: bool = False) -> Path:
+    out = env["tmp"] / "dist" / "installer-gui"
+    out.mkdir(parents=True, exist_ok=True)
+    return tpl.write_bundle(
+        out,
+        collected,
+        python_license=env["python_license"],
+        include_web_next=web_next,
+        distributions=env["dists"],
+        notice_root=env["notices"],
+    )
+
+
+def test_bundle_copies_wheel_licenses_runtime_and_bootloader(fixture_env: dict[str, Any]) -> None:
+    bundle = _write(fixture_env, fixture_env["collected"])
+
+    lib = bundle / "python" / "synthlib-1.0"
+    assert (
+        lib / "synthlib-1.0.dist-info" / "licenses" / "LICENSE"
+    ).read_bytes() == b"synthlib MIT\n"
+    # Vendored dist-info licenses keep their own path instead of overwriting each other.
+    assert (
+        lib / "synthlib" / "_vendor" / "inner-2.0.dist-info" / "LICENSE"
+    ).read_bytes() == b"vendored inner MIT\n"
+    assert (
+        lib / "synthlib" / "_vendor" / "other-3.0.dist-info" / "LICENSE"
+    ).read_bytes() == b"vendored other BSD\n"
+    assert (
+        bundle / "python" / "pyinstaller-6.0" / "pyinstaller-6.0.dist-info" / "COPYING.txt"
+    ).is_file()
+    assert (bundle / "python-runtime" / "LICENSE.txt").read_text(
+        encoding="utf-8"
+    ) == "PSF LICENSE AGREEMENT\n"
+    assert (bundle / "python" / "bare-tools-0.1" / "bare-tools.txt").is_file()
+    assert not (bundle / "python" / "utteran-0.1.81").exists()
+    assert not (bundle / "microsoft-webview2").exists()
+    assert not (bundle / "native-fs-rust").exists()
+    assert not (bundle / "web-next").exists()
+    index = (bundle / "INDEX.txt").read_text(encoding="utf-8")
+    assert "synthlib 1.0" in index
+    assert "bare-tools 0.1" in index and "no upstream license file" in index
+    assert "utteran" not in index.replace("bundled with utteran", "")
+
+
+def test_optional_groups_follow_what_was_collected(fixture_env: dict[str, Any]) -> None:
+    native = fixture_env["tmp"] / "build" / "utteran_native_fs.cp312-win_amd64.pyd"
+    native.parent.mkdir()
+    native.write_bytes(b"synthetic pyd")
+    collected = [*fixture_env["collected"], fixture_env["webview_dll"], native]
+
+    bundle = _write(fixture_env, collected, web_next=True)
+
+    assert (
+        bundle / "microsoft-webview2" / "LICENSE.txt"
+    ).read_text() == "license of WebView2 SDK\n"
+    assert (bundle / "native-fs-rust" / "pyo3-LICENSE-MIT").read_text() == "license of pyo3\n"
+    assert (bundle / "web-next" / "vue-LICENSE").read_text() == "license of vue\n"
+    assert (
+        bundle / "python" / "synthview-6.2.1" / "synthview-6.2.1.dist-info" / "LICENSE"
+    ).is_file()
+
+
+def test_unreviewed_webview2_binary_fails_closed(fixture_env: dict[str, Any]) -> None:
+    fixture_env["webview_dll"].write_bytes(b"a newer loader nobody reviewed")
+    with pytest.raises(tpl.LicenseBundleError, match=r"WebView2 SDK file WebView2Loader\.dll"):
+        _write(fixture_env, [*fixture_env["collected"], fixture_env["webview_dll"]])
+
+
+def test_distribution_without_license_or_fallback_fails_closed(fixture_env: dict[str, Any]) -> None:
+    site = fixture_env["tmp"] / "site"
+    dist, paths = _make_dist(site, "silent", "9.9", {"silent/__init__.py": b""})
+    fixture_env["dists"].append(dist)
+    with pytest.raises(tpl.LicenseBundleError, match=r"silent 9\.9 ships no license file"):
+        _write(fixture_env, [*fixture_env["collected"], paths["silent/__init__.py"]])
+
+
+def test_fallback_is_version_pinned(fixture_env: dict[str, Any]) -> None:
+    site = fixture_env["tmp"] / "site2"
+    dist, paths = _make_dist(site, "bare-tools", "0.2", {"bare_tools/__init__.py": b""})
+    fixture_env["dists"] = [
+        d for d in fixture_env["dists"] if d.metadata["Name"] != "bare-tools"
+    ] + [dist]
+    with pytest.raises(tpl.LicenseBundleError, match=r"bare-tools 0\.2 ships no license file"):
+        _write(fixture_env, [paths["bare_tools/__init__.py"]])
+
+
+def test_tampered_original_and_existing_bundle_fail_closed(fixture_env: dict[str, Any]) -> None:
+    _write(fixture_env, fixture_env["collected"])
+    with pytest.raises(tpl.LicenseBundleError, match="already exists"):
+        _write(fixture_env, fixture_env["collected"])
+
+    (fixture_env["notices"] / "rust" / "pyo3-LICENSE-MIT").write_text("edited\n")
+    with pytest.raises(tpl.LicenseBundleError, match="differs from the recorded original"):
+        tpl.verify_manifest(
+            tpl.load_manifest(fixture_env["notices"] / "manifest.json"), fixture_env["notices"]
+        )
+
+
+def test_missing_bootloader_metadata_or_runtime_license_fails_closed(
+    fixture_env: dict[str, Any], tmp_path: Path
+) -> None:
+    fixture_env["dists"] = [d for d in fixture_env["dists"] if d.metadata["Name"] != "pyinstaller"]
+    with pytest.raises(tpl.LicenseBundleError, match="pyinstaller"):
+        _write(fixture_env, fixture_env["collected"])
+    empty = tmp_path / "empty-prefix"
+    empty.mkdir()
+    with pytest.raises(tpl.LicenseBundleError, match="CPython LICENSE"):
+        tpl.python_license_file(empty)
+    (empty / "LICENSE.txt").write_text("PSF\n")
+    assert tpl.python_license_file(empty) == empty / "LICENSE.txt"
+
+
+# --- the real originals in packaging/third_party ---------------------------------------
+
+
+def _manifest() -> dict[str, Any]:
+    return tpl.load_manifest()
+
+
+def test_real_originals_match_recorded_digests() -> None:
+    manifest = _manifest()
+    tpl.verify_manifest(manifest)
+    recorded = {relpath for c in manifest["components"] for relpath in c["files"]}
+    on_disk = {
+        p.relative_to(tpl.NOTICE_ROOT).as_posix()
+        for p in tpl.NOTICE_ROOT.rglob("*")
+        if p.is_file() and p.name not in {"manifest.json", "README.md", ".gitattributes"}
+    }
+    assert on_disk == recorded
+
+
+def test_real_manifest_versions_match_the_lock_files() -> None:
+    components = {c["id"]: c for c in _manifest()["components"]}
+
+    cargo = tomllib.loads((ROOT / "native" / "Cargo.lock").read_text(encoding="utf-8"))
+    crates = {(p["name"], p["version"]): p.get("checksum") for p in cargo["package"]}
+    for component in components.values():
+        if component["ecosystem"] == "cargo":
+            key = (component["name"], component["version"])
+            assert key in crates, key
+            assert component["source_digest"] == f"sha256:{crates[key]}"
+
+    toolchain = tomllib.loads((ROOT / "native" / "rust-toolchain.toml").read_text(encoding="utf-8"))
+    assert components["rust:std"]["version"] == toolchain["toolchain"]["channel"]
+
+    npm = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))[
+        "packages"
+    ]
+    for component in components.values():
+        if component["ecosystem"] == "npm":
+            entry = npm[f"node_modules/{component['name']}"]
+            assert component["version"] == entry["version"]
+            assert component["source_digest"] == entry["integrity"]
+            assert component["source"] == entry["resolved"]
+
+    uv = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    packages = {p["name"]: p for p in uv["package"]}
+    proxy = packages["proxy-tools"]
+    assert components["pypi:proxy-tools"]["version"] == proxy["version"]
+    assert components["pypi:proxy-tools"]["source_digest"] == proxy["sdist"]["hash"]
+    # The WebView2 SDK binaries were reviewed for this pywebview release; a bump must
+    # re-check the NuGet package (manifest webview2_binaries_sha256 + LICENSE/NOTICE).
+    assert packages["pywebview"]["version"] == "6.2.1"
+    assert "pywebview 6.2.1" in components["nuget:Microsoft.Web.WebView2"]["shipped_as"]
+
+
+def test_rust_crates_cover_the_native_fs_dependency_closure() -> None:
+    """Lock-file approximation of ``cargo tree -e normal --target x86_64-pc-windows-msvc``.
+
+    Seeds are the registry crates in the normal and ``cfg(windows)`` dependency tables of
+    the two workspace crates; proc-macro/build-only crates never reach the binary, and
+    ``portable-atomic`` is an optional pyo3 dependency that the pinned features leave off.
+    A new linked crate (or a version bump) fails here until its license is recorded.
+    """
+    seeds: set[str] = set()
+    for crate in ("safe-fs", "safe-fs-py"):
+        manifest = tomllib.loads(
+            (ROOT / "native" / crate / "Cargo.toml").read_text(encoding="utf-8")
+        )
+        tables = [manifest.get("dependencies", {})]
+        tables.append(manifest.get("target", {}).get("cfg(windows)", {}).get("dependencies", {}))
+        seeds |= {name for table in tables for name, spec in table.items() if "path" not in spec}
+    assert seeds == {"pyo3", "windows-sys"}
+
+    cargo = tomllib.loads((ROOT / "native" / "Cargo.lock").read_text(encoding="utf-8"))
+    packages = {p["name"]: p for p in cargo["package"]}
+    not_linked = {"pyo3-build-config", "pyo3-macros", "portable-atomic"}
+    linked: set[str] = set()
+    stack = sorted(seeds)
+    while stack:
+        name = stack.pop()
+        if name in linked or name in not_linked:
+            continue
+        linked.add(name)
+        stack.extend(dep.split(" ")[0] for dep in packages[name].get("dependencies", []))
+    recorded = {
+        (c["name"], c["version"]) for c in _manifest()["components"] if c["ecosystem"] == "cargo"
+    }
+    assert recorded == {(name, packages[name]["version"]) for name in linked}
+
+
+def test_build_scripts_wire_the_license_bundle() -> None:
+    spec = (ROOT / "packaging" / "gui.spec").read_text(encoding="utf-8")
+    assert "_licenses.write_bundle(" in spec
+    assert "(*a.scripts, *a.pure, *a.binaries, *a.datas)" in spec
+    assert "include_web_next=BUNDLE_NEXT_UI" in spec
+    assert spec.index("coll = COLLECT(") < spec.index("_licenses.write_bundle(")
+
+    build = (ROOT / "build.ps1").read_text(encoding="utf-8-sig")
+    assert re.search(r"Assert-ThirdPartyLicenses \$GuiDistDir", build)
+    assert re.search(r"Assert-ThirdPartyLicenses \$PortableDistDir", build)
+
+    installer = (ROOT / "packaging" / "installer.iss").read_text(encoding="utf-8")
+    body = [line for line in installer.splitlines() if "ThirdPartyNoticeBody=" in line]
+    assert len(body) == 2 and all("THIRD_PARTY_LICENSES" in line for line in body)
