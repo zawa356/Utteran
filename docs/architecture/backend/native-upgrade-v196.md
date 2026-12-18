@@ -12,7 +12,7 @@
 - **上流**: v1.9.6は公式tag `refs/tags/v1.9.6`（annotated tag object `00c1630c14fc8fc187aa4c5ae3975d81ac2e6517`）で、commitは `96ec4d9823e9d0211944172da35f9f29134af990`（2026-11-23）、tree `bf31a3c3535eea85fef3bb7e5b4fee55132dc1c3` です。remoteの広告と取得したobjectの両方で一致しました。
 - **実測（Linux）**: #132の4つのpatch（token JSON → private CLI → routes → build layout、製品と同じ順序）は、v1.9.6のclean treeにアンカー不一致なしで適用できました。再適用しても差分は変わりません（冪等）。patch差分のSHA-256は `57be2629e070cde8db45090f5a1f3858814d5c3278a888c45781b221e96715ea` です（cli.cpp +55、whisper.cpp +37/−3、OpenVINO encoder +28、ggml-vulkan CMakeLists +1）。#123の所見（v1.9.6にそのまま適用できる）を、独立したrunnerで再現しました。対照として現行v1.9.2でも同じsource段階が通ります。
 - **実測（Linux）**: 配布と同じCMake flags（`-DWHISPER_OPENVINO=OFF -DGGML_VULKAN=OFF -DGGML_NATIVE=OFF`）でCPU版をビルドし（約70秒、4 vCPU）、記録したファイルだけをコピーした場所からclean PATHで `--help` が起動しました。
-- Windowsの4 variantの結果は「4. Windows hosted runnerの結果」に記録します。
+- **実測（Windows）**: GitHub hosted runnerで4 variant（cpu / vulkan / openvino / openvino_vulkan）すべてがsource・build・clean PATH help・公開資産との比較を通りました。CPU版は固定モデルと合成音声で公開 `-oj`、private stdin、route、token JSONまで通りました。同梱ファイルの構成は公開中のv1.9.2版と同じです（追加・削除なし）。再実行はしていません。
 
 ## 2. 何を再利用し、何を変えていないか
 
@@ -33,11 +33,33 @@
 
 ## 4. Windows hosted runnerの結果
 
-（CI実行後に記録します。）
+**実測（Windows）**: run [50194300279](https://github.com/zawa356/Utteran/actions/runs/50194300279)、`windows-2022`（image 20261213.394.1）、MSVC 19.44、CMake 4.4.0（Visual Studio 17 2022 x64）。4 variantとも1回目で成功し、再実行はしていません。
+
+| variant | ビルド時間 | 同梱ファイル | CRT以外の外部import | 合計サイズ（候補 / 公開v1.9.2） |
+|---|---|---|---|---|
+| cpu | 75.7秒 | 5（公開版と同じ構成） | `msvcp140` `vcomp140` `vcruntime140` `vcruntime140_1` | 3,550,208 / 3,327,488 |
+| vulkan | 258.4秒 | 6（同じ） | 上記 + `vulkan-1.dll` | 44,152,320 / 54,032,384 |
+| openvino | 81.9秒 | 5（同じ） | 上記 + `openvino.dll` | 3,686,912 / 3,465,216 |
+| openvino_vulkan | 210.3秒 | 6（同じ） | 上記 + `openvino.dll` `vulkan-1.dll` | 44,289,024 / 54,170,112 |
+
+- 外部importはどのvariantも `kernel32` `advapi32` と `api-ms-win-crt-*` のほかは上表のとおりで、配布の依存検査（`check_dependencies`）を通りました。依存版はVulkan SDK 1.4.341.1、OpenVINO 2026.2.1（`uv.lock` と同じ）です。
+- Vulkan入りの2 variantは合計が約9.9MB小さくなっています。CPU版の合計は約0.2MB増えているため、差はほぼ `ggml-vulkan.dll`（候補 40,601,088 bytes）から来ています。原因（shaderの構成変更など）は確認していません。
+- **CPU smoke**: clean PATHで `--help` と公開 `-oj` が通りました。private stdin（`--utteran-stdin`）はexit 0で、routeは `gpu count 0` / encoder CPU / decoder CPU、token JSONは5 segment・115 tokenで全tokenに `offsets` がありました。壊れた本文（`-h`）はexit 1で拒否されました。
+- **Vulkan / OpenVINO**: compileとclean PATHの `--help` のみです。runnerにGPUドライバーがないため、Vulkan loaderはSDKのものを実行時だけ加えています。GPU推論はNOT_RUNです。
+- private stdinの約束（NUL区切り本文、上限、環境変数）とroute行は、同じpatchを当てているため変わっていません。上流のCLIに同等の機能は入っていないため、v1.9.6でもpatchは引き続き必要です。
 
 ## 5. FA/DTW（#123の追試）
 
-（CI実行後に記録します。CPUの値です。Intel実GPUやVulkanのsoftware adapterの値と混同しないでください。）
+**実測（Windows CPU、1回）**: モデルは固定の `ggml-tiny-q5_1.bin`、音声は合成の `tests/fixtures/benchmark/japanese_reference.wav`（25.825秒）です。CPUの値なので、Intel実GPUやVulkanのsoftware adapterの値と混同しないでください。
+
+| 条件 | flash_attn表示 | 単語数 | DTW付きtoken | 処理時間 | 開始時刻の単調性 / 音声内 / 終了≧開始 |
+|---|---|---|---|---|---|
+| FA（既定） | 1 | 124 | 0（DTWを要求していない） | 3.00秒 | すべて成立 |
+| DTW（`--dtw tiny --no-flash-attn`、製品の単語時刻と同じ組み合わせ） | 0 | 124 | 109 | 3.17秒 | すべて成立 |
+
+- 製品の単語化（`offsets` 優先、`t_dtw` は予備）では、FAとDTWの単語列は完全に一致しました（同じ文字列、時刻差 最大0.0秒）。
+- `offsets` を外してDTWの時刻だけで単語化すると、文字列は同じですが時刻は平均0.40秒、最大4.49秒ずれ、1単語の長さが最大4.24秒になりました（`offsets` 使用時は最大0.9秒）。製品が `offsets` を優先する現行の方針は、v1.9.6でも妥当です。
+- 速度差は1回・CPU・短い音声の値で、FA既定化の判断材料にはなりません（FA既定の変更は範囲外です）。
 
 ## 6. 将来、更新するときの順序（別承認）
 
@@ -53,3 +75,5 @@
 - Intel実機（Arc 140T等）のVulkan/OpenVINO GPU推論、速度、FA kernelの選択。hosted runnerにGPUはありません。
 - OpenVINO GenAIの更新（#14の推奨1）はこのタスクの範囲外です。現行版と非スペース言語の制限は維持しています。
 - 公開URLからのinstall/reuse、署名（#7）。
+- `ggml-vulkan.dll` が約9.9MB小さくなった理由は未確認です。Intel実機での受入（6章の3）で、shaderの欠落がないことを確かめる必要があります。
+- FA/DTWは1回だけの測定で、DTW presetは `tiny` のみです。製品で使う他のモデルのpresetは試していません。
