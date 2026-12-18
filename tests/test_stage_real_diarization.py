@@ -724,20 +724,57 @@ def test_binding_must_name_the_requested_cuda_ordinal(
         )
 
 
+def _nothing_reached_the_gpu(world: World) -> bool:
+    return world.loaded_from == [] and not any(entry[0] in {"to", "diarize"} for entry in world.log)
+
+
 def test_unbound_cuda_needs_a_single_provable_gpu_and_never_falls_back(
-    world: World, tmp_path: Path
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from utteran.capabilities import nvml
+
     world.cuda_count = 1
     world.driver = [GPU_X]
     request, config = _setup(tmp_path, device="cuda:0")
     payload, _events = _run(request, config)
     assert payload["device"] == "cuda:0"
-    world.cuda_count = 2
-    world.driver = [GPU_X, GPU_Y]
-    with pytest.raises(BackendUnavailableError):  # several GPUs and no binding
-        _run(request, config)
-    world.cuda_count = 1
-    world.driver = [GPU_X]
+    assert world.loaded_from and ("to", "cuda:0", None) in world.log
+    # Not provable without a binding: refused before the loader, the move and inference.
+    unprovable = {
+        "several GPUs": (2, [GPU_X, GPU_Y]),
+        "several PyTorch devices, one driver GPU": (2, [GPU_X]),
+        "driver GPU unknown": (1, []),
+    }
+    for counts, driver in unprovable.values():
+        world.cuda_count, world.driver = counts, driver
+        world.log.clear()
+        world.loaded_from.clear()
+        with pytest.raises(BackendUnavailableError):
+            _run(request, config)
+        assert _nothing_reached_the_gpu(world)
+    world.cuda_count, world.driver = 1, [GPU_X]
+    world.log.clear()
+    world.loaded_from.clear()
+    with monkeypatch.context() as patch:  # ordinal 0 is another GPU than the single one
+        patch.setattr(nvml, "cuda_ordinal_uuid", lambda _ordinal, lib=None: GPU_Y)
+        with pytest.raises(BackendUnavailableError):
+            _run(request, config)
+    assert _nothing_reached_the_gpu(world)
+    with monkeypatch.context() as patch:  # an unreadable answer is not a proof
+        patch.setattr(nvml, "cuda_ordinal_uuid", _no_network)
+        with pytest.raises(BackendUnavailableError):
+            _run(request, config)
+    assert _nothing_reached_the_gpu(world)
+    other, other_config = _setup(tmp_path / "ordinal", device="cuda:1")
+    world.cuda_count, world.driver = 2, [GPU_X, GPU_Y]
+    with pytest.raises(BackendUnavailableError):  # no binding: only ordinal 0
+        _run(other, other_config)
+    assert _nothing_reached_the_gpu(world)
+    # The bound path keeps its own driver and PyTorch checks and still runs.
+    world.torch_uuids = {1: GPU_Y.removeprefix("GPU-")}
+    payload, _events = _run(other, other_config, cuda_identity=_bind("cuda:1", GPU_Y))
+    assert payload["device"] == "cuda:1"
+    world.cuda_count, world.driver, world.torch_uuids = 1, [GPU_X], {}
     world.unusable = {"cuda:0"}
     world.log.clear()
     with pytest.raises(BackendUnavailableError):  # explicit device: no CPU retry
@@ -809,10 +846,16 @@ def test_cancel_during_inference_unloads(world: World, tmp_path: Path) -> None:
 class StubAdapter(adapter.DiarizationBackend):
     name = "pyannote"
 
-    def __init__(self, result: DiarizationResult | None = None, fail_unload: bool = False):
+    def __init__(
+        self,
+        result: DiarizationResult | None = None,
+        fail_unload: bool = False,
+        fail_load: BaseException | None = None,
+    ):
         self.calls: list[str] = []
         self.result = result
         self.fail_unload = fail_unload
+        self.fail_load = fail_load
 
     @classmethod
     def is_available(cls) -> bool:
@@ -824,6 +867,8 @@ class StubAdapter(adapter.DiarizationBackend):
 
     def load(self, model_id: str, device: str) -> None:
         self.calls.append("load")
+        if self.fail_load is not None:
+            raise self.fail_load
 
     def diarize(self, audio_path: Path, options: Any, progress: Any = None, cancel: Any = None):
         self.calls.append("diarize")
@@ -894,6 +939,98 @@ def test_factory_does_not_load_and_unloads_a_backend_left_loaded(
         assert stub.calls == []
         backend.load(request.model, request.device)
     assert stub.calls == ["load", "unload"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (VramExhaustedError("synthetic"), WorkerErrorCode.OUT_OF_MEMORY),
+        (CancelledError(), WorkerErrorCode.CANCELLED),
+        (ModelNotFoundError("synthetic"), WorkerErrorCode.MODEL_MISSING),
+        (RuntimeError("synthetic"), WorkerErrorCode.CORE_FAILURE),
+    ],
+)
+@pytest.mark.parametrize("fail_unload", [False, True])
+def test_failed_load_is_cleaned_up_once_and_stays_a_failure(
+    world: World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: BaseException,
+    code: WorkerErrorCode,
+    fail_unload: bool,
+) -> None:
+    request, config = _setup(tmp_path)
+    # Through the runner, whose ``finally`` unloads again.
+    stub = StubAdapter(_result(request), fail_unload=fail_unload, fail_load=failure)
+    monkeypatch.setattr(adapter, "PyannoteBackend", lambda *_a, **_k: stub)
+    events: list[Any] = []
+    with (
+        pytest.raises(type(failure)) as caught,
+        rd.prepare_diarization_stage(request, config=config, model_id=community.MODEL) as backend,
+    ):
+        runner._run(request, backend, CancelToken(), lambda k, **p: events.append((k, p)))
+    assert caught.value is failure
+    assert runner.error_code(caught.value) is code
+    assert stub.calls == ["load", "unload"]
+    assert "running" not in _phases(events)
+    # Alone, leaving the context after the failed load.
+    stub = StubAdapter(_result(request), fail_unload=fail_unload, fail_load=failure)
+    monkeypatch.setattr(adapter, "PyannoteBackend", lambda *_a, **_k: stub)
+    with rd.prepare_diarization_stage(request, config=config, model_id=community.MODEL) as alone:
+        with pytest.raises(type(failure)):
+            alone.load(request.model, request.device)
+        alone.unload()
+        _refused(WorkerErrorCode.INVALID_CONTEXT, alone.load, request.model, request.device)
+    assert stub.calls == ["load", "unload"]
+
+
+def test_a_refused_load_never_reaches_the_adapter(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.cuda_count, world.driver = 2, [GPU_X, GPU_Y]
+    request, config = _setup(tmp_path, device="cuda:0")
+    stub = StubAdapter(_result(request))
+    monkeypatch.setattr(adapter, "PyannoteBackend", lambda *_a, **_k: stub)
+    with (
+        pytest.raises(BackendUnavailableError),
+        rd.prepare_diarization_stage(request, config=config, model_id=community.MODEL) as backend,
+    ):
+        runner._run(request, backend, CancelToken(), lambda *_a, **_k: None)
+    assert stub.calls == []
+    # The existing classification of an unverified device is kept.
+    assert runner.error_code(BackendUnavailableError("x")) is WorkerErrorCode.DEPENDENCY_MISSING
+    # One attempt only: once refused, the same backend does not try again.
+    with rd.prepare_diarization_stage(request, config=config, model_id=community.MODEL) as alone:
+        with pytest.raises(BackendUnavailableError):
+            alone.load(request.model, request.device)
+        world.cuda_count, world.driver = 1, [GPU_X]
+        _refused(WorkerErrorCode.INVALID_CONTEXT, alone.load, request.model, request.device)
+    assert stub.calls == []
+
+
+def test_the_backend_is_not_reusable_after_the_context(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request, config = _setup(tmp_path)
+    audio = Path(request.audio_path)
+    options = DiarizationOptions(**request.diarization.model_dump())  # type: ignore[union-attr]
+    # Through the runner.
+    stub = StubAdapter(_result(request))
+    monkeypatch.setattr(adapter, "PyannoteBackend", lambda *_a, **_k: stub)
+    with rd.prepare_diarization_stage(request, config=config, model_id=community.MODEL) as used:
+        runner._run(request, used, CancelToken(), lambda *_a, **_k: None)
+    # Alone, never loaded inside the context.
+    unused_stub = StubAdapter(_result(request))
+    monkeypatch.setattr(adapter, "PyannoteBackend", lambda *_a, **_k: unused_stub)
+    with rd.prepare_diarization_stage(request, config=config, model_id=community.MODEL) as unused:
+        pass
+    for backend in (used, unused):
+        assert expected_cuda_identity("diarization") is None
+        _refused(WorkerErrorCode.INVALID_CONTEXT, backend.load, request.model, request.device)
+        _refused(WorkerErrorCode.INVALID_CONTEXT, backend.diarize, audio, options)
+        backend.unload()
+    assert stub.calls == ["load", "diarize", "unload"]
+    assert unused_stub.calls == []
 
 
 def test_the_adapter_gets_a_credential_boundary_that_never_resolves(

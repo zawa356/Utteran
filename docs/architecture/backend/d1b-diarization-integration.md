@@ -27,9 +27,11 @@ def prepare_diarization_stage(
   wireにraw Configは載せない。`model_id` はcanonical ID（`community.MODEL`）で、ロード先ではない。
 - 呼出し側（将来の `runner.resolve_backend` 置換点）は `with` の中で既存 `runner._run` と同じ
   load → diarize → unload を行う。factory自体はロードしない。`with` を抜けるときにloadedのままなら先にunloadし、
-  それからGPU bindingを外す。
+  それからGPU bindingを外す。返したbackendは `with` 終了後にloadできない（`invalid_context`）。
+- loadは1回だけ。load失敗・取消・load前拒否のときはwrapperが1回だけ後始末し（後始末の例外は握り、元の失敗を返す）、
+  `runner._run` の `finally` のunloadはそれ以上adapterを呼ばない。成功後のunloadも1回だけ。
 - 例外は既存の分類のまま: 照合違反は `ProtocolError`（下表）、資産欠損/不一致は `ModelNotFoundError`
-  （→`model_missing`）、SDK版・GPU照合・明示device不可は `BackendUnavailableError`（→`core_failure`）、推論OOMは
+  （→`model_missing`）、SDK版・GPU照合・明示device不可は `BackendUnavailableError`（既存の分類どおり→`dependency_missing`）、推論OOMは
   `VramExhaustedError`（→`out_of_memory`）、取消は `CancelledError`（→`cancelled`）。
 
 ## 照合（load前、ファイル読取りはmodel dirのstatのみ）
@@ -66,7 +68,10 @@ speaker optionの導出は子が親pipelineをimportしないよう再実装し�
 - 照合は既存のまま: load前に `verify_bound_cuda_before_load`（driver APIとPyTorch UUID。PyTorchにUUIDがなければ
   `torch_check="unavailable"` のdriver-only一致として記録し、取得失敗は `error`、driver側不明は `unknown`）、`.to()` 後に
   `verify_pipeline_device`（ordinalと全parameterのdevice）。別ordinal・見えないdevice・CPUや別GPUへの退避は拒否。
-  bindingなしのCUDAは単一GPUのordinal 0だけ。XPUは既存のprofile・ordinal 0・adapter名照合のまま（範囲拡大なし）。
+- bindingなしのCUDAは単一GPUのordinal 0だけ。既存adapterはbindingなしの複数GPUを `load_pipeline` と `.to()` の後で
+  拒否するため、本moduleの `verify_unbound_cuda_before_load` がadapterのload前に既存の単一GPU判定（`single_cuda_gpu`、
+  `torch.cuda.device_count() == 1`、ordinal 0のdriver UUID一致）を行い、証明できない場合（複数・不明・ordinal違い・取得失敗）は
+  loader・モデル移動・推論を呼ばずに拒否する（#133 レビューP1-1）。XPUは既存のprofile・ordinal 0・adapter名照合のまま（範囲拡大なし）。
 
 ## memoryとdiagnosticの親への受渡し（後段wire提案、#104）
 
@@ -90,14 +95,15 @@ speaker optionの導出は子が親pipelineをimportしないよう再実装し�
 
 ## 試験（2026-12-18、Linuxコンテナ、合成のみ）
 
-- `tests/test_stage_real_diarization.py` 52件 PASS（mock/静的）。内容: default/明示CPU、CUDA bound（一致・driver-only・
+- `tests/test_stage_real_diarization.py` 62件 PASS（mock/静的）。内容: default/明示CPU、CUDA bound（一致・driver-only・
   torch UUID不一致・driver不一致・driver不明・torch取得失敗）、bindingのordinal/CPU/XPU不一致と形式不正、bindingなしの
-  複数GPU拒否、明示CUDA不可でCPU退避なし、SDKがweightを別deviceに残す場合の拒否、XPUのprofile/ordinal、OOM（分類維持・
+  複数/不明/ordinal違いGPUのload前拒否、load失敗・取消時の1回だけの後始末と分類維持、`with` 後の再利用拒否、明示CUDA不可でCPU退避なし、SDKがweightを別deviceに残す場合の拒否、XPUのprofile/ordinal、OOM（分類維持・
   unload・再試行なし）、取消、unload例外（失敗として扱い二重unloadなし）、no-token境界、Hub/cache/token/socketの遮断、
   canonical ID・path・SDK版・資産欠損/blob不一致（実 `community.load_pipeline`）、speaker option、結果ID・memory・話者数・
   非有限/逆転/負区間、重複区間と空結果の可逆性、既存alignerへの入力、`python -I` の1 request/1 child縦試験
   （親モジュールをimportせず、作業dirへの書込みなし、音声・model dir不変）、依存列挙。
-- 主要な照合5点（binding、option照合、memory拒否、symlink拒否、退出時unload）を外すと対応試験が失敗することを手元で確認。
+- 主要な照合（binding、option照合、memory拒否、symlink拒否、退出時unload、bindingなしCUDAのload前判定、unloadの重複防止、
+  `with` 後の閉鎖、load失敗時の後始末、拒否後の再load防止）を外すと対応試験が失敗することを手元で確認。
 - NOT_RUN: community-1実モデル推論（取得・資格情報探索をしない）、正しいhashを持つ実資産でのload、実CUDA/複数GPU/XPU/Windows実機、
   実pyannote/PyTorchでのOOM。mockの結果は実機証拠ではない。
 

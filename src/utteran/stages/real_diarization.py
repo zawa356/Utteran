@@ -21,7 +21,7 @@ import importlib.metadata
 import os
 import re
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path, PurePath
 from typing import ClassVar
 
@@ -215,8 +215,53 @@ def check_result(result: DiarizationResult, request: StageRequest) -> Diarizatio
     return payload
 
 
+def verify_unbound_cuda_before_load(device: str) -> None:
+    """Fail closed on CUDA without a binding before any weight is loaded or moved.
+
+    With a binding, the adapter's existing ``verify_bound_cuda_before_load`` checks the
+    bound GPU in the CUDA driver API and PyTorch before loading. Without one, the existing
+    adapter only refuses several GPUs after the SDK has loaded and moved the pipeline, so
+    an unbound stage would first put weights on a GPU whose choice nobody proved. Here an
+    unbound CUDA device is accepted only as ordinal 0 of a host that the existing checks
+    show to have exactly one physical GPU, also visible as one PyTorch device whose
+    driver UUID is that GPU. Anything else, including an unreadable answer, is refused.
+    CPU, XPU and bound CUDA are unchanged.
+    """
+    if _CUDA.fullmatch(device) is None:
+        return
+    from utteran.devices import expected_cuda_identity
+
+    if expected_cuda_identity("diarization") is not None:
+        return
+    from utteran.errors import BackendUnavailableError
+
+    proven = False
+    if device == "cuda:0":
+        try:
+            import torch
+
+            from utteran.capabilities.fingerprints import single_cuda_gpu
+            from utteran.capabilities.nvml import cuda_ordinal_uuid
+
+            gpu = single_cuda_gpu()
+            proven = (
+                gpu is not None
+                and torch.cuda.device_count() == 1
+                and cuda_ordinal_uuid(0) == gpu.uuid
+            )
+        except Exception:
+            proven = False
+    if not proven:
+        raise BackendUnavailableError("community-1 CUDA device unverified")
+
+
 class BoundDiarizationBackend(DiarizationBackend):
-    """The real adapter, usable only with the one checked request it was built for."""
+    """The real adapter, usable only with the one checked request it was built for.
+
+    It loads at most once. A failed or refused load is cleaned up once, here, and a later
+    ``unload`` (``runner._run`` always calls it) does nothing more. After the factory's
+    context has ended it refuses to load again.
+    """
 
     name: ClassVar[str] = BACKEND
 
@@ -225,7 +270,8 @@ class BoundDiarizationBackend(DiarizationBackend):
         self._adapter = adapter
         self._request = request
         self._options = DiarizationOptions(**request.diarization.model_dump())
-        self._loaded = False
+        # "fresh" → "loaded" → "released"; "closed" once the factory context ended.
+        self._state = "fresh"
 
     @classmethod
     def is_available(cls) -> bool:
@@ -239,17 +285,24 @@ class BoundDiarizationBackend(DiarizationBackend):
 
     @property
     def loaded(self) -> bool:
-        return self._loaded
+        return self._state == "loaded"
 
     def load(self, model_id: str, device: str) -> None:
-        if self._loaded or (model_id, device) != (self._request.model, self._request.device):
+        if self._state != "fresh" or (model_id, device) != (
+            self._request.model,
+            self._request.device,
+        ):
             raise _refuse(WorkerErrorCode.INVALID_CONTEXT)
-        self._loaded = True
+        self._state = "released"  # one attempt only, whatever happens below
+        verify_unbound_cuda_before_load(device)
+        self._state = "loaded"
         try:
             self._adapter.load(model_id, device)
         except BaseException:
-            self._loaded = False
-            self._adapter.unload()
+            self._state = "released"
+            # One cleanup; the load failure stays the error the caller sees.
+            with suppress(Exception):
+                self._adapter.unload()
             raise
 
     def diarize(
@@ -260,7 +313,7 @@ class BoundDiarizationBackend(DiarizationBackend):
         cancel: CancelToken | None = None,
     ) -> DiarizationResult:
         if (
-            not self._loaded
+            self._state != "loaded"
             or options != self._options
             or Path(audio_path) != Path(self._request.audio_path)
         ):
@@ -270,8 +323,16 @@ class BoundDiarizationBackend(DiarizationBackend):
         return result
 
     def unload(self) -> None:
-        self._loaded = False
+        if self._state != "loaded":
+            return
+        self._state = "released"
         self._adapter.unload()
+
+    def _close(self) -> None:
+        try:
+            self.unload()
+        finally:
+            self._state = "closed"
 
 
 @contextmanager
@@ -287,7 +348,7 @@ def prepare_diarization_stage(
     ``cuda_identity`` is the private ``(cuda:N, digest)`` binding of the parent's GPU
     choice. It is active from before ``load`` until after ``unload`` and never leaves
     this process (no log, environment or argv). On exit a still-loaded adapter is
-    unloaded before the binding is lifted.
+    unloaded before the binding is lifted, and the yielded backend refuses to load again.
     """
     validate_stage_request(request, config=config, model_id=model_id, cuda_identity=cuda_identity)
     from utteran.devices import expect_cuda_identities
@@ -298,5 +359,4 @@ def prepare_diarization_stage(
         try:
             yield backend
         finally:
-            if backend.loaded:
-                backend.unload()
+            backend._close()
