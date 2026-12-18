@@ -1,0 +1,94 @@
+# Windows package dry run（開発用、タスクJ）
+
+正本: [指示書 10](https://github.com/zawa356/Utteran/blob/58e04bf80af34b5990bc64510c6179a644fa4307/docs/development/2026-12-18-nightly-extra/10-windows-package-dryrun.md)、[#15](https://github.com/zawa356/Utteran/issues/15)、[#105](https://github.com/zawa356/Utteran/issues/105)、[#132](https://github.com/zawa356/Utteran/pull/132)。
+
+`build.ps1` によるアプリ本体の installer EXE と portable ZIP の生成を、標準の GitHub-hosted
+Windows runner で再現し、生成物を検査する**開発用**の仕組みです。0.2.0 の正式バイナリを生成・公開した
+ことにはなりません。署名なし、Smart App Control／WDAC 未対応のままです。
+
+## 構成
+
+| ファイル | 役割 |
+|---|---|
+| `.github/workflows/windows-package-dryrun.yml` | windows-2022 の1 job。frontend 監査とビルド、固定 Rust、`build.ps1`、検査 |
+| `tools/release_dryrun/` | 生成物の検査（stdlib のみ）。値を含まない JSON report と固定 finding code を出す |
+| `tests/test_release_dryrun.py` | 合成データによる検査の回帰テストと workflow の静的検証 |
+
+`build.ps1`、`packaging/gui.spec`、`packaging/installer.iss`、license／notice ファイル、既存 workflow は
+変更していません。
+
+## 起動条件と権限
+
+- `pull_request` は上表の3ファイルが変わったときだけ起動します。既存の CI、Native、Native distribution とは独立です。
+- `workflow_dispatch` は入力なしです。GitHub は既定ブランチにある workflow だけを手動実行できるため、
+  main へ統合されるまでは PR からの起動だけが使えます。統合後は Actions 画面で対象ブランチを選んで実行します。
+- `permissions: contents: read` のみ。`pull_request_target`、secret、書き込み token、署名、attestation、
+  release、tag、push はありません。checkout は認証情報を残しません（`persist-credentials: false`）。
+- action はすべて固定 commit SHA。`timeout-minutes: 90`、PR ごとの concurrency で古い実行を取り消します。
+
+## ツールチェーンの出典
+
+| 道具 | 出典と固定方法 |
+|---|---|
+| Inno Setup 6 | runner image に同梱の `ISCC.exe`。workflow の `INNO_SETUP_VERSION` と完全一致、Authenticode 署名が Valid、署名者が `INNO_SETUP_SIGNER` と一致、`Languages\Japanese.isl` があることを確認してから PATH の先頭に置きます。一致しなければ `inno_setup_*` で停止します（BLOCKED）。外部からのダウンロードはしません |
+| Python | `astral-sh/setup-uv`（固定 SHA）で 3.12。`build.ps1` の `uv sync --locked --extra gui --extra build` |
+| PyInstaller | `uv.lock` の版。実際の venv の版を lock と照合 |
+| Rust | `native/rust-toolchain.toml` の 1.97.0。`build.ps1` は repo root から maturin を呼ぶため `RUSTUP_TOOLCHAIN` で固定し、`rustc --version` を照合 |
+| maturin | `build.ps1` の `maturin==1.16.0` |
+| Node／npm | 既存 `setup-frontend` action（`.nvmrc`、npm 固定、`npm ci`）。`npm run audit:prod` と `npm run build` を先に実行 |
+
+`build.ps1` は製品の対象である Windows PowerShell 5.1 から既定のパラメーター（`-SignCommand` なし）で起動します。
+
+## 検査内容（`tools/release_dryrun`）
+
+すべての検査を最後まで行い、問題ごとに固定コードを記録します。入力がない、読めない、形式が不明な場合は
+失敗です。
+
+- **版と出力名**: `pyproject.toml` の版、`dist/release` の4ファイル（installer、portable ZIP、各 `.sha256`）以外がないこと、名前、空でないこと
+- **sidecar**: `<64桁hex><2 spaces><name>\n` の形式と実ファイルの SHA-256 の一致
+- **PE**: GUI exe（両 staging）と native `.pyd` が x64、GUI exe と installer の VS_FIXEDFILEINFO（file／product）が `X.Y.Z.0`。Inno Setup 6 の loader は 32-bit のため installer は x86／x64 を許容し、x64 限定は `installer.iss` の `ArchitecturesAllowed` で確認
+- **staging inventory**: 両 staging の全ファイル数、合計サイズ、`相対パス\tサイズ\tSHA-256` 一覧の digest
+- **新UI／旧UI**: `_internal/utteran_gui/web-next/index.html` と `assets/*.js`、`_internal/utteran_gui/web/index.html`
+- **版メタデータ**: `_internal/utteran-<版>.dist-info/`
+- **safe-fs native**: `utteran_native_fs*.pyd` がちょうど1つ
+- **推論分離**: GUI bundle に `utteran`、`torch`、`faster_whisper`、`pyannote`、`ctranslate2`、`openvino`、`onnxruntime`、`whisper` などのディレクトリや推論 DLL がないこと。portable の `src/` は製品どおり core Python ソースを含みますが、そこにバイナリ（`.dll`、`.pyd`、モデル形式など）がないこと
+- **PyInstaller 分析結果**: `build/gui/Analysis-00.toc` と `build/portable/gui/Analysis-00.toc` を読み、推論 module がなく、`utteran_gui` と native 拡張が収集されていること
+- **portable ZIP**: 絶対パス、ドライブ名、`..`、バックスラッシュ区切り、symlink、暗号化、重複を拒否。CRC 検査、2 GiB 上限、staging と同一のファイル一覧と CRC、必須ファイル、`README.md` が `packaging/README.portable.md` と同一、`setup.ps1`・`uv.lock`・`src/**` などが repo と同一、`__pycache__`／`.pyc` がないこと
+- **installer.iss 収録規則**: `GuiDistDir` が `dist/staging/installer-gui`、`OutputDir`、`OutputBaseFilename`、`ArchitecturesAllowed`、`VersionInfoVersion`、`[Run]` がないこと、`[Files]` の各 Source が存在すること。収録予定のファイル数とサイズを記録
+- **source／toolchain**: 期待 commit と HEAD の一致、作業ツリーが clean、Python 3.11／3.12、PyInstaller・Rust・Node の版
+
+installer の中身の展開（固定の安全な extractor による読み取り）は未実施です。
+
+## NOT_RUN
+
+installer の install／uninstall、payload 展開、GUI 起動、新UI の実動作、native 推論、コード署名、
+SmartScreen・Smart App Control・WDAC、WebView2、実 GPU、Setup によるプロファイル取得。実利用者 PC への
+install は行いません。
+
+## privacy と artifact
+
+公開 repo の Actions artifact は誰でも見られる可能性があるため、exe、zip、生の build ログ、staging は
+upload しません。upload するのは `report.json`（7日保持）だけで、内容は repo 相対名、サイズ、digest、版、
+commit、固定 finding code に限ります。report に build root の絶対パスや Windows の絶対パスが入りそうな
+場合、検査ツールは report を書かずに止まります。実 binary の開発用 upload は、タスクI（artifact privacy
+検査）の成果と通知同梱の扱いが確立したあとで、別途オーナー承認を得てから検討します。
+
+## 0.2.0 公開までの順序（提案）
+
+1. #132 の Intel native 実機受入
+2. D（第三者通知）、I（artifact privacy）、J（本書）などの差分レビューと必要な統合
+3. 新UI既定化と 0.2.0 版番号の別承認
+4. release candidate commit の固定
+5. 同一 commit で dry run、verify、privacy、通知同梱を確認
+6. 署名なしの残制約の明記と実機受入（install／起動／uninstall、Setup、GPU）
+7. オーナー承認後に限り、実 release
+
+既存の履歴や古い draft `v0.0.1` には触れません。
+
+## 手動ビルドを置き換えるための残項目
+
+- 実機での install、初回起動、Setup、uninstall（データ保持の確認を含む）
+- installer payload の読み取り検査（固定の安全な extractor の選定）
+- 実 binary artifact の privacy gate（タスクI）と通知同梱（タスクD）との接続
+- 署名方針（現状は署名なし。`-SignCommand` の利用は別承認）
+- runner image の Inno Setup 版が上がったときの `INNO_SETUP_VERSION` 更新手順（版と署名を確認して1行更新）

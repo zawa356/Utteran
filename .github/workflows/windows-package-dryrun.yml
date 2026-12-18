@@ -1,0 +1,142 @@
+name: Windows package dry run
+
+# Task J (#15/#105/#132): reproduce build.ps1 (installer + portable ZIP) on a standard GitHub-hosted
+# Windows runner and verify the outputs. Development dry run only: unsigned, no release, no tag,
+# no write token, no secrets, and no exe/zip/log/staging upload. Only a short-lived, value-free
+# JSON report is kept. See docs/release/windows-package-dryrun.md.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - ".github/workflows/windows-package-dryrun.yml"
+      - "tools/release_dryrun/**"
+      - "tests/test_release_dryrun.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-package-dryrun-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # The runner image's preinstalled Inno Setup 6 compiler, accepted only at this exact version,
+  # with a valid Authenticode signature from this signer. Any other compiler stops the job.
+  INNO_SETUP_VERSION: "6.5.4"
+  INNO_SETUP_SIGNER: "Jordan Russell"
+  RUST_TOOLCHAIN: "1.97.0"
+  PYTHONUTF8: "1"
+
+jobs:
+  package:
+    name: Windows x64 installer and portable (dry run)
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Verify the pinned Inno Setup compiler
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "dryrun"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $iscc = @(
+            (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+            (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+          ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $iscc) { Write-Error "release-dryrun: inno_setup_unavailable"; exit 1 }
+          $version = "$((Get-Item -LiteralPath $iscc).VersionInfo.ProductVersion)".Trim()
+          $signature = Get-AuthenticodeSignature -LiteralPath $iscc
+          $signer = if ($signature.SignerCertificate) {
+            $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+          } else { "" }
+          $sha256 = (Get-FileHash -LiteralPath $iscc -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Inno Setup compiler: version=$version signature=$($signature.Status) signer=$signer sha256=$sha256"
+          $failed = @()
+          if ($version -ne $env:INNO_SETUP_VERSION) { $failed += "inno_setup_version_mismatch" }
+          if ("$($signature.Status)" -ne "Valid") { $failed += "inno_setup_signature_invalid" }
+          if ($signer -ne $env:INNO_SETUP_SIGNER) { $failed += "inno_setup_signer_mismatch" }
+          if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $iscc) "Languages\Japanese.isl"))) {
+            $failed += "inno_setup_language_missing"
+          }
+          if ($failed) { Write-Error "release-dryrun: $($failed -join ', ')"; exit 1 }
+          @{ iscc_version = $version; iscc_sha256 = $sha256; iscc_signature_status = "$($signature.Status)"; iscc_signer = $signer } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out "iscc.json") -Encoding utf8
+          # build.ps1 prefers ISCC.exe on PATH, so this verified compiler is the one it uses.
+          Split-Path $iscc | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - uses: ./.github/actions/setup-frontend
+
+      - name: Audit and build the new UI bundle (same commands as CI)
+        working-directory: frontend
+        run: |
+          npm run audit:prod
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath ..\src\utteran_gui\web-next\index.html -PathType Leaf)) {
+            Write-Error "release-dryrun: next_ui_missing"; exit 1
+          }
+
+      - name: Install the pinned Rust toolchain (native/rust-toolchain.toml)
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # build.ps1 runs maturin from the repository root, outside native\'s toolchain file.
+          "RUSTUP_TOOLCHAIN=$env:RUST_TOOLCHAIN" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Require an unmodified checkout of the expected commit
+        run: |
+          $head = git rev-parse HEAD
+          if ($head -ne $env:EXPECTED_COMMIT) { Write-Error "release-dryrun: source_commit_mismatch"; exit 1 }
+          $dirty = git status --porcelain
+          if ($dirty) { Write-Error "release-dryrun: source_tree_dirty"; exit 1 }
+          rustc --version
+
+      - name: Run build.ps1 with Windows PowerShell 5.1 (unsigned, default parameters)
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Error "release-dryrun: build_script_failed (exit $LASTEXITCODE)"; exit 1 }
+
+      - name: Collect toolchain and source facts
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "dryrun"
+          $python = ".venvs\win-gui-build\Scripts\python.exe"
+          $facts = Get-Content -LiteralPath (Join-Path $out "iscc.json") -Raw | ConvertFrom-Json -AsHashtable
+          $facts.source_commit = "$(git rev-parse HEAD)".Trim()
+          $facts.source_dirty = [bool](git status --porcelain)
+          $facts.python_version = "$(& $python -c "import platform; print(platform.python_version())")".Trim()
+          $facts.pyinstaller_version = "$(& $python -m PyInstaller --version)".Trim()
+          $facts.rustc_version = "$(rustc --version)".Trim()
+          $facts.node_version = "$(node --version)".Trim()
+          $facts | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out "facts.json") -Encoding utf8
+
+      - name: Verify installer, portable ZIP and staging
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "dryrun"
+          uv run --no-project python -m tools.release_dryrun --root . `
+            --facts (Join-Path $out "facts.json") --expected-commit $env:EXPECTED_COMMIT `
+            --report (Join-Path $out "report.json") --summary $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload the redacted report (no binaries, logs or staging)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-package-dryrun-report
+          path: ${{ runner.temp }}/dryrun/report.json
+          retention-days: 7
+          if-no-files-found: ignore
