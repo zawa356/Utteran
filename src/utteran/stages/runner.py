@@ -135,17 +135,25 @@ def _run(
     return payload.model_dump(mode="json")
 
 
-def _reclaim_own_session() -> None:
-    if sys.platform == "win32" or os.getsid(0) != os.getpid():
-        return  # only the session leader the launcher created may do this
+def _reclaim_own_group() -> None:
+    """Best effort only: SIGKILL the stage group this child leads (POSIX).
+
+    The launcher starts the child as the leader of a new process group inside the
+    launcher's session (utteran.stages.launcher). Nothing here is exit evidence: a child
+    that holds the GIL in native code never gets here, which is why the outer owner
+    proves the session instead (utteran_gui.processes.end_posix_session).
+    """
+    if sys.platform == "win32":
+        return
+    if os.getpgid(0) != os.getpid() or os.getsid(0) == os.getpid():
+        return  # only the group leader the launcher created may do this
     import signal
 
-    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
     with suppress(OSError):
-        getattr(os, "killpg")(0, sigkill)  # noqa: B009
+        os.killpg(0, signal.SIGKILL)
 
 
-def serve(source: BinaryIO, output: BinaryIO) -> int:
+def serve(source: BinaryIO, output: BinaryIO, *, reclaim_group: bool = False) -> int:
     lock = threading.RLock()
     sequence = 0
     terminal = False
@@ -192,10 +200,14 @@ def serve(source: BinaryIO, output: BinaryIO) -> int:
                 if terminal:
                     return
             # EOF before a terminal record: the launcher is gone (it closes the pipe only
-            # after our exit or right before it kills us). Take our own POSIX session down,
+            # after our exit or right before it kills us). Take our own POSIX group down,
             # descendants included; on Windows the launcher's kill-on-close job does it.
-            if isinstance(exc, ProtocolError) and exc.code is WorkerErrorCode.UNEXPECTED_EOF:
-                _reclaim_own_session()
+            if (
+                reclaim_group
+                and isinstance(exc, ProtocolError)
+                and exc.code is WorkerErrorCode.UNEXPECTED_EOF
+            ):
+                _reclaim_own_group()
             control_error.append(
                 exc.code if isinstance(exc, ProtocolError) else WorkerErrorCode.MALFORMED_MESSAGE
             )
@@ -244,7 +256,7 @@ def main() -> int:
     source = os.fdopen(protocol_in, "rb")
     with os.fdopen(protocol_fd, "wb", buffering=0) as output:
         try:
-            return serve(source, output)
+            return serve(source, output, reclaim_group=True)
         except (BrokenPipeError, OSError, ValidationError):
             return 1
 

@@ -56,6 +56,7 @@ from utteran_gui.processes import (
     DescendantExitUnconfirmed,
     ProcessSupervisor,
     build_popen_kwargs,
+    end_posix_session,
     kill_process_tree,
     linux_group_contains_only_zombies,
 )
@@ -248,9 +249,16 @@ def verify_result(request: WorkerRequest, event: WorkerCompleted) -> None:
 
 
 class WorkerClient:
-    def __init__(self, repo_root: Path, venv_root: Path | None = None) -> None:
+    def __init__(
+        self, repo_root: Path, venv_root: Path | None = None, *, prove_session: bool = False
+    ) -> None:
         self.adapter = CliAdapter(repo_root, venv_root)
         self._lock = threading.Lock()
+        # D1-B preparation, off by default (no product caller sets it): on POSIX also
+        # stop and prove the worker's whole session, which contains a stage child the
+        # worker started in its own process group (utteran.stages.launcher). The stage
+        # gate in launcher.run_stage stays closed until an owner-approved integration.
+        self.prove_session = prove_session
 
     def command(self, profile: str) -> list[str]:
         if profile not in PROFILE_NAMES:
@@ -573,7 +581,7 @@ class WorkerClient:
             return state.terminal
         finally:
             stopped.set()
-            self._cleanup(supervisor, process, readers, diagnostic)
+            self._cleanup(supervisor, process, readers, diagnostic, self.prove_session)
             diagnostic.stderr_read_failed = stderr_failed.is_set()
 
     @staticmethod
@@ -582,6 +590,7 @@ class WorkerClient:
         process: subprocess.Popen[str] | None,
         readers: list[threading.Thread],
         diagnostic: _AttemptDiagnostic,
+        prove_session: bool = False,
     ) -> None:
         forced = False
         group_gone = False
@@ -596,6 +605,15 @@ class WorkerClient:
                 group_gone = _end_posix_group(process)
             except Exception:
                 diagnostic.cleanup_failed("worker_tree_cleanup")
+            # The group proof does not cover another process group in the worker's
+            # session (a stage child). Without a session proof that is unproven.
+            if prove_session and sys.platform != "win32":
+                try:
+                    session_gone = end_posix_session(process.pid)
+                except Exception:
+                    session_gone = False
+                if not session_gone:
+                    diagnostic.cleanup_failed("session_exit_unproven", descendants=True)
         try:
             # Windows ends the job (and waits until it is empty) before pipe
             # teardown, including descendants that outlive the worker.

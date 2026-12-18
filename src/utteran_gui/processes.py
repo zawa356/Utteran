@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
@@ -242,6 +243,136 @@ def linux_group_contains_only_zombies(pgid: int) -> bool:
         if int(group) == pgid and state not in {"Z", "X"}:
             return False
     return True
+
+
+@dataclass(frozen=True)
+class _ProcStat:
+    pid: int
+    ppid: int
+    session: int
+    state: str
+    start_time: int  # clock ticks since boot; tells a reused PID from the original
+
+
+def _proc_stat(pid: int) -> _ProcStat | None:
+    """Linux ``/proc/<pid>/stat``; ``None`` once the process is gone, OSError if unreadable."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    # comm can contain spaces and parentheses; the fixed fields follow the final ')'.
+    fields = text.rsplit(")", 1)[1].split()
+    try:
+        return _ProcStat(pid, int(fields[1]), int(fields[3]), fields[0], int(fields[19]))
+    except (IndexError, ValueError):
+        raise OSError("unparseable /proc stat") from None
+
+
+def _proc_table() -> list[_ProcStat]:
+    table = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdecimal() and (stat := _proc_stat(int(entry.name))) is not None:
+            table.append(stat)
+    return table
+
+
+def _proc_hides_processes() -> bool:
+    """``hidepid=2|invisible|4|ptraceable`` hides other users' processes: no full view."""
+    for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+        before, _, after = line.partition(" - ")
+        if before.split()[4:5] == ["/proc"] and after.split()[:1] == ["proc"]:
+            options = after.split()[2].split(",") if len(after.split()) > 2 else []
+            if any(
+                option.startswith("hidepid=") and option[8:] not in {"0", "off", "1", "noaccess"}
+                for option in options
+            ):
+                return True
+    return False
+
+
+def _kill_observed(seen: _ProcStat) -> bool:
+    """SIGKILL exactly the process that was observed, never a later holder of its PID.
+
+    The pidfd pins one process. The re-read after opening it shows the same process
+    (same start time) only while that process lives, and a PID cannot be reused while
+    it lives. A different start time means the observed process is already gone.
+    """
+    if sys.platform != "linux":
+        return False
+    try:
+        descriptor = os.pidfd_open(seen.pid)
+    except ProcessLookupError:
+        return True  # gone
+    except OSError:
+        return False
+    try:
+        current = _proc_stat(seen.pid)
+        if current is None or current.start_time != seen.start_time or current.state in "ZX":
+            return True
+        try:
+            signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False  # e.g. a setuid member we may not signal
+        return True
+    finally:
+        os.close(descriptor)
+
+
+def end_posix_session(leader: int, *, timeout: float = 5.0) -> bool:
+    """Stop every live member of the POSIX session ``leader`` and prove that none is left.
+
+    The session is the containment boundary of a supervised child started with
+    ``start_new_session`` (B3 worker): every process it starts stays in that session
+    unless it calls ``setsid()``, whatever process group it moves to and whether or not
+    its parent is still alive (an orphan keeps its session). The session ID stays
+    reserved while any member lives, so "no live member" cannot be faked by PID reuse.
+    The boundary exists before the child runs any code: there is no registration step a
+    descendant could race.
+
+    A live process outside the session whose parent chain reaches a member (a
+    ``setsid()`` escape while its parent lives) is stopped too and makes the result
+    unproven. Returns ``True`` only when a full scan shows no live member and no escape
+    was seen. Everything else is ``False`` (no proof), including non-Linux POSIX, no
+    pidfd, an unreadable or hiding ``/proc``, a member that may not be signalled, the
+    caller's own session, and the timeout. Zombies are exited processes, not members.
+    """
+    if sys.platform != "linux":
+        return False
+    if leader <= 1 or not hasattr(os, "pidfd_open"):
+        return False
+    try:
+        if os.getsid(0) == leader or _proc_hides_processes():
+            return False
+    except OSError:
+        return False
+    escaped = False
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            table = _proc_table()
+        except OSError:
+            return False  # e.g. hidepid=1: no proof
+        live = {item.pid: item for item in table if item.state not in "ZX"}
+        targets = {pid: item for pid, item in live.items() if item.session == leader}
+        children: dict[int, list[_ProcStat]] = {}
+        for item in live.values():
+            children.setdefault(item.ppid, []).append(item)
+        frontier = list(targets)
+        while frontier:
+            for child in children.get(frontier.pop(), []):
+                if child.pid not in targets:
+                    escaped = True
+                    targets[child.pid] = child
+                    frontier.append(child.pid)
+        if not targets:
+            return not escaped
+        if os.getpid() in targets or not all(_kill_observed(item) for item in targets.values()):
+            return False
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
 
 
 def kill_orphaned_process_group(process: subprocess.Popen[str]) -> bool:

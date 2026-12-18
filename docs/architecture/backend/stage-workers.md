@@ -36,7 +36,7 @@ uv run python tools/d0_baseline.py --input tests/fixtures/benchmark/japanese_ref
 - `utteran.stages.launcher.run_stage`（親）: 明示interpreterと親所有のwork root（cwd）で起動、環境変数はallowlist
   （UTTERAN_*・token類なし）。stage tree（子と孫）の所有: Windowsは子ごとのkill-on-close Job Object（request送信前に割当、
   親が死ねばOSがtreeを終了、終了後は`ActiveProcesses==0`で証明。外側のJob Objectにnest）。POSIXは新session（launcherが
-  group全体を停止・証明）、親が死んだら子がrequest pipeのEOFで自分のgroupをSIGKILLする。外側B3の`worker_client`は
+  group全体を停止・証明。D1-B Cで「launcherのsession内の新group」に変更、[d1b-supervision-integration.md](d1b-supervision-integration.md)）、親が死んだら子がrequest pipeのEOFで自分のgroupをSIGKILLする。外側B3の`worker_client`は
   POSIX stage sessionの終了を自分では証明できないため、`run_stage` はB3 profile worker内（`UTTERAN_PROFILE`あり）では
   実行を拒否する（D1-Bで証明へ組み込むまでのgate）。成功条件は
   順序・ID一致かつloading→running→unloading→unloaded後のcompleted、backend/model/device一致、exit 0、protocol EOF、POSIX group残存なし、入力digest不変、payload検証の全部。exit codeだけでは

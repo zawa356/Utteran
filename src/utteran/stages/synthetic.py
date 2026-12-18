@@ -4,7 +4,8 @@ They read the real WAV header (so time bases are real) but produce fixed labelle
 and turns; results always report backend ``synthetic`` and can never pass for product
 inference. The stage runner exposes them only when the launcher set
 ``UTTERAN_STAGE_SYNTHETIC=1``. The model ID selects a behaviour used by the abnormal-path
-tests (crash, hang, invalid result, stray output, OOM, descendant process).
+tests (crash, hang, invalid result, stray output, OOM, descendant process, and a child
+that holds the GIL in native code so that none of its Python threads can run).
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 import wave
 from pathlib import Path
@@ -46,6 +48,7 @@ MODELS = frozenset(
         "synthetic-stubborn",
         "synthetic-descendant",
         "synthetic-leak",
+        "synthetic-native-gil",
     }
 )
 
@@ -53,6 +56,31 @@ MODELS = frozenset(
 def _duration(audio_path: Path) -> float:
     with wave.open(str(audio_path), "rb") as wav:
         return wav.getnframes() / wav.getframerate()
+
+
+def _hold_gil_in_native_code() -> None:
+    """Block in a C call that keeps the GIL (``ctypes.PyDLL`` never releases it).
+
+    No Python thread of this process (the stage control thread included) runs again,
+    the same as a native inference call that never returns to Python. Only the OS can
+    stop the process.
+    """
+    import ctypes
+
+    while True:
+        if sys.platform == "win32":
+            ctypes.PyDLL("kernel32").Sleep(0xFFFFFFFF)  # INFINITE
+        else:
+            ctypes.PyDLL(None).pause()
+
+
+def _heartbeat() -> None:
+    """Advances while Python threads can run; a frozen value shows the GIL is held."""
+    beat = 0
+    while True:
+        beat += 1
+        Path("heartbeat").write_text(str(beat), encoding="ascii")
+        time.sleep(0.02)
 
 
 def _behave(model: str, cancel: CancelToken | None) -> None:
@@ -73,8 +101,9 @@ def _behave(model: str, cancel: CancelToken | None) -> None:
         "synthetic-stubborn",
         "synthetic-descendant",
         "synthetic-leak",
+        "synthetic-native-gil",
     }:
-        if model in {"synthetic-descendant", "synthetic-leak"}:
+        if model in {"synthetic-descendant", "synthetic-leak", "synthetic-native-gil"}:
             child = subprocess.Popen(
                 [sys.executable, "-c", "import time; time.sleep(120)"],
                 stdin=subprocess.DEVNULL,
@@ -86,6 +115,11 @@ def _behave(model: str, cancel: CancelToken | None) -> None:
             Path("descendant.pid").write_text(str(child.pid), encoding="ascii")
         if model == "synthetic-leak":
             return  # completes normally but leaves a live descendant behind
+        if model == "synthetic-native-gil":
+            threading.Thread(target=_heartbeat, daemon=True).start()
+            time.sleep(0.2)  # let the heartbeat show that Python threads ran
+            Path("native.started").write_text("1", encoding="ascii")
+            _hold_gil_in_native_code()
         while True:
             if model == "synthetic-hang" and cancel is not None:
                 cancel.raise_if_cancelled()
