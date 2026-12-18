@@ -472,5 +472,6 @@ def test_workflow_runs_the_real_build_script_and_the_checker() -> None:
     assert "npm run build" in text
     assert "git status --porcelain" in text
     # The pinned compiler is verified before use; an unknown or unsigned one stops the job.
-    assert re.search(r'INNO_SETUP_VERSION: "6\.\d+\.\d+"', text)
+    assert re.search(r'INNO_SETUP_ISCC_SHA256: "[0-9a-f]{64}"', text)
+    assert "inno_setup_digest_mismatch" in text
     assert "Get-AuthenticodeSignature" in text

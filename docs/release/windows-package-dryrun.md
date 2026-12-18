@@ -30,7 +30,7 @@ Windows runner で再現し、生成物を検査する**開発用**の仕組み�
 
 | 道具 | 出典と固定方法 |
 |---|---|
-| Inno Setup 6 | runner image に同梱の `ISCC.exe`。workflow の `INNO_SETUP_VERSION` と完全一致、Authenticode 署名が Valid、署名者が `INNO_SETUP_SIGNER` と一致、`Languages\Japanese.isl` があることを確認してから PATH の先頭に置きます。一致しなければ `inno_setup_*` で停止します（BLOCKED）。外部からのダウンロードはしません |
+| Inno Setup 6 | runner image に同梱の `ISCC.exe`。SHA-256 が workflow の `INNO_SETUP_ISCC_SHA256` と完全一致、Authenticode 署名が Valid、署名者が `INNO_SETUP_SIGNER`（初回実行で観測した `Pyrsys B.V.`）と一致、版が 6.x.y（ISCC.exe の版情報、なければ導入済み製品の登録値）、`Languages\Japanese.isl` があることを確認してから PATH の先頭に置きます。いずれかが外れると `inno_setup_*` で停止します（BLOCKED）。外部からのダウンロードはしません |
 | Python | `astral-sh/setup-uv`（固定 SHA）で 3.12。`build.ps1` の `uv sync --locked --extra gui --extra build` |
 | PyInstaller | `uv.lock` の版。実際の venv の版を lock と照合 |
 | Rust | `native/rust-toolchain.toml` の 1.97.0。`build.ps1` は repo root から maturin を呼ぶため `RUSTUP_TOOLCHAIN` で固定し、`rustc --version` を照合 |
@@ -91,4 +91,4 @@ commit、固定 finding code に限ります。report に build root の絶対�
 - installer payload の読み取り検査（固定の安全な extractor の選定）
 - 実 binary artifact の privacy gate（タスクI）と通知同梱（タスクD）との接続
 - 署名方針（現状は署名なし。`-SignCommand` の利用は別承認）
-- runner image の Inno Setup 版が上がったときの `INNO_SETUP_VERSION` 更新手順（版と署名を確認して1行更新）
+- runner image の Inno Setup が更新されたときの `INNO_SETUP_ISCC_SHA256` 更新（停止時のログで版と署名者を確認してから更新）

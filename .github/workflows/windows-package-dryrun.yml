@@ -21,10 +21,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The runner image's preinstalled Inno Setup 6 compiler, accepted only at this exact version,
-  # with a valid Authenticode signature from this signer. Any other compiler stops the job.
-  INNO_SETUP_VERSION: "6.5.4"
-  INNO_SETUP_SIGNER: "Jordan Russell"
+  # The runner image's preinstalled Inno Setup 6 compiler, accepted only as this exact ISCC.exe
+  # (SHA-256) with a valid Authenticode signature from this signer. Any other compiler stops the
+  # job; after a runner image update, check version and signer, then update both lines.
+  INNO_SETUP_ISCC_SHA256: "eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb"
+  INNO_SETUP_SIGNER: "Pyrsys B.V."
   RUST_TOOLCHAIN: "1.97.0"
   PYTHONUTF8: "1"
 
@@ -53,7 +54,16 @@ jobs:
             (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
           ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
           if (-not $iscc) { Write-Error "release-dryrun: inno_setup_unavailable"; exit 1 }
-          $version = "$((Get-Item -LiteralPath $iscc).VersionInfo.ProductVersion)".Trim()
+          # ISCC.exe's own version resource may read 0.0.0.0; the installed product records it.
+          $version = "$((Get-Item -LiteralPath $iscc).VersionInfo.FileVersion)".Trim()
+          if ($version -notmatch '^6\.\d+\.\d+$') {
+            $version = @(
+              "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1",
+              "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1"
+            ) | ForEach-Object { (Get-ItemProperty -LiteralPath $_ -ErrorAction SilentlyContinue).DisplayVersion } |
+              Where-Object { $_ } | Select-Object -First 1
+            $version = "$version".Trim()
+          }
           $signature = Get-AuthenticodeSignature -LiteralPath $iscc
           $signer = if ($signature.SignerCertificate) {
             $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
@@ -61,7 +71,8 @@ jobs:
           $sha256 = (Get-FileHash -LiteralPath $iscc -Algorithm SHA256).Hash.ToLowerInvariant()
           Write-Host "Inno Setup compiler: version=$version signature=$($signature.Status) signer=$signer sha256=$sha256"
           $failed = @()
-          if ($version -ne $env:INNO_SETUP_VERSION) { $failed += "inno_setup_version_mismatch" }
+          if ($sha256 -ne $env:INNO_SETUP_ISCC_SHA256) { $failed += "inno_setup_digest_mismatch" }
+          if ($version -notmatch '^6\.\d+\.\d+$') { $failed += "inno_setup_version_unknown" }
           if ("$($signature.Status)" -ne "Valid") { $failed += "inno_setup_signature_invalid" }
           if ($signer -ne $env:INNO_SETUP_SIGNER) { $failed += "inno_setup_signer_mismatch" }
           if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $iscc) "Languages\Japanese.isl"))) {
