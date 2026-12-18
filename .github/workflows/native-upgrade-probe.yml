@@ -1,0 +1,116 @@
+name: Native upgrade research (whisper.cpp v1.9.6)
+
+# Task G (#14 / #8 / #112): research only. Rebuilds the fixed whisper.cpp update
+# candidate with Utteran's existing patches and checks it like the native-dist build.
+# It never packs, publishes or attests anything, never changes the product pin or the
+# fixed catalog, and uploads only the anonymized evidence JSON (no exe, DLL, model,
+# audio, transcript or raw log). Runs only for this research's own files.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - ".github/workflows/native-upgrade-probe.yml"
+      - "tools/research/native_upgrade/**"
+      - "tests/test_research_native_upgrade.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-upgrade-probe-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  # Same pins as native-dist.yml (LunarG digest; ggerganov/whisper.cpp fixed revision, LFS sha256).
+  VULKAN_SDK_VERSION: "1.4.341.1"
+  VULKAN_SDK_SHA256: "bcf2d75aa9556889ab974858666e20b3655b6055a0db704ccb47279ff33b5bfe"
+  SMOKE_MODEL_URL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny-q5_1.bin"
+  SMOKE_MODEL_SHA256: "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
+
+jobs:
+  probe:
+    name: Windows x64 ${{ matrix.variant }} (research)
+    runs-on: windows-2022
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        # CPU and Vulkan first; OpenVINO variants compile/help only.
+        variant: [cpu, vulkan, openvino, openvino_vulkan]
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install the locked build environment
+        run: uv sync --locked --extra whisper-cpp
+      - name: Install the locked OpenVINO package
+        if: contains(matrix.variant, 'openvino')
+        run: |
+          $version = uv run --no-sync python -c "import tomllib; d = tomllib.load(open('uv.lock', 'rb')); print(next(p['version'] for p in d['package'] if p['name'] == 'openvino'))"
+          if ($LASTEXITCODE -ne 0 -or -not $version) { throw "openvino version not found in uv.lock" }
+          Write-Host "openvino==$version (uv.lock)"
+          uv pip install "openvino==$version"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install the pinned Vulkan SDK
+        if: contains(matrix.variant, 'vulkan')
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "vulkansdk.exe"
+          curl.exe -fsSL --retry 3 -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:VULKAN_SDK_SHA256) { throw "Vulkan SDK SHA-256 mismatch: $hash" }
+          $root = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+          $process = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @(
+            "--root", $root, "--accept-licenses", "--default-answer", "--confirm-command", "install")
+          if ($process.ExitCode -ne 0) { throw "Vulkan SDK installer exit $($process.ExitCode)" }
+          if (-not (Test-Path "$root\Bin\glslc.exe")) { throw "glslc missing after install" }
+          "VULKAN_SDK=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$root\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Fetch the fixed CPU smoke model
+        if: matrix.variant == 'cpu'
+        run: |
+          $model = Join-Path $env:RUNNER_TEMP "smoke-model.bin"
+          curl.exe -fsSL --retry 3 -o $model $env:SMOKE_MODEL_URL
+          if ($LASTEXITCODE -ne 0) { throw "model download failed" }
+          $hash = (Get-FileHash $model -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:SMOKE_MODEL_SHA256) { throw "smoke model SHA-256 mismatch: $hash" }
+      - name: Research run (source, patches, build, PE/clean-PATH checks, CPU smoke)
+        timeout-minutes: 85
+        run: |
+          # Short work root: ggml's nested Vulkan shader build is close to MSVC's path limit.
+          $cmd = @("run", "--variant", "${{ matrix.variant }}", "--work-root", "C:\nu",
+                   "--evidence", "research-evidence\evidence-${{ matrix.variant }}.json")
+          if ("${{ matrix.variant }}" -eq "cpu") {
+            $cmd += @("--model", (Join-Path $env:RUNNER_TEMP "smoke-model.bin"),
+                      "--audio", "tests\fixtures\benchmark\japanese_reference.wav")
+          }
+          if ("${{ matrix.variant }}".Contains("vulkan")) {
+            # User machines get the Vulkan loader from the GPU driver; the runner has no GPU.
+            if (-not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) {
+              $loader = Get-ChildItem -Path $env:VULKAN_SDK -Recurse -Filter vulkan-1.dll | Select-Object -First 1
+              if (-not $loader) { throw "no Vulkan loader on the runner" }
+              $cmd += @("--runtime-dir", $loader.DirectoryName)
+            }
+          }
+          uv run --no-sync python tools/research/native_upgrade/runner.py @cmd
+          $code = $LASTEXITCODE
+          Get-Content "research-evidence\evidence-${{ matrix.variant }}.json"
+          exit $code
+      - name: Upload the anonymized evidence (no binaries)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-upgrade-evidence-${{ matrix.variant }}
+          path: research-evidence/
+          retention-days: 7
+          if-no-files-found: ignore
