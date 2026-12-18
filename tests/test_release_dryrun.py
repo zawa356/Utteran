@@ -284,7 +284,7 @@ def test_next_ui_index_without_built_assets_fails(build: tuple[Path, dict]) -> N
 
 def test_unsafe_zip_entries_are_rejected(build: tuple[Path, dict]) -> None:
     root, facts = build
-    rezip(root, extra={"src\\utteran\\win.py": b"x"})
+    rezip(root, extra={"src\\..\\escape.txt": b"x"})
     assert "zip_unsafe_entry" in codes(verify(root, facts, COMMIT))
     rezip(root, extra={"../escape.txt": b"x"})
     assert "zip_unsafe_entry" in codes(verify(root, facts, COMMIT))
@@ -295,6 +295,36 @@ def test_unsafe_zip_entries_are_rejected(build: tuple[Path, dict]) -> None:
         handle.writestr(symlink, "target")
     sidecar(archive)
     assert "zip_unsafe_entry" in codes(verify(root, facts, COMMIT))
+
+
+def backslash_zip(root: Path, change: str | None = None) -> None:
+    """Rewrite the portable ZIP the way Windows PowerShell 5.1 Compress-Archive does."""
+    archive = root / "dist" / "release" / f"utteran-portable-{VERSION}.zip"
+    with zipfile.ZipFile(archive) as handle:
+        members = [(info, handle.read(info)) for info in handle.infolist()]
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
+        for info, data in members:
+            if info.filename.replace("\\", "/") == change:
+                data += b"changed"
+            handle.writestr(info.filename.replace("/", "\\"), data)
+    sidecar(archive)
+
+
+def test_backslash_separators_fail_but_other_zip_checks_still_run(
+    build: tuple[Path, dict],
+) -> None:
+    root, facts = build
+    backslash_zip(root)
+    report = verify(root, facts, COMMIT)
+    assert codes(report) == {"zip_backslash_separator"}
+    zip_summary = report["artifacts"]["portable"]["zip"]
+    assert zip_summary["backslash_entries"] > 10
+    backslash_zip(root, change="icon/utteran.ico")
+    assert codes(verify(root, facts, COMMIT)) == {
+        "zip_backslash_separator",
+        "zip_content_mismatch",
+        "zip_source_mismatch",
+    }
 
 
 def test_zip_must_match_staging_and_repository_sources(build: tuple[Path, dict]) -> None:

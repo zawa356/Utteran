@@ -495,20 +495,34 @@ def check_portable_zip(
         seen: set[str] = set()
         entries: dict[str, zipfile.ZipInfo] = {}
         unsafe = 0
+        backslash = 0
         for info in infos:
             raw = info.orig_filename
-            if _zip_name_unsafe(raw, info):
+            name = raw.replace("\\", "/")
+            if _zip_name_unsafe(name, info):
                 unsafe += 1
-                result.fail("zip_unsafe_entry", f"{subject}:{raw.replace(chr(92), '/')[:120]}")
+                result.fail("zip_unsafe_entry", f"{subject}:{name[:120]}")
                 continue
-            if raw in seen:
-                result.fail("zip_duplicate_entry", f"{subject}:{raw[:120]}")
+            if name != raw:
+                # Windows PowerShell 5.1 Compress-Archive writes "\" separators. Such an
+                # archive is a FAIL, but the remaining checks still run on the "/" form so
+                # one report shows every other difference too.
+                backslash += 1
+            if name in seen:
+                result.fail("zip_duplicate_entry", f"{subject}:{name[:120]}")
                 continue
-            seen.add(raw)
-            if not raw.endswith("/"):
-                entries[raw] = info
+            seen.add(name)
+            if not name.endswith("/"):
+                entries[name] = info
+        if backslash:
+            result.fail("zip_backslash_separator", f"{subject}:{backslash}")
         total = sum(info.file_size for info in infos)
-        summary: dict[str, Any] = {"entries": len(infos), "files": len(entries), "bytes": total}
+        summary: dict[str, Any] = {
+            "entries": len(infos),
+            "files": len(entries),
+            "bytes": total,
+            "backslash_entries": backslash,
+        }
         if total > MAX_ZIP_UNCOMPRESSED:
             result.fail("zip_too_large", subject)
             return summary
@@ -550,7 +564,7 @@ def check_portable_zip(
                 if name not in PORTABLE_REQUIRED:
                     result.fail("zip_missing_entry", f"{subject}:{name}")
                 continue
-            if not local.is_file() or archive.read(name) != local.read_bytes():
+            if not local.is_file() or archive.read(entries[name]) != local.read_bytes():
                 result.fail("zip_source_mismatch", f"{subject}:{name}")
         summary["source_files"] = len(expected_sources)
         return summary

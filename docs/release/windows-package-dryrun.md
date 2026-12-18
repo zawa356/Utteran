@@ -53,7 +53,7 @@ Windows runner で再現し、生成物を検査する**開発用**の仕組み�
 - **safe-fs native**: `utteran_native_fs*.pyd` がちょうど1つ
 - **推論分離**: GUI bundle に `utteran`、`torch`、`faster_whisper`、`pyannote`、`ctranslate2`、`openvino`、`onnxruntime`、`whisper` などのディレクトリや推論 DLL がないこと。portable の `src/` は製品どおり core Python ソースを含みますが、そこにバイナリ（`.dll`、`.pyd`、モデル形式など）がないこと
 - **PyInstaller 分析結果**: `build/gui/Analysis-00.toc` と `build/portable/gui/Analysis-00.toc` を読み、推論 module がなく、`utteran_gui` と native 拡張が収集されていること
-- **portable ZIP**: 絶対パス、ドライブ名、`..`、バックスラッシュ区切り、symlink、暗号化、重複を拒否。CRC 検査、2 GiB 上限、staging と同一のファイル一覧と CRC、必須ファイル、`README.md` が `packaging/README.portable.md` と同一、`setup.ps1`・`uv.lock`・`src/**` などが repo と同一、`__pycache__`／`.pyc` がないこと
+- **portable ZIP**: 絶対パス、ドライブ名、`..`、symlink、暗号化、重複を拒否（`zip_unsafe_entry`）。バックスラッシュ区切りは `zip_backslash_separator` で失敗にしたうえで、`/` に置き換えた名前で残りの検査を続けます。CRC 検査、2 GiB 上限、staging と同一のファイル一覧と CRC、必須ファイル、`README.md` が `packaging/README.portable.md` と同一、`setup.ps1`・`uv.lock`・`src/**` などが repo と同一、`__pycache__`／`.pyc` がないこと
 - **installer.iss 収録規則**: `GuiDistDir` が `dist/staging/installer-gui`、`OutputDir`、`OutputBaseFilename`、`ArchitecturesAllowed`、`VersionInfoVersion`、`[Run]` がないこと、`[Files]` の各 Source が存在すること。収録予定のファイル数とサイズを記録
 - **source／toolchain**: 期待 commit と HEAD の一致、作業ツリーが clean、Python 3.11／3.12、PyInstaller・Rust・Node の版
 
@@ -84,6 +84,20 @@ commit、固定 finding code に限ります。report に build root の絶対�
 7. オーナー承認後に限り、実 release
 
 既存の履歴や古い draft `v0.0.1` には触れません。
+
+## 既知の指摘: portable ZIP のバックスラッシュ区切り
+
+初回の実 build（PR #136 の dry run）で、`build.ps1` が作る portable ZIP の、サブディレクトリ内の全エントリ名が
+`icon\utteran.ico` のようにバックスラッシュ区切りでした。`build.ps1` は Windows PowerShell 5.1 で動き、その
+`Compress-Archive`（Microsoft.PowerShell.Archive 1.0.1.0）は区切りに `\` を書きます。ZIP 仕様（APPNOTE 4.4.17）は
+`/` を求めており、Windows の Explorer や Python の `zipfile` では読めても、ほかの展開ツールではフォルダにならず
+`\` を含む1つのファイル名として展開されることがあります。
+
+- 再現: `windows-2022` で `powershell.exe -File .\build.ps1` を実行し、ZIP の central directory のファイル名を
+  正規化せずに読む（Python なら `ZipInfo.orig_filename`）
+- 修正案（このタスクでは `build.ps1` を変更しません）: `Compress-Archive` をやめ、`System.IO.Compression.ZipFile`
+  ／`ZipArchive` でエントリ名を `/` 区切りにして書く。または ZIP 作成だけ PowerShell 7 で行う（同梱の新しい Archive module は `/` を書くとされますが、採用前にこの dry run で確認）
+- 修正後は、この dry run の `zip_backslash_separator` が消えることで確認できます
 
 ## 手動ビルドを置き換えるための残項目
 
