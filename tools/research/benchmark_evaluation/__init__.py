@@ -15,3 +15,5 @@ QUALITY_SCHEMA = "utteran.research.benchmark_evaluation.quality/1"
 RUN_SCHEMA = "utteran.research.benchmark_evaluation.run/1"
 REPORT_SCHEMA = "utteran.research.benchmark_evaluation.report/1"
 UNKNOWN = "unknown"
+#: A setting that does not apply to the measured stage (distinct from "not measured").
+NOT_APPLICABLE = "not_applicable"

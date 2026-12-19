@@ -218,8 +218,16 @@ def compare(records: Sequence[RunRecord], baseline_label: str | None = None) -> 
         "definitions": {
             "rtf": "wall_seconds / audio_seconds (lower is faster)",
             "speed_factor": "audio_seconds / wall_seconds (higher is faster)",
-            "stage_sum_seconds": "sum of stage times; not the total, stages may overlap",
-            "parallel_overlap_seconds": "stage sum minus wall, only for stages_parallel records",
+            "stage_sum_seconds": (
+                "sum of stage times, only for stage_coverage=complete runs with every stage "
+                "measured; not the total, stages may overlap"
+            ),
+            "stage_sum_excluded_runs": "successful runs with partial or undeclared coverage",
+            "parallel_overlap_seconds": "complete stage sum minus wall, stages_parallel only",
+            "comparable": (
+                "every required setting, environment key and model state known and equal, "
+                "real inference, verified fixture, no cache reuse; unknown is not comparable"
+            ),
             "memory": "max per declared measurement scope; scopes are never merged",
         },
         "baseline_group": groups.index(baseline),

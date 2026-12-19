@@ -475,6 +475,29 @@ def test_quality_output_has_no_text_or_display_names(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- records and comparison
 
 
+#: Every required quality setting and environment key is known, so equality is provable.
+CONDITIONS: dict[str, Any] = {
+    "stage": "asr",
+    "model": "large-v3-turbo",
+    "revision": "r1",
+    "precision": "int8",
+    "vad": False,
+    "beam_size": 5,
+    "word_timestamps": True,
+    "timestamps": "segment",
+    "backend": "whisper-cpp",
+    "device": "cpu",
+}
+ENVIRONMENT: dict[str, Any] = {
+    "os": "Linux",
+    "architecture": "x86_64",
+    "cpu": "test-cpu",
+    "gpu": "not_applicable",
+    "runtime": "test-runtime",
+    "driver": "not_applicable",
+}
+
+
 def _record(**overrides: Any) -> Any:
     arguments: dict[str, Any] = {
         "source": "test",
@@ -487,16 +510,11 @@ def _record(**overrides: Any) -> Any:
             "audio_seconds": 60.0,
             "binding": "verified",
         },
-        "conditions": {
-            "stage": "asr",
-            "model": "large-v3-turbo",
-            "backend": "whisper-cpp",
-            "device": "cpu",
-            "beam_size": 5,
-        },
-        "environment": {"os": "Linux", "cpu": "test-cpu"},
+        "conditions": dict(CONDITIONS),
+        "environment": dict(ENVIRONMENT),
         "wall_seconds": 30.0,
         "stage_seconds": {"asr": 20.0, "diarization": 15.0},
+        "stage_coverage": "complete",
         "memory": {"peak_ram_bytes": {"value": 100, "scope": "process tree"}},
     }
     arguments.update(overrides)
@@ -559,23 +577,12 @@ def test_aggregation_separates_rtf_stages_memory_and_failures() -> None:
             "fixture_binding_not_verified",
         ),
         (
-            {
-                "conditions": {
-                    "stage": "asr",
-                    "model": "large-v3-turbo",
-                    "backend": "faster-whisper",
-                    "beam_size": 1,
-                }
-            },
+            {"conditions": {**CONDITIONS, "backend": "faster-whisper", "beam_size": 1}},
             "quality_setting_mismatch:beam_size",
         ),
-        ({"environment": {"os": "Windows", "cpu": "test-cpu"}}, "environment_mismatch:os"),
+        ({"environment": {**ENVIRONMENT, "os": "Windows"}}, "environment_mismatch:os"),
         (
-            {
-                "status": "failed",
-                "wall_seconds": None,
-                "conditions": {"stage": "asr", "device": "x"},
-            },
+            {"status": "failed", "wall_seconds": None, "conditions": {**CONDITIONS, "device": "x"}},
             "no_successful_run",
         ),
     ],
@@ -661,7 +668,15 @@ def test_d0_baseline_adapter_keeps_scopes_and_reuse(tmp_path: Path) -> None:
     assert record.payload["run_kind"] == "synthetic"
     assert record.payload["model_state"] == "cold-child"
     assert record.payload["reused_stages"] == ["merge"]
-    assert record.payload["timing"]["stage_seconds"] == {"audio": 0.1, "asr": 0.5}
+    # The unmeasured stage stays unknown; coverage is not declared, so no stage sum is taken.
+    assert record.payload["timing"]["stage_seconds"] == {
+        "audio": 0.1,
+        "asr": 0.5,
+        "diarization": "unknown",
+    }
+    summary = group_records([record])[0].summary()
+    assert summary["stage_sum_seconds"]["n"] == 0
+    assert summary["stage_sum_excluded_runs"] == 1
     assert record.payload["memory"]["peak_vram_bytes"]["value"] == "unknown"
 
 
@@ -825,7 +840,7 @@ def test_run_schema_marker_is_stable() -> None:
 
 
 def test_mock_baseline_is_not_reported_as_a_comparison(tmp_path: Path) -> None:
-    other = {"stage": "asr", "model": "large-v3-turbo", "backend": "x", "device": "cpu"}
+    other = {**CONDITIONS, "backend": "x"}
     report = compare([_record(run_kind="mock"), _record(run_kind="mock", conditions=other)])
     baseline = report["groups"][report["baseline_group"]]
     assert baseline["comparable_with_baseline"] is False
@@ -833,3 +848,102 @@ def test_mock_baseline_is_not_reported_as_a_comparison(tmp_path: Path) -> None:
     records_path = tmp_path / "mock.json"
     records_path.write_text(json.dumps({"records": [_record(run_kind="mock").payload]}), "utf-8")
     assert main(["compare", "--records", str(records_path)]) == 1
+
+
+# ---------------------------------------------------------------- owner review P1 (#141)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"reused_stages": ["asr"]}, "cache_reuse_not_inference"),
+        ({"model_state": "reused"}, "cache_reuse_not_inference"),
+        ({"model_state": "unknown"}, "model_state_unknown"),
+        ({"conditions": {**CONDITIONS, "revision": "unknown"}}, "quality_setting_unknown:revision"),
+        ({"conditions": {**CONDITIONS, "vad": None}}, "quality_setting_unknown:vad"),
+        ({"environment": {**ENVIRONMENT, "gpu": "unknown"}}, "environment_unknown:gpu"),
+        ({"environment": {**ENVIRONMENT, "runtime": None}}, "environment_unknown:runtime"),
+    ],
+)
+def test_same_unproven_condition_on_both_sides_is_not_comparable(
+    change: dict[str, Any], reason: str
+) -> None:
+    # Both groups carry the same reuse/unknown value and differ only in the measured device.
+    device = {**change.get("conditions", CONDITIONS), "device": "vulkan"}
+    groups = group_records([_record(**change), _record(**{**change, "conditions": device})])
+    assert len(groups) == 2
+    assert reason in comparability(groups[0], groups[1])
+    report = compare([*groups[0].records, *groups[1].records])
+    assert report["groups"][0]["comparable_with_baseline"] is False
+    assert all(group["wall_ratio_vs_baseline"] is None for group in report["groups"])
+
+
+def test_not_applicable_is_known_and_settings_digest_is_compared_when_present() -> None:
+    diarization = {
+        **CONDITIONS,
+        "stage": "diarization",
+        "vad": "not_applicable",
+        "beam_size": "not_applicable",
+        "word_timestamps": "not_applicable",
+        "timestamps": "not_applicable",
+    }
+    report = compare(
+        [
+            _record(conditions=diarization),
+            _record(conditions={**diarization, "device": "xpu"}, wall_seconds=15.0),
+        ]
+    )
+    assert report["groups"][1]["comparable_with_baseline"] is True
+    assert report["groups"][1]["wall_ratio_vs_baseline"] == 0.5
+    one_sided = group_records(
+        [
+            _record(),
+            _record(conditions={**CONDITIONS, "device": "xpu", "settings_digest": "abc"}),
+        ]
+    )
+    assert "quality_setting_unknown:settings_digest" in comparability(*one_sided)
+
+
+def test_partial_stage_times_are_never_summed_as_the_total() -> None:
+    partial = _record(
+        stage_seconds={"asr": 20.0, "diarization": "unknown"},
+        stage_coverage="partial",
+        stages_parallel=True,
+    )
+    undeclared = _record(stage_seconds={"asr": 20.0, "diarization": 15.0}, stage_coverage="unknown")
+    summary = group_records([partial, undeclared])[0].summary()
+    assert summary["stage_sum_seconds"]["n"] == 0
+    assert summary["stage_sum_excluded_runs"] == 2
+    assert summary["parallel_overlap_seconds"] == "unknown"
+    assert summary["stage_seconds"]["asr"]["n"] == 2
+    assert summary["stage_seconds"]["diarization"]["n"] == 1
+    inconsistent = _record(stage_seconds={"asr": 20.0, "diarization": "unknown"})
+    assert "stage_coverage_inconsistent" in inconsistent.errors
+    assert "invalid_value:timing.stage_coverage" in _record(stage_coverage="most").errors
+
+
+def test_diarization_adapters_mark_decoder_settings_not_applicable(tmp_path: Path) -> None:
+    identity = _loaded(build_fixture(tmp_path / "c")).identity
+    payload = {
+        "environment": {"machine": "x86_64"},
+        "runs": {
+            "fp32": {
+                "runtime": {
+                    "load_seconds": 1.0,
+                    "inference_seconds": 3.0,
+                    "audio_seconds": identity.audio_seconds,
+                    "provider": "cpu",
+                },
+                "utteran_exclusive_evaluator": {"diarization_error_rate": 0.25},
+            }
+        },
+    }
+    (record,) = adapt(payload, identity, "crossvendor-poc")
+    conditions = record.payload["conditions"]
+    assert {conditions[k] for k in ("vad", "beam_size", "word_timestamps", "timestamps")} == {
+        "not_applicable"
+    }
+    # Not enough is known about the environment to prove equality with another run.
+    other = adapt(payload, identity, "crossvendor-poc")[0]
+    reasons = comparability(*group_records([record]), *group_records([other]))
+    assert "environment_unknown:os" in reasons

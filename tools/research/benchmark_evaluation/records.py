@@ -11,12 +11,18 @@ Rules (fail closed):
 * RTF is ``wall_seconds / audio_seconds`` (lower is faster); ``speed_factor`` is
   ``audio_seconds / wall_seconds`` (higher is faster). Both are named explicitly.
 * Stage times are aggregated separately from the total; the sum of stages is not the total.
-  ``parallel_overlap_seconds`` (stage sum minus wall) is reported only for records that
-  declare ``stages_parallel: true``.
+  A stage sum is reported only for records that declare ``stage_coverage: "complete"`` and
+  have a number for every listed stage; partial or unknown coverage is counted, never summed
+  into the total. ``parallel_overlap_seconds`` (stage sum minus wall) uses only those complete
+  sums, and only for records that declare ``stages_parallel: true``.
 * Memory values keep their measurement scope; values with different scopes are not merged.
-* ``reused`` stages / model state and synthetic or mock runs are never compared with real
-  inference; different corpora or quality settings are never put in one performance
-  comparison (the reasons are listed, not silently dropped).
+* A record with a reused stage or ``reused`` model state is never a performance comparison,
+  even against another reused record. Synthetic or mock runs are never compared with real
+  inference; different corpora or quality settings are never put in one comparison.
+* Equality must be proven: every required quality setting (``REQUIRED_QUALITY_KEYS``),
+  every environment key and the model state must be known on both sides. ``unknown`` on
+  either side makes the pair not comparable; ``not_applicable`` (the setting does not apply
+  to the measured stage) is a known value. The reasons are listed, not silently dropped.
 """
 
 from __future__ import annotations
@@ -49,7 +55,12 @@ QUALITY_SETTING_KEYS = (
     "timestamps",
     "settings_digest",
 )
+#: Must be known (a value or ``not_applicable``) on both sides; ``settings_digest`` is extra:
+#: compared when either side has it, so a digest on one side only is unknown on the other.
+REQUIRED_QUALITY_KEYS = tuple(key for key in QUALITY_SETTING_KEYS if key != "settings_digest")
+#: All required; ``gpu``/``driver`` take ``not_applicable`` for a CPU-only run.
 ENVIRONMENT_KEYS = ("os", "architecture", "cpu", "gpu", "runtime", "driver")
+STAGE_COVERAGE = frozenset({"complete", "partial", UNKNOWN})
 MEMORY_KEYS = ("peak_ram_bytes", "peak_vram_bytes", "shared_gpu_bytes")
 QUALITY_METRICS = ("cer", "der", "der_pyannote", "der_overlap_aware")
 
@@ -141,6 +152,7 @@ def make_record(
     load_seconds: Any = None,
     stage_seconds: Mapping[str, Any] | None = None,
     stages_parallel: bool | str = UNKNOWN,
+    stage_coverage: str = UNKNOWN,
     memory: Mapping[str, Mapping[str, Any]] | None = None,
     reused_stages: Sequence[str] = (),
     quality: Mapping[str, Any] | None = None,
@@ -162,6 +174,7 @@ def make_record(
             "load_seconds": UNKNOWN if load_seconds is None else load_seconds,
             "stage_seconds": dict(stage_seconds or {}),
             "stages_parallel": stages_parallel,
+            "stage_coverage": stage_coverage,
         },
         "memory": {
             key: dict((memory or {}).get(key) or {"value": UNKNOWN, "scope": UNKNOWN})
@@ -204,6 +217,15 @@ def load_record(payload: Mapping[str, Any]) -> RunRecord:
     else:
         for name, value in stages.items():
             _checked(value, f"timing.stage_seconds.{name}", errors)
+    coverage = timing.get("stage_coverage", UNKNOWN)
+    if coverage not in STAGE_COVERAGE:
+        errors.append("invalid_value:timing.stage_coverage")
+    elif coverage == "complete" and (
+        not isinstance(stages, dict)
+        or not stages
+        or any(_number_or_none(v) is None for v in stages.values())
+    ):
+        errors.append("stage_coverage_inconsistent")
     for key in MEMORY_KEYS:
         entry = data["memory"].get(key)
         if not isinstance(entry, dict):
@@ -236,6 +258,21 @@ def _number_or_none(value: Any) -> float | None:
     return float(value) if _is_number(value) and math.isfinite(value) and value >= 0 else None
 
 
+def _stages(record: RunRecord) -> dict[str, Any]:
+    stages = record.payload["timing"].get("stage_seconds")
+    return stages if isinstance(stages, dict) else {}
+
+
+def _complete_stage_sum(record: RunRecord) -> float | None:
+    stages = _stages(record)
+    if record.payload["timing"].get("stage_coverage") != "complete" or not stages:
+        return None
+    values = [_number_or_none(v) for v in stages.values()]
+    if any(v is None for v in values):
+        return None
+    return sum(v for v in values if v is not None)
+
+
 @dataclass
 class Group:
     key: tuple[tuple[str, str], ...]
@@ -263,16 +300,12 @@ class Group:
             )
             for name in stage_names
         }
-        stage_sums = [
-            sum(
-                v
-                for v in (_number_or_none(x) for x in r.payload["timing"]["stage_seconds"].values())
-                if v is not None
-            )
-            if r.payload["timing"]["stage_seconds"]
-            else None
-            for r in ok
-        ]
+        # Only complete coverage with every stage measured gives a sum; a partial sum would
+        # look like a full total (and a too-small overlap), so it is counted, not summed.
+        stage_sums = [_complete_stage_sum(r) for r in ok]
+        incomplete = sum(
+            1 for r, total in zip(ok, stage_sums, strict=True) if total is None and _stages(r)
+        )
         parallel = [
             max(0.0, s - w)
             for r, s, w in zip(ok, stage_sums, walls, strict=True)
@@ -319,6 +352,7 @@ class Group:
             "speed_factor": _summary(audio / w if w and audio else None for w in walls),
             "stage_seconds": stages,
             "stage_sum_seconds": _summary(stage_sums),
+            "stage_sum_excluded_runs": incomplete,
             "parallel_overlap_seconds": _summary(parallel) if parallel else UNKNOWN,
             "memory": memory,
             "quality": quality,
@@ -353,19 +387,31 @@ def comparability(baseline: Group, candidate: Group) -> list[str]:
         reasons.append("run_kind_mismatch")
     elif left["run_kind"] != "real":
         reasons.append(f"not_real_inference:{left['run_kind']}")
-    if left["model_state"] != right["model_state"]:
+    if UNKNOWN in (left["model_state"], right["model_state"]):
+        reasons.append("model_state_unknown")
+    elif left["model_state"] != right["model_state"]:
         reasons.append("model_state_mismatch")
-    if "reused" in (left["model_state"], right["model_state"]) or (
-        left["reused_stages"] != right["reused_stages"]
+    # Reuse is excluded on either side, even when both reused the same stages: a cached
+    # result is not inference time.
+    if (
+        "reused" in (left["model_state"], right["model_state"])
+        or left["reused_stages"] != "none"
+        or right["reused_stages"] != "none"
     ):
         reasons.append("cache_reuse_not_inference")
     for key in QUALITY_SETTING_KEYS:
-        if left[key] != right[key]:
-            reasons.append(f"quality_setting_mismatch:{key}")
-        elif left[key] == UNKNOWN and key in {"stage", "model"}:
+        values = (left[key], right[key])
+        if key not in REQUIRED_QUALITY_KEYS and values == (UNKNOWN, UNKNOWN):
+            continue
+        if UNKNOWN in values:
             reasons.append(f"quality_setting_unknown:{key}")
+        elif values[0] != values[1]:
+            reasons.append(f"quality_setting_mismatch:{key}")
     for key in ENVIRONMENT_KEYS:
-        if left[f"env.{key}"] != right[f"env.{key}"]:
+        values = (left[f"env.{key}"], right[f"env.{key}"])
+        if UNKNOWN in values:
+            reasons.append(f"environment_unknown:{key}")
+        elif values[0] != values[1]:
             reasons.append(f"environment_mismatch:{key}")
     if not baseline.ok() or not candidate.ok():
         reasons.append("no_successful_run")

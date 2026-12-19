@@ -42,7 +42,7 @@ python -m tools.research.benchmark_evaluation compare  --records A.json [B.json 
 | `utteran.research.benchmark_evaluation.run/1` | 1 回の実行記録。adapt の出力、compare の入力 |
 | `utteran.research.benchmark_evaluation.report/1` | compare の出力。定義、基準グループ、グループごとの集計と比較可否 |
 
-測れない値は推測で埋めず、文字列 `unknown` か、状態フィールドの理由付き値で表す。
+測れない値は推測で埋めず、文字列 `unknown` か、状態フィールドの理由付き値で表す。測った段に関係しない設定（話者分離だけの計測での beam_size など）は `not_applicable` とし、`unknown`（測っていない、分からない）と区別する。
 
 ## コーパス検証（validate）
 
@@ -84,29 +84,33 @@ python -m tools.research.benchmark_evaluation compare  --records A.json [B.json 
 | `model_state` | `cold`、`warm`、`cold-child`、`reused`、`unknown` |
 | `status` | `ok`、`failed`、`skipped` など |
 | `fixture.binding` | `verified`（音声ダイジェスト一致）、`declared`（長さ一致のみ）、`clip`（切り出し）、`mismatch`、`unknown` |
-| `conditions` | 品質設定（stage、model、revision、precision、vad、beam_size、word_timestamps、timestamps、settings_digest）と変数（engine、backend、device、route、batch） |
-| `environment` | os、architecture、cpu、gpu、runtime、driver |
-| `timing` | wall_seconds、load_seconds、stage_seconds、stages_parallel |
+| `conditions` | 品質設定（stage、model、revision、precision、vad、beam_size、word_timestamps、timestamps、settings_digest）と変数（engine、backend、device、route、batch）。段に関係しない品質設定は `not_applicable` |
+| `environment` | os、architecture、cpu、gpu、runtime、driver。CPU だけの実行では gpu・driver を `not_applicable` にできる |
+| `timing` | wall_seconds、load_seconds、stage_seconds、stages_parallel、stage_coverage（`complete` / `partial` / `unknown`。stage_seconds が実行の全段を含むかの宣言） |
 | `memory` | 値と計測範囲（scope）の組。範囲が違う値は同じ列で比べない |
 | `quality` | cer、der、der_pyannote、der_overlap_aware のみ |
 
-`ok` なのに wall_seconds が無い記録や、未知の品質指標名は記録として拒否する。
+`ok` なのに wall_seconds が無い記録、未知の品質指標名、`stage_coverage: complete` なのに段の値が `unknown` の記録（`stage_coverage_inconsistent`）は記録として拒否する。
 
 ## 比較（compare）
 
-記録を条件キー（コーパス、音声長、run_kind、model_state、再利用した段、品質設定、変数、環境）でグループ化し、グループごとに件数、RTF（wall / audio、小さいほど速い）、速度倍率（audio / wall）、段ごとの中央値、メモリ（範囲ごと）、品質値を集計する。段の合計と wall の差（並列で重なった時間）は `stages_parallel` が true の記録だけで出す。
+記録を条件キー（コーパス、音声長、run_kind、model_state、再利用した段、品質設定、変数、環境）でグループ化し、グループごとに件数、RTF（wall / audio、小さいほど速い）、速度倍率（audio / wall）、段ごとの中央値、メモリ（範囲ごと）、品質値を集計する。
 
-基準グループ（`--baseline` のラベル、省略時は最初のグループ）と各グループを比べ、次のどれかに当たれば「比較不可」として理由を並べる。基準グループ自身も同じ検査を通すため、基準が模擬値なら基準の行も比較不可になる。
+段時間の合計（`stage_sum_seconds`）は、`stage_coverage: complete` で全段に数値がある記録だけから出す。一部の段が `unknown` の記録や、範囲を宣言していない記録は合計に入れず、件数を `stage_sum_excluded_runs` に出す（部分的な合計が全体の合計や重なり時間に見えないようにするため）。段の合計と wall の差（並列で重なった時間）は、その完全な合計がある記録のうち `stages_parallel` が true のものだけで出す。
+
+基準グループ（`--baseline` のラベル、省略時は最初のグループ）と各グループを比べ、次のどれかに当たれば「比較不可」として理由を並べる。基準グループ自身も同じ検査を通すため、基準が模擬値や条件不明なら基準の行も比較不可になる。
+
+同じ条件であることが証明できる場合だけを比較可能とする。必須の比較項目は、model_state、品質設定のうち settings_digest 以外の全項目（stage、model、revision、precision、vad、beam_size、word_timestamps、timestamps）、環境の全項目（os、architecture、cpu、gpu、runtime、driver）で、どれかが片側でも `unknown` なら、両側が同じ `unknown` でも比較不可にする。`not_applicable` は既知の値として扱う。settings_digest は補助項目で、両側に無ければ比べず、片側だけにあれば不明として比較不可にする。
 
 | 理由 | 意味 |
 |---|---|
 | `fixture_unknown` / `fixture_mismatch` / `audio_duration_mismatch` | 同じコーパス・同じ長さで測っていない |
 | `fixture_binding_not_verified` | 音声が切り出しか不一致か不明 |
 | `run_kind_mismatch` / `not_real_inference:<kind>` | 実推論でない記録を性能比較に使わない |
-| `model_state_mismatch` | cold と warm を混ぜない |
-| `cache_reuse_not_inference` | キャッシュ再利用した段がある記録を推論時間として扱わない |
-| `quality_setting_mismatch:<key>` / `quality_setting_unknown:<stage\|model>` | 品質設定が違う、または段・モデルが不明 |
-| `environment_mismatch:<key>` | OS・CPU・GPU・ランタイム・ドライバが違う |
+| `model_state_mismatch` / `model_state_unknown` | cold と warm を混ぜない。model_state が不明なら比較しない |
+| `cache_reuse_not_inference` | どちらかに再利用した段や `reused` の model_state があれば、両側が同じ再利用でも推論時間として扱わない |
+| `quality_setting_mismatch:<key>` / `quality_setting_unknown:<key>` | 必須の品質設定が違う、または片側でも不明 |
+| `environment_mismatch:<key>` / `environment_unknown:<key>` | OS・アーキテクチャ・CPU・GPU・ランタイム・ドライバが違う、または片側でも不明 |
 | `no_successful_run` | 成功した実行が無い |
 
 比較可能なグループにだけ `wall_ratio_vs_baseline`（中央値の比）を出す。CSV と Markdown は同じ表（`TABLE_COLUMNS`）を出力する。
@@ -116,9 +120,9 @@ python -m tools.research.benchmark_evaluation compare  --records A.json [B.json 
 | 形式 | 元 | 対応 |
 |---|---|---|
 | `utteran-benchmark` | `utteran benchmark` schema_version 3 | サンプルごとにバックエンドを作り直すため `cold`。`device_fingerprint` は捨てる。CER は音声が fixture に結び付いたときだけ記録 |
-| `d0-baseline` | `utteran-d0-baseline/1`（#117） | 段ごとの時間とメモリを写す |
-| `xpu-probe` | `utteran.research.xpu_diarization_probe/1`（#119） | cold / warmup / timed。warmup は `skipped`。`der_vs_reference` は `der_pyannote`、`model@rev` から revision を取る。16 文字以上の音声ダイジェスト接頭辞で結び付けを検証 |
-| `crossvendor-poc` | #120 の report.json | ケース名ごとに settings_digest を付ける。`utteran_exclusive_evaluator` を `der`、`overlap_aware` を `der_overlap_aware` |
+| `d0-baseline` | `utteran-d0-baseline/1`（#117） | 段ごとの時間とメモリを写す。`unknown` の段もそのまま残し、範囲は宣言しないため段の合計は出さない |
+| `xpu-probe` | `utteran.research.xpu_diarization_probe/1`（#119） | cold / warmup / timed。デコーダ設定（vad、beam_size、word_timestamps、timestamps）は `not_applicable`。warmup は `skipped`。`der_vs_reference` は `der_pyannote`、`model@rev` から revision を取る。16 文字以上の音声ダイジェスト接頭辞で結び付けを検証 |
+| `crossvendor-poc` | #120 の report.json | ケース名ごとに settings_digest を付ける。デコーダ設定は `not_applicable`。`utteran_exclusive_evaluator` を `der`、`overlap_aware` を `der_overlap_aware` |
 | `run` | run/1 の記録（D2 #98 などスキーマ未定の結果もこの形で書く） | そのまま検証して読む |
 
 `--fixture` を付けると、記録の音声ダイジェストまたは長さで fixture との結び付き（`binding`）を判定する。モデル指定がローカルパスなら `<local-path>` に置き換える。元形式は変更しない。
@@ -129,6 +133,7 @@ python -m tools.research.benchmark_evaluation compare  --records A.json [B.json 
 - #116 の生成器（`pr/116` = `3de47f88`）を一時 worktree で `--engine synthetic --tier all` 実行し、short 68.5 s / 10min 603.7 s / 60min 3646.7 s の 3 本が validate で VALID（コーパス自体はコミットしない）。
 - short に対する quality: 完全な仮説で DER 0、全区間を 1 話者にした仮説で DER 0.633747（重なり区間 0.2 s + 通常区間 38.11 s の誤りの和が総誤り 38.31 s と一致）。
 - 模擬記録（`run_kind=mock`）2 グループの compare は、基準を含めて比較不可（`not_real_inference:mock`）、終了コード 1。
+- 既存形式の取り込み結果は、元の JSON に環境やデコーダ設定の一部が無いため、多くが `environment_unknown` などで比較不可になる。実機で比較するときは run/1 形式で必須項目を埋めるか、元ツール側で記録する。
 
 ## NOT_RUN と次の実機手順
 

@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from tools.research.benchmark_evaluation import RUN_SCHEMA, UNKNOWN
+from tools.research.benchmark_evaluation import NOT_APPLICABLE, RUN_SCHEMA, UNKNOWN
 from tools.research.benchmark_evaluation.fixture import FixtureIdentity
 from tools.research.benchmark_evaluation.records import (
     RecordError,
@@ -32,6 +32,11 @@ from tools.research.benchmark_evaluation.records import (
 )
 
 DURATION_TOLERANCE_SECONDS = 0.05
+#: Decoder settings that do not exist for a diarization-only measurement.
+_ASR_SETTINGS_NOT_APPLICABLE = {
+    key: NOT_APPLICABLE for key in ("vad", "beam_size", "word_timestamps", "timestamps")
+}
+
 FORMATS = ("auto", "utteran-benchmark", "d0-baseline", "xpu-probe", "crossvendor-poc", "run")
 
 
@@ -228,11 +233,9 @@ def _from_d0(payload: Mapping[str, Any], fixture: FixtureIdentity | None) -> lis
                 conditions=common,
                 environment=env,
                 wall_seconds=run.get("wall_seconds"),
-                stage_seconds={
-                    name: value
-                    for name, value in (run.get("stage_seconds") or {}).items()
-                    if value != UNKNOWN
-                },
+                # Unmeasured stages stay "unknown" so that a partial sum is never taken as
+                # the pipeline total; the source does not declare coverage.
+                stage_seconds=dict(run.get("stage_seconds") or {}),
                 stages_parallel=False,  # D0 runs stages sequentially
                 memory={
                     "peak_ram_bytes": {
@@ -271,6 +274,7 @@ def _from_xpu_probe(payload: Mapping[str, Any], fixture: FixtureIdentity | None)
     for entry in payload["results"]:
         config = entry.get("config") or {}
         conditions = {
+            **_ASR_SETTINGS_NOT_APPLICABLE,
             "stage": "diarization",
             "engine": "pyannote",
             "backend": "pyannote-torch",
@@ -375,6 +379,7 @@ def _from_crossvendor(
                 status="ok",
                 fixture=binding,
                 conditions={
+                    **_ASR_SETTINGS_NOT_APPLICABLE,
                     "stage": "diarization",
                     "engine": "sherpa-onnx",
                     "backend": f"onnxruntime:{runtime.get('provider', UNKNOWN)}",
