@@ -9,12 +9,18 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import sys
 import wave
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+# The harness lives under the repository's tools/ tree (not an installed package); the product
+# test runner starts from the console script, so put the repository root on the import path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from tools.research.benchmark_evaluation import RUN_SCHEMA
 from tools.research.benchmark_evaluation.adapters import adapt, detect_format
 from tools.research.benchmark_evaluation.cli import compare, main
