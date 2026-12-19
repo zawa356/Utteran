@@ -20,7 +20,10 @@ Failure handling (fail closed):
 - Each stage record is sealed exactly once: by its thread when ``run_stage`` returned, or
   by the supervisor at the deadline (after cancelling every call). A call that returns
   after the supervisor sealed it is discarded, so a late result can never turn an
-  unconfirmed exit into success. A job that is ``exit_unconfirmed`` caches nothing.
+  unconfirmed exit into success. The deadline is also checked when a result is
+  published, so anything that arrives at or after it is a timeout, even a success
+  returned in reaction to the cancel or before the supervisor's next poll. A job that is
+  ``exit_unconfirmed`` caches nothing.
 - Merge/export runs only when every required stage completed with a validated result and
   nothing was cancelled. The merged result is committed atomically (staging directory,
   then one rename), so a failed job leaves the commit root unchanged.
@@ -83,6 +86,7 @@ STAGE_ORDER: tuple[StageName, ...] = ("asr", "diarization")
 SAMPLE_RATE = 16_000
 UNKNOWN = "unknown"
 _OBSERVE_INTERVAL = 0.01
+_SUPERVISE_POLL = _OBSERVE_INTERVAL
 _SUPERVISOR_MARGIN = 20.0  # beyond run_stage's own timeout, grace and tree-stop waits
 
 
@@ -396,7 +400,12 @@ def validate_stage_payload(
 class _Slot:
     """One stage call. Its record is written exactly once, under the lock: either by the
     stage thread when ``run_stage`` returned, or by the supervisor when the call did not
-    return in time. Whoever seals first wins; a late thread can never change the record."""
+    return in time. Whoever seals first wins; a late thread can never change the record.
+
+    The deadline is shared and checked at publish time too: a result published at or
+    after it is sealed as ``exit_unconfirmed`` whatever its content, so a call that
+    returns success in reaction to the deadline cancel, or that returns before the
+    supervisor's next poll, still counts as a timeout."""
 
     def __init__(
         self, runtime: StageRuntime, request: StageRequest, token: CancelToken, record: StageRecord
@@ -405,6 +414,11 @@ class _Slot:
         self._lock = threading.Lock()
         self._sealed = False
         self._started: float | None = None
+        self._deadline: float | None = None  # time.monotonic() value; set before start
+
+    def arm(self, deadline: float) -> None:
+        with self._lock:
+            self._deadline = deadline
 
     @property
     def sealed(self) -> bool:
@@ -426,6 +440,9 @@ class _Slot:
         with self._lock:
             if self._sealed:
                 return False  # the supervisor already gave up on this call
+            if self._deadline is not None and time.monotonic() >= self._deadline:
+                # Irreversible: anything that arrives at or after the deadline is a timeout.
+                status, code, payload = "exit_unconfirmed", "supervisor_timeout", None
             record = self.record
             record.status, record.code, record.payload = status, code, payload
             record.started, record.finished = self._started, now
@@ -471,8 +488,9 @@ def _supervise(
     """Start the given stage calls together and wait until every one has returned.
 
     A job cancel or any stage that does not complete cancels all the others. A call that
-    does not return within the bound is cancelled and sealed ``exit_unconfirmed`` (its
-    thread is abandoned as a daemon and any later result it produces is discarded).
+    does not return within the bound is sealed ``exit_unconfirmed`` and then cancelled (its
+    thread is abandoned as a daemon; any result published at or after the deadline is
+    sealed as a timeout, never as success).
     """
     threads = [
         threading.Thread(
@@ -480,8 +498,6 @@ def _supervise(
         )
         for slot in slots
     ]
-    for thread in threads:
-        thread.start()
     # run_stage: timeout + cancel grace, then tree stop (<= ~12 s) and pipe joins.
     bound = (
         settings.timeout_seconds
@@ -490,20 +506,25 @@ def _supervise(
         + _SUPERVISOR_MARGIN
     )
     deadline = time.monotonic() + bound
+    for slot in slots:
+        slot.arm(deadline)  # before any thread can publish
+    for thread in threads:
+        thread.start()
     while not all(slot.sealed for slot in slots):
         stop_all = job_cancel is not None and job_cancel.is_cancelled
         stop_all |= any(slot.sealed and slot.record.status != "completed" for slot in slots)
         if time.monotonic() >= deadline:
-            for slot in slots:
-                slot.token.cancel()
+            # Seal first, then cancel: a reaction to the cancel can no longer publish.
             now = time.perf_counter() - origin
             for slot in slots:
                 slot.seal_unconfirmed(now)  # no effect on a call that already returned
+            for slot in slots:
+                slot.token.cancel()
             break
         if stop_all:
             for slot in slots:
                 slot.token.cancel()
-        threads[0].join(timeout=_OBSERVE_INTERVAL)
+        threads[0].join(timeout=_SUPERVISE_POLL)
 
 
 @dataclass

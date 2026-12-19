@@ -34,7 +34,7 @@ uv run pytest tests/test_research_d2_parallel.py
    - `run_stage` 自身がstage treeの停止を証明する（D1-Aの既存証明を尊重）。`ChildExitUnconfirmedError` は `exit_unconfirmed`。
    - 上限時間（stage timeout＋取消猶予＋終了猶予×3＋余裕）内に戻らない呼出は、全stageにcancelを送ったうえで監督側が
      `exit_unconfirmed` に封印する（daemon threadとして放棄）。stageの記録は1回だけ封印され（stage threadの完了時か監督の期限時の先着）、
-     封印後に `run_stage` が正常に戻っても結果は破棄される。期限後に遅延threadを解放する決定的な回帰試験あり（#142 レビューP1）。
+     封印後に `run_stage` が正常に戻っても結果は破棄される。期限は封印時にも照合し、期限以後に届いた結果は内容によらず`exit_unconfirmed` として封印する。期限時は封印してからcancelを送る。期限後の遅延thread解放、cancelに反応した遅延成功、監督の次のpoll前に戻った遅延成功をそれぞれ回帰試験で固定（#142 レビューP1/P2）。
    - 全呼出の終了後、stage work rootに生存processが残っていれば `exit_unconfirmed`（Linux `/proc`。他OSはlauncherの証明に従う）。
    - 片方が完了済みでも他方が失敗・取消・timeoutならmerge/exportしない。合流直前・直後にjob取消を確認する。
    - B3 profile worker内の拒否（`UTTERAN_PROFILE` gate）はそのまま。harnessは回避しない。
@@ -82,6 +82,6 @@ uv run pytest tests/test_research_d2_parallel.py
 
 - 試験: 逐次/並列一致、stage区間の重なりと別PID・同時生存（Linux）、話者分離無効、入力digest不一致・固定後の入力変更、
   子エラー/不正payload/OOM/完了後の子孫残り/exit 0のみ、片側timeout、片側cancel、job取消（逐次/並列、取消無視の子を含む）、
-  兄弟treeの孫回収、B3 gate拒否継続、停止未確認・戻らない呼出・期限後に戻った遅延結果の破棄・生存process残り・合流中の取消、キャッシュ再利用条件（identity不一致の拒否、停止未確認jobでの保存なし）、commitのatomic性と回数、予算mock。
+  兄弟treeの孫回収、B3 gate拒否継続、停止未確認・戻らない呼出・期限後に戻った遅延結果の破棄（cancel反応・poll前を含む）・生存process残り・合流中の取消、キャッシュ再利用条件（identity不一致の拒否、停止未確認jobでの保存なし）、commitのatomic性と回数、予算mock。
 - NOT_RUN: 実CUDA/XPU、実ASR/pyannote、GPUメモリ、60分品質、Windows実機（WindowsはCIの標準runnerのみ）、
   POSIX以外での生存process観測。

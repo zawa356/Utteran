@@ -581,6 +581,58 @@ def test_late_result_after_the_deadline_cannot_turn_into_success(
     assert list((tmp_path / "cache").iterdir()) == []
 
 
+def _tiny_deadline(monkeypatch: pytest.MonkeyPatch) -> StageSettings:
+    """Supervisor bound of about 0.7 s (0.1 + 0.1 + 3 * 0.1 + 0.2)."""
+    monkeypatch.setattr(harness, "_SUPERVISOR_MARGIN", 0.2)
+    return _settings(timeout_seconds=0.1, cancel_grace_seconds=0.1, exit_grace_seconds=0.1)
+
+
+def _assert_timed_out(outcome: harness.PairOutcome, commit: ResultCommit, cache: Path) -> None:
+    assert {(r.status, r.code) for r in outcome.stages.values()} == {
+        ("exit_unconfirmed", "supervisor_timeout")
+    }
+    assert all(r.payload is None for r in outcome.stages.values())
+    assert outcome.status == "exit_unconfirmed"
+    _assert_nothing_committed(outcome, commit)
+    assert list(cache.iterdir()) == []
+
+
+def test_success_returned_in_reaction_to_the_deadline_cancel_is_a_timeout(
+    tmp_path: Path, fixed: FixedInput, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The calls return a valid result the moment the deadline cancel reaches them.
+    def on_cancel(runtime: object, request: StageRequest, *, cancel: CancelToken) -> object:
+        deadline = time.monotonic() + 30
+        while not cancel.is_cancelled and time.monotonic() < deadline:
+            time.sleep(0.001)
+        return _raw(request)
+
+    monkeypatch.setattr(harness, "run_stage", on_cancel)
+    settings = _tiny_deadline(monkeypatch)
+    cache = StageCache(tmp_path / "cache")
+    outcome, commit = _run(tmp_path, fixed, "parallel", settings=settings, cache=cache)
+    time.sleep(0.1)  # let any late publish land before checking that nothing changed
+    _assert_timed_out(outcome, commit, tmp_path / "cache")
+
+
+def test_success_returned_after_the_deadline_before_the_next_poll_is_a_timeout(
+    tmp_path: Path, fixed: FixedInput, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both calls return after the ~0.7 s deadline; the supervisor does not poll again until
+    # the first one returned, so it never reaches its deadline branch. The results must
+    # still be timeouts because they were published at or after the deadline.
+    def after_deadline(runtime: object, request: StageRequest, *, cancel: CancelToken) -> object:
+        time.sleep(1.2 if request.stage == "asr" else 1.0)
+        return _raw(request)
+
+    monkeypatch.setattr(harness, "run_stage", after_deadline)
+    monkeypatch.setattr(harness, "_SUPERVISE_POLL", 10.0)
+    settings = _tiny_deadline(monkeypatch)
+    cache = StageCache(tmp_path / "cache")
+    outcome, commit = _run(tmp_path, fixed, "parallel", settings=settings, cache=cache)
+    _assert_timed_out(outcome, commit, tmp_path / "cache")
+
+
 def test_unconfirmed_job_caches_nothing(
     tmp_path: Path, fixed: FixedInput, monkeypatch: pytest.MonkeyPatch
 ) -> None:
