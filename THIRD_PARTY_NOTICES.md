@@ -30,6 +30,7 @@ gated条件をdownload前に確認してください。利用条件への同意�
 | PyInstaller bootloader | GPL-2.0-or-later with bootloader exception | GUI shell（`utteran-gui.exe`）に組み込まれます。例外条項により本体のlicenseは制約されません。原文は`THIRD_PARTY_LICENSES/`。 |
 | CPython runtime | PSF-2.0（および同梱third-party） | GUI shellに`python3*.dll`と標準libraryが含まれます。原文は`THIRD_PARTY_LICENSES/python-runtime/LICENSE.txt`。 |
 | Microsoft WebView2 SDK (`Microsoft.Web.WebView2`) | Microsoft BSD-style license + NOTICE | pywebviewに含まれる`Microsoft.Web.WebView2.Core.dll`/`WinForms.dll`/`WebView2Loader.dll`がGUI shellに入ります。WebView2 Runtime自体はOS側で同梱しません。原文は`THIRD_PARTY_LICENSES/microsoft-webview2/`。 |
+| proxy-tools 0.1.0 | BSD系（上流repositoryの`LICENSE.txt`）＋Werkzeug由来部分のBSD-3-Clause | pywebviewの依存でGUI shellに入ります。配布物にlicense fileが無いため、上流repositoryの`LICENSE.txt`とWerkzeug 0.9.4の`LICENSE`の原文を`THIRD_PARTY_LICENSES/python/proxy-tools-0.1.0/`に同梱します。 |
 | pythonnet / clr-loader | MIT | Windowsでpywebviewが.NET経由のWebView2制御に使い、GUI shellに入ります。 |
 | PyO3 / libc / once_cell / windows-sys / Rust standard library | MIT OR Apache-2.0（MITを選択） | `utteran_native_fs`（Rust拡張）に静的linkされ、GUI shellに入ります。原文は`THIRD_PARTY_LICENSES/native-fs-rust/`。 |
 | Vite runtime helper / @vitejs/plugin-vue helper | MIT | 次期GUI bundleに小さなruntime helperが入ります。 |
@@ -49,13 +50,13 @@ gated条件をdownload前に確認してください。利用条件への同意�
 | Vulkan Loader / headers / SDK components | 主にApache-2.0 | 利用者が別途導入します。driverはvendor固有条件です。 |
 | shaderc / `glslc` | Apache-2.0 | Vulkan native build時にVulkan SDKから利用します。同梱しません。 |
 | FFmpeg | LGPL-2.1-or-later / GPL-2.0-or-later | ビルド構成により異なります。utteran には同梱しません。 |
-| gyan.dev FFmpeg release essentials build | GPLv3 | `setup.ps1` がユーザー領域へ取得する Windows build です。 |
+| gyan.dev FFmpeg release essentials build | GPLv3 | `setup.ps1` がユーザー領域へ取得する Windows build です。archive内の`LICENSE`と`README.txt`（版・build構成）を`ffmpeg-LICENSE.txt`／`ffmpeg-README.txt`として`ffmpeg.exe`の隣に残します。 |
 
 ## 配布物ごとの同梱ライセンス
 
 | 配布物 | 第三者コンポーネントの扱い |
 |---|---|
-| Windows installer / portable ZIP | GUI shellが同梱するPython distribution、CPython、PyInstaller bootloader、WebView2 SDK DLL、Rust crate、次期GUI bundleのlicense原文を、build時に`THIRD_PARTY_LICENSES/`へ自動収集します（一覧は`THIRD_PARTY_LICENSES/INDEX.txt`）。推論core（PyTorch等）、FFmpeg、uv、モデルは同梱せず、Setupが利用者の環境へ公式配布元から取得します。 |
+| Windows installer / portable ZIP | GUI shellが同梱するPython distribution、CPython、PyInstaller bootloader、WebView2 SDK DLL、Rust crate、次期GUI bundleのlicense原文を、build時に`THIRD_PARTY_LICENSES/`へ自動収集します（一覧は`THIRD_PARTY_LICENSES/INDEX.txt`）。推論core（PyTorch等）、FFmpeg、uv、モデルは同梱せず、Setupが利用者の環境へ公式配布元から取得します。Microsoft Visual C++ runtime（`vcruntime140*.dll`等）は再頒布の条件を確認できないため同梱せず、利用者がMicrosoft公式のVisual C++ 再頒布可能パッケージ（x64）を導入します。 |
 | prebuilt whisper.cpp native ZIP | ZIP内の`licenses/`に上流LICENSE、Utteran patch、`THIRD-PARTY-NOTICES.txt`、Apache-2.0原文を同梱します。VC++ runtime、`vulkan-1.dll`、`openvino.dll`は同梱しません。 |
 | source（repository / portable内の`src/`） | `src/utteran/models/vendor/convert_whisper_to_openvino.py`はwhisper.cpp v1.9.2の`models/convert-whisper-to-openvino.py`（MIT）を改変したものです。下記のwhisper.cpp MIT Licenseが適用されます。 |
 

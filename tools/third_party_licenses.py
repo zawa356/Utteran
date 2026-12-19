@@ -9,7 +9,14 @@ installer and the portable ZIP ship a ``THIRD_PARTY_LICENSES/`` folder next to
 * the CPython license of the build interpreter (the bundled ``python3*.dll``);
 * the originals kept in ``packaging/third_party`` for parts whose license is not inside
   a wheel's metadata: the WebView2 SDK DLLs of pywebview, the Rust crates statically
-  linked into ``utteran_native_fs`` and the npm packages minified into ``web-next``.
+  linked into ``utteran_native_fs`` and the npm packages minified into ``web-next``;
+* ``COPYRIGHT-library.html`` of the Rust standard library, taken from the sysroot of the
+  pinned toolchain and checked against the manifest digest (``sysroot_files``).
+
+The Microsoft Visual C++ runtime DLLs are not shipped (#125 sprint 1): whether the
+distributor may redistribute them could not be confirmed, so ``packaging/gui.spec`` drops
+them from the collected binaries with :func:`without_vc_runtime` and the user installs
+Microsoft's official VC++ Redistributable instead.
 
 Everything fails closed: a collected distribution without a license file and without a
 reviewed fallback, an unknown WebView2 DLL, a missing CPython license or a tampered
@@ -22,6 +29,7 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 import sys
 from collections.abc import Iterable, Mapping
 from importlib import metadata
@@ -29,6 +37,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# native/rust-toolchain.toml pins the toolchain that builds utteran_native_fs.
+NATIVE_ROOT = REPO_ROOT / "native"
 NOTICE_ROOT = REPO_ROOT / "packaging" / "third_party"
 MANIFEST_PATH = NOTICE_ROOT / "manifest.json"
 BUNDLE_DIR_NAME = "THIRD_PARTY_LICENSES"
@@ -47,6 +57,15 @@ _LICENSE_NAME = re.compile(r"^(licen[cs]e|copying|notice|authors)", re.IGNORECAS
 # every DLL inside pywebview's ``webview/lib`` directory. Other DLLs (CPython, pythonnet,
 # ...) are outside this check; their notices come from their own distribution metadata.
 _WEBVIEW2_SDK_NAME = re.compile(r"^(microsoft\.web\.webview2|webview2loader)", re.IGNORECASE)
+
+
+# Microsoft Visual C++ v14 runtime DLLs (the REDIST family). Not shipped in the GUI shell:
+# the distributor's redistribution rights could not be confirmed (#125 sprint 1).
+_VC_RUNTIME_NAME = re.compile(
+    r"^(vcruntime140|msvcp140|vcomp140|concrt140|vccorlib140|vcamp140|mfc140|mfcm140)"
+    r"(_[a-z0-9_]+)?\.dll$",
+    re.IGNORECASE,
+)
 
 
 class LicenseBundleError(RuntimeError):
@@ -142,6 +161,38 @@ def python_license_file(base_prefix: str | Path | None = None) -> Path:
     raise LicenseBundleError("the CPython LICENSE.txt of the build interpreter was not found")
 
 
+def is_vc_runtime(path: str | Path) -> bool:
+    """Whether ``path`` names a Microsoft Visual C++ runtime DLL (any case)."""
+    return bool(_VC_RUNTIME_NAME.match(Path(str(path).replace("\\", "/")).name))
+
+
+def without_vc_runtime(binaries: Iterable[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """PyInstaller ``a.binaries`` without the Visual C++ runtime DLLs (destination or source)."""
+    return [entry for entry in binaries if not (is_vc_runtime(entry[0]) or is_vc_runtime(entry[1]))]
+
+
+def rust_sysroot(cwd: Path = NATIVE_ROOT) -> Path:
+    """Sysroot of the pinned Rust toolchain (``rustc --print sysroot`` under ``native/``).
+
+    Its ``share/doc/rust/COPYRIGHT-library.html`` lists the third-party code inside the
+    statically linked standard library. That file names upstream contributors' e-mail
+    addresses, so it is taken from the build toolchain (digest-pinned in the manifest)
+    instead of being kept in git.
+    """
+    try:
+        result = subprocess.run(
+            ["rustc", "--print", "sysroot"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=600,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise LicenseBundleError(f"cannot locate the pinned Rust toolchain: {exc}") from exc
+    return Path(result.stdout.strip())
+
+
 def _copy(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)
@@ -191,6 +242,7 @@ def write_bundle(
     *,
     python_license: Path,
     include_web_next: bool,
+    rust_sysroot: Path | None = None,
     distributions: Iterable[metadata.Distribution] | None = None,
     manifest: Mapping[str, Any] | None = None,
     notice_root: Path = NOTICE_ROOT,
@@ -202,6 +254,12 @@ def write_bundle(
     if bundle.exists():
         raise LicenseBundleError(f"{BUNDLE_DIR_NAME} already exists in the build output")
     collected = [Path(p) for p in toc_paths]
+    vc_runtime = sorted({p.name for p in collected if is_vc_runtime(p)})
+    if vc_runtime:
+        raise LicenseBundleError(
+            "the GUI shell must not ship the Visual C++ runtime (redistribution not confirmed): "
+            + ", ".join(vc_runtime)
+        )
     dists = list(metadata.distributions() if distributions is None else distributions)
     owners = owning_distributions(collected, dists)
     by_name = {_dist_name(d): d for d in dists}
@@ -244,9 +302,14 @@ def write_bundle(
             raise LicenseBundleError(
                 f"collected distribution {name} {version} ships no license file"
             )
+        names = []
         for relpath in fallback["files"]:
-            _copy(notice_root / relpath, bundle / Path(*target.parts) / PurePosixPath(relpath).name)
-        index.append(f"  {name} {version}: {target}/ (no upstream license file, see note)")
+            destination = target / PurePosixPath(relpath).name
+            _copy(notice_root / relpath, bundle / Path(*destination.parts))
+            names.append(str(destination))
+        index.append(
+            f"  {name} {version}: " + ", ".join(names) + " (not in the distribution; see note)"
+        )
 
     groups = []
     if _check_webview2(collected, manifest):
@@ -266,6 +329,24 @@ def write_bundle(
             for relpath in component["files"]:
                 destination = PurePosixPath(folder) / PurePosixPath(relpath).name
                 _copy(notice_root / relpath, bundle / Path(*destination.parts))
+                names.append(str(destination))
+            for relpath, digest in component.get("sysroot_files", {}).items():
+                if rust_sysroot is None:
+                    raise LicenseBundleError(
+                        f"{component['id']}: {relpath} comes from the Rust toolchain sysroot, "
+                        "which was not given"
+                    )
+                source = rust_sysroot / PurePosixPath(relpath)
+                if not source.is_file() or sha256_file(source) != digest:
+                    raise LicenseBundleError(
+                        f"{component['id']}: {relpath} in the build toolchain is missing or not "
+                        f"the reviewed {component['version']} original"
+                    )
+                destination = PurePosixPath(folder) / (
+                    f"{component['id'].replace(':', '-')}-{component['version']}-"
+                    f"{PurePosixPath(relpath).name}"
+                )
+                _copy(source, bundle / Path(*destination.parts))
                 names.append(str(destination))
             index.append(
                 f"  {component['name']} {component['version']} ({component['license']}): "

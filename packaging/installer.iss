@@ -72,7 +72,7 @@ japanese.DownloadsNoticeSubCaption=初回起動時にインターネット接続
 japanese.DownloadsNoticeBody=このインストーラー自体には推論に使うライブラリやAIモデルを含めていません（含めると数GB〜十数GBになるためです）。%n%n初回にGUIを起動すると、セットアップウィザードが以下を追加でダウンロードします。%n%n  ・uv（まだ無い場合、約15MB）%n  ・選んだプロファイルの実行環境（数百MB〜約5GB、GPU種別による）%n  ・文字起こしモデル（数百MB〜数GB）%n%nこれらのダウンロードにはインターネット接続と、合計で数GB程度の空きディスク容量が必要です。ダウンロード前に内容と概算サイズが画面に表示されます。%n%nこのアプリはMicrosoft Edge WebView2ランタイムを使用します。Windows 11には標準搭載されています。Windows 10で画面が表示されない場合は、developer.microsoft.com/microsoft-edge/webview2/ から導入してください。
 japanese.ThirdPartyNoticeCaption=サードパーティ ライセンスについて
 japanese.ThirdPartyNoticeSubCaption=utteran 自体は MIT License ですが、依存ライブラリやモデルは別のライセンスです
-japanese.ThirdPartyNoticeBody=utteran のソースコードは MIT License で提供されますが、初回起動時に追加取得する依存ライブラリやAIモデルには個別のライセンス・利用条件が適用されます。%n%n特に注意が必要な項目:%n  ・ffmpeg（gyan.dev配布ビルド）: GPLv3%n  ・pyannote speaker-diarization モデル: Hugging Face 上での利用条件への同意が必要（CC-BY-4.0）%n%n詳細はインストール先の THIRD_PARTY_NOTICES.md を、同梱コンポーネントのライセンス原文は THIRD_PARTY_LICENSES フォルダを参照してください。
+japanese.ThirdPartyNoticeBody=utteran のソースコードは MIT License で提供されますが、初回起動時に追加取得する依存ライブラリやAIモデルには個別のライセンス・利用条件が適用されます。%n%n特に注意が必要な項目:%n  ・ffmpeg（gyan.dev配布ビルド）: GPLv3%n  ・pyannote speaker-diarization モデル: Hugging Face 上での利用条件への同意が必要（CC-BY-4.0）%n%nMicrosoft Visual C++ ランタイムは同梱しません。Microsoft 公式の Visual C++ 再頒布可能パッケージ（x64）を導入してください。%n%n詳細はインストール先の THIRD_PARTY_NOTICES.md を、同梱コンポーネントのライセンス原文は THIRD_PARTY_LICENSES フォルダを参照してください。
 japanese.UninstallOptionsIntro=アプリ本体と、再構築できる実行環境・キャッシュは常に削除されます（プロファイル .venvs、モデル、OpenVINOキャッシュ、デバイスキャッシュ、native build、ffmpeg）。%n%n続けて、利用者データを個別に削除するか確認します。「いいえ」を選ぶと保持されます。
 japanese.UninstallOptionGuiSettings=GUI設定、CLI設定、メモリ較正データも削除しますか?
 japanese.UninstallOptionJobs=ジョブ履歴と文字起こし結果も削除しますか? 本文を含みます。(%1)
@@ -85,7 +85,7 @@ english.DownloadsNoticeSubCaption=First launch needs an internet connection and 
 english.DownloadsNoticeBody=This installer does not bundle the inference libraries or AI models (doing so would add several to a dozen-plus GB).%n%nOn first launch, the setup wizard downloads:%n%n  - uv (if not already installed, about 15 MB)%n  - the runtime environment for your chosen profile (hundreds of MB to about 5 GB, depending on GPU)%n  - a transcription model (hundreds of MB to a few GB)%n%nThese downloads need an internet connection and a few GB of free disk space in total. Sizes are shown on screen before each download starts.%n%nThis app uses the Microsoft Edge WebView2 runtime, built into Windows 11. If the window fails to appear on Windows 10, install it from developer.microsoft.com/microsoft-edge/webview2/.
 english.ThirdPartyNoticeCaption=Third-party licenses
 english.ThirdPartyNoticeSubCaption=utteran itself is MIT-licensed, but its dependencies and models are not
-english.ThirdPartyNoticeBody=utteran's own source code is MIT-licensed, but the dependencies and AI models fetched on first launch carry their own licenses and usage terms.%n%nNotably:%n  - ffmpeg (gyan.dev build): GPLv3%n  - pyannote speaker-diarization model: requires accepting usage terms on Hugging Face (CC-BY-4.0)%n%nSee THIRD_PARTY_NOTICES.md in the install folder for the full list, and the THIRD_PARTY_LICENSES folder for the license texts of the bundled components.
+english.ThirdPartyNoticeBody=utteran's own source code is MIT-licensed, but the dependencies and AI models fetched on first launch carry their own licenses and usage terms.%n%nNotably:%n  - ffmpeg (gyan.dev build): GPLv3%n  - pyannote speaker-diarization model: requires accepting usage terms on Hugging Face (CC-BY-4.0)%n%nThe Microsoft Visual C++ runtime is not included. Install Microsoft's official Visual C++ Redistributable (x64).%n%nSee THIRD_PARTY_NOTICES.md in the install folder for the full list, and the THIRD_PARTY_LICENSES folder for the license texts of the bundled components.
 english.UninstallOptionsIntro=The app body and all reproducible runtimes/caches are always removed (profile .venvs, models, OpenVINO caches, device cache, native builds, and ffmpeg).%n%nYou will now be asked about user data. Answering "No" preserves it.
 english.UninstallOptionGuiSettings=Also remove GUI settings, CLI settings, and memory calibration data?
 english.UninstallOptionJobs=Also remove job history and transcription results? This includes transcript text. (%1)
@@ -343,6 +343,8 @@ begin
   BinDir := FfmpegBinDir();
   DeleteFile(BinDir + '\ffmpeg.exe');
   DeleteFile(BinDir + '\ffprobe.exe');
+  DeleteFile(BinDir + '\ffmpeg-LICENSE.txt');
+  DeleteFile(BinDir + '\ffmpeg-README.txt');
 end;
 
 procedure DeleteRuntimeData();

@@ -167,6 +167,13 @@ function Assert-ThirdPartyLicenses([string]$DistDir) {
     if (-not (Test-Path -LiteralPath $Index -PathType Leaf)) {
         throw "PyInstaller output lacks THIRD_PARTY_LICENSES\INDEX.txt: $DistDir"
     }
+    # #125 sprint 1: the Visual C++ runtime is not redistributed (the user installs
+    # Microsoft's official VC++ Redistributable); packaging/gui.spec drops it.
+    $VcRuntime = Get-ChildItem -LiteralPath $DistDir -Recurse -File |
+        Where-Object { $_.Name -match '^(vcruntime140|msvcp140|vcomp140|concrt140|vccorlib140|vcamp140|mfc140|mfcm140)(_[a-z0-9_]+)?\.dll$' }
+    if ($null -ne $VcRuntime) {
+        throw "PyInstaller output contains the Visual C++ runtime: $(($VcRuntime | ForEach-Object Name) -join ', ')"
+    }
 }
 
 Write-BuildStep "Running PyInstaller (onedir)"
