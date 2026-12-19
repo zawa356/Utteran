@@ -19,7 +19,7 @@ Windows runner で再現し、生成物を検査する**開発用**の仕組み�
 
 ## 起動条件と権限
 
-- `pull_request` は上表の3ファイルが変わったときだけ起動します。既存の CI、Native、Native distribution とは独立です。
+- `pull_request` は上表の3ファイルと `build.ps1`（0.1.82 から）が変わったときだけ起動します。既存の CI、Native、Native distribution とは独立です。
 - `workflow_dispatch` は入力なしです。GitHub は既定ブランチにある workflow だけを手動実行できるため、
   main へ統合されるまでは PR からの起動だけが使えます。統合後は Actions 画面で対象ブランチを選んで実行します。
 - `permissions: contents: read` のみ。`pull_request_target`、secret、書き込み token、署名、attestation、
@@ -85,7 +85,7 @@ commit、固定 finding code に限ります。report に build root の絶対�
 
 既存の履歴や古い draft `v0.0.1` には触れません。
 
-## 既知の指摘: portable ZIP のバックスラッシュ区切り
+## 修正済み: portable ZIP のバックスラッシュ区切り（0.1.82）
 
 初回の実 build（PR #136 の dry run）で、`build.ps1` が作る portable ZIP の、サブディレクトリ内の全エントリ名が
 `icon\utteran.ico` のようにバックスラッシュ区切りでした。`build.ps1` は Windows PowerShell 5.1 で動き、その
@@ -95,9 +95,9 @@ commit、固定 finding code に限ります。report に build root の絶対�
 
 - 再現: `windows-2022` で `powershell.exe -File .\build.ps1` を実行し、ZIP の central directory のファイル名を
   正規化せずに読む（Python なら `ZipInfo.orig_filename`）
-- 修正案（このタスクでは `build.ps1` を変更しません）: `Compress-Archive` をやめ、`System.IO.Compression.ZipFile`
-  ／`ZipArchive` でエントリ名を `/` 区切りにして書く。または ZIP 作成だけ PowerShell 7 で行う（同梱の新しい Archive module は `/` を書くとされますが、採用前にこの dry run で確認）
-- 修正後は、この dry run の `zip_backslash_separator` が消えることで確認できます
+- 修正（0.1.82）: `Compress-Archive` をやめ、`System.IO.Compression.ZipArchive` でエントリ名を `/` 区切りにして書く。
+  中身（全ファイル、空フォルダのエントリ、Optimal 圧縮）は従来どおり
+- 確認: この dry run で `zip_backslash_separator` が出ないこと。検査自体は回帰検出のため残します
 
 ## 手動ビルドを置き換えるための残項目
 
