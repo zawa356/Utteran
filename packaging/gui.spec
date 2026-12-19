@@ -131,6 +131,22 @@ for module_name, _module_path, _typecode in a.pure:
             "profile executables as subprocesses, never import them."
         )
 
+# H7 (#125) license helpers, loaded by path because the repository's ``packaging/``
+# directory would shadow the ``packaging`` distribution on import.
+_licenses_spec = importlib.util.spec_from_file_location(
+    "utteran_third_party_licenses", os.path.join(REPO_ROOT, "tools", "third_party_licenses.py")
+)
+if _licenses_spec is None or _licenses_spec.loader is None:
+    raise SystemExit("packaging/gui.spec: tools/third_party_licenses.py is missing")
+_licenses = importlib.util.module_from_spec(_licenses_spec)
+_licenses_spec.loader.exec_module(_licenses)
+
+# #125 sprint 1: never ship the Microsoft Visual C++ runtime DLLs (vcruntime140*.dll,
+# msvcp140*.dll, ...) that PyInstaller pulls in for python3*.dll and the extension
+# modules. Redistribution rights of the distributor could not be confirmed, so the user
+# installs Microsoft's official VC++ Redistributable (x64); write_bundle() re-checks this.
+a.binaries = _licenses.without_vc_runtime(a.binaries)
+
 pyz = PYZ(a.pure)  # noqa: F821
 
 exe = EXE(  # noqa: F821
@@ -155,19 +171,13 @@ coll = COLLECT(  # noqa: F821
 
 # H7 (#125): ship the license originals of everything collected above in
 # THIRD_PARTY_LICENSES/ next to the exe (Python wheels, CPython, PyInstaller bootloader,
-# WebView2 SDK DLLs, Rust crates in utteran_native_fs, the web-next bundle). Loaded by
-# path because the repository's ``packaging/`` directory would shadow the ``packaging``
-# distribution on import. Fails the build instead of shipping an incomplete folder.
-_licenses_spec = importlib.util.spec_from_file_location(
-    "utteran_third_party_licenses", os.path.join(REPO_ROOT, "tools", "third_party_licenses.py")
-)
-if _licenses_spec is None or _licenses_spec.loader is None:
-    raise SystemExit("packaging/gui.spec: tools/third_party_licenses.py is missing")
-_licenses = importlib.util.module_from_spec(_licenses_spec)
-_licenses_spec.loader.exec_module(_licenses)
+# WebView2 SDK DLLs, Rust crates in utteran_native_fs, the web-next bundle). Fails the
+# build instead of shipping an incomplete folder.
 _licenses.write_bundle(
     os.path.join(DISTPATH, DIST_NAME),  # noqa: F821  (DISTPATH is a PyInstaller spec global)
     [entry[1] for entry in (*a.scripts, *a.pure, *a.binaries, *a.datas)],
     python_license=_licenses.python_license_file(),
     include_web_next=BUNDLE_NEXT_UI,
+    # COPYRIGHT-library.html of the statically linked Rust std (native/rust-toolchain.toml).
+    rust_sysroot=_licenses.rust_sysroot() if _NATIVE else None,
 )

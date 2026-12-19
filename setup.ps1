@@ -384,7 +384,23 @@ function Install-Ffmpeg {
             Copy-Item -LiteralPath $FfprobeSource.FullName `
                 -Destination (Join-Path $BinDir "ffprobe.exe") -Force
         }
+        # #125 sprint 1: keep the build's own license (GPLv3) and README (version and
+        # build configuration) next to the binaries so the user can see what was fetched.
+        $FfmpegPackageRoot = $FfmpegSource.Directory.Parent
+        foreach ($Notice in @(
+                @{ Source = "LICENSE"; Target = "ffmpeg-LICENSE.txt" },
+                @{ Source = "README.txt"; Target = "ffmpeg-README.txt" })) {
+            $NoticeSource = Join-Path $FfmpegPackageRoot.FullName $Notice.Source
+            if (Test-Path -LiteralPath $NoticeSource -PathType Leaf) {
+                Copy-Item -LiteralPath $NoticeSource `
+                    -Destination (Join-Path $BinDir $Notice.Target) -Force
+            }
+            else {
+                Write-Warning "ffmpeg archive has no $($Notice.Source); see https://www.gyan.dev/ffmpeg/builds/"
+            }
+        }
         Write-Host "Installed ffmpeg: $BundledFfmpeg" -ForegroundColor Green
+        Write-Host "  license and build information: $(Join-Path $BinDir 'ffmpeg-LICENSE.txt'), $(Join-Path $BinDir 'ffmpeg-README.txt')"
     }
     catch {
         Write-Warning "ffmpeg download/setup failed: $($_.Exception.Message)"

@@ -162,6 +162,10 @@ GUIはMicrosoft Edge WebView2ランタイムを使用します。Windows 11に�
 Windows 10で起動時に画面が表示されない場合は、
 [WebView2ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/)を導入してください。
 
+installer／portable版はMicrosoft Visual C++ランタイムを同梱しません（再頒布の条件を確認できないため）。
+事前にMicrosoft公式の[Visual C++ 再頒布可能パッケージ（x64）](https://aka.ms/vs/17/release/vc_redist.x64.exe)を導入してください。
+whisper.cppのnative版も同じランタイムを使います。
+
 アンインストールは「アプリと機能」から行えます。アプリ本体、プロファイル環境（`.venvs`）、
 ダウンロード済みモデル、OpenVINO／デバイスキャッシュ、native build、ffmpegは再構築可能なため
 常に削除されます。ジョブ履歴と文字起こし結果、GUI／CLI設定、メモリ較正データ、ログ／診断／

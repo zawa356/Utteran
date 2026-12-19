@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "checked_on": "2026-12-18",
+  "checked_on": "2026-12-19",
   "webview2_binaries_sha256": {
     "Microsoft.Web.WebView2.Core.dll": [
       "8219a3135436c147f8eb02fb831e99596103eebc18b6d7b794ca93f4c67018a2"
@@ -135,6 +135,10 @@
       "files": {
         "rust/rust-std-1.97.0-LICENSE-MIT": "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1",
         "rust/rust-std-1.97.0-COPYRIGHT": "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af"
+      },
+      "license_source": "LICENSE-MIT and COPYRIGHT: rust-std-1.97.0-x86_64-pc-windows-msvc.tar.xz (identical to the tag tree). COPYRIGHT-library.html (third-party crates and in-tree files of the standard library) is copied at build time from the sysroot of the pinned toolchain that builds utteran_native_fs (rustup installs it from the rustc component) and must match the sha256 in sysroot_files; it is not kept in git because it lists upstream contributor e-mail addresses. Same bytes as rustc/share/doc/rust/ in https://static.rust-lang.org/dist/2026-07-09/rustc-1.97.0-x86_64-pc-windows-msvc.tar.xz (sha256 32f62b4162c729c080d0f5fddc8386ae6d160bd493016e850c1dba26aa20a196, channel-rust-1.97.0.toml; git-commit-hash 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3 = tag 1.97.0^{}) and in a rustup 1.97.0 x86_64-unknown-linux-gnu minimal install",
+      "sysroot_files": {
+        "share/doc/rust/COPYRIGHT-library.html": "0a65bb747c49c7bb816cbc7188319bd6e4e8d08091c1190b8a3c0971c47968ed"
       }
     },
     {
@@ -285,13 +289,16 @@
       "ecosystem": "pypi",
       "name": "proxy-tools",
       "version": "0.1.0",
-      "license": "UNCLEAR (metadata MIT, module header BSD; no license file upstream)",
+      "license": "BSD-style (upstream repository LICENSE.txt, (c) 2013 Armin Ronacher, (c) 2014 Jonathan Tushman) + BSD-3-Clause (Werkzeug 0.9.4, source of the extracted Proxy code)",
       "source": "https://files.pythonhosted.org/packages/f2/cf/77d3e19b7fabd03895caca7857ef51e4c409e0ca6b37ee6e9f7daa50b642/proxy_tools-0.1.0.tar.gz",
       "source_digest": "sha256:ccb3751f529c047e2d8a58440d86b205303cf0fe8146f784d1cbcd94f0a28010",
       "shipped_as": "pure-Python module in the PyInstaller archive",
       "files": {
-        "python-fallback/proxy-tools-0.1.0.txt": "ed35e06819f61a67b1cbe595528c42c9ad15021ff201a986df74303cf13547dc"
-      }
+        "python-fallback/proxy-tools-0.1.0.txt": "2764c6483a3b495561bfe689fbac5fcb4574a6cdb612fb62d2f1342fcf3de24c",
+        "python-fallback/proxy-tools-0.1.0-LICENSE.txt": "a428fb8a2e762af3eb0a6edbbb88e9b42ccfee80fd9b423958bcacf9b9abbfe4",
+        "python-fallback/werkzeug-0.9.4-LICENSE": "41fe7d01e6145b3df6e0652b23d0ea1cba050eab48209a99a1ecf3c70afd9e5f"
+      },
+      "license_source": "proxy-tools-0.1.0-LICENSE.txt: https://github.com/jtushman/proxy_tools/blob/db43f1e35d4f90a65c5a4d56d9e9af88212ec6e6/LICENSE.txt (git blob 078411c7399fbc0454f36cbe8c8cdbaaba7ebc95, unchanged since ccd35a5 which precedes the sdist upload); werkzeug-0.9.4-LICENSE: https://files.pythonhosted.org/packages/d8/5e/8abc95630f9c4248edffed30592468f884e845ba656a959a12e452fafcec/Werkzeug-0.9.4.tar.gz (sha256 c1baf7a3e8be70f34d931ee173283f406877bd3d17f372bbe82318a5b3c510cc)"
     }
   ]
 }
