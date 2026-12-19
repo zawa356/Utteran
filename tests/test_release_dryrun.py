@@ -591,5 +591,44 @@ def test_privacy_gate_scans_every_form_of_the_same_build(
     _payload(root, temp2, "portable", "portable-gui")
     failed = run_gate(root, temp2)
     found = {(f["code"], f["subject"]) for f in failed["findings"]}
-    assert ("privacy_blocking", "portable-staging") in found
+    assert ("privacy_blocking_unexplained", "portable-staging") in found
     assert ("privacy_payload_unverified", "installer-exe") in found
+
+
+def test_blocking_hits_are_attributed_only_with_proof(tmp_path: Path) -> None:
+    """Sprint 2: upstream text is explained by identity or by its source; own code never."""
+    from release_dryrun import attribution
+    from release_dryrun.privacy_gate import _scanner
+
+    scanner = _scanner()
+    mail = ("upstream" + "author").encode() + b"@" + b"python" + b"lib.test"
+    root = tmp_path / "checkout"
+    site = write(root / ".venvs" / "win-gui-build" / "Lib" / "site-packages" / "pkg" / "x.py", b"")
+    home = tmp_path / "python"
+    write(root / ".venvs" / "win-gui-build" / "pyvenv.cfg", f"home = {home}\n")
+    write(home / "Lib" / "tarfile.py", b'__credits__ = "' + mail + b'"\n')
+    write(site.parent / "data.txt", b"contact " + mail)
+    write(root / "src" / "utteran_gui" / "own.py", b"x = '" + mail + b"'\n")
+    write(
+        root / "build" / "gui" / "PYZ-00.toc",
+        repr(([("utteran_gui.own", str(root / "src/utteran_gui/own.py"), "PYMODULE")],)),
+    )
+    ctx = attribution.Context(root, scanner)
+
+    staging = tmp_path / "staging"
+    write(staging / "_internal" / "pkg" / "data.txt", b"contact " + mail)  # identical original
+    write(staging / "_internal" / "pkg" / "changed.txt", b"other " + mail)  # no original
+    with zipfile.ZipFile(write(staging / "_internal" / "base_library.zip", b""), "w") as zf:
+        zf.writestr("tarfile.pyc", b"\0compiled " + mail)
+    counts, names = attribution.attribute_tree(ctx, staging, kind="staging", flavor="installer")
+    assert names == 0
+    assert counts[("email-address", "upstream-file:pkg")] == 1
+    assert counts[("email-address", "upstream-source:stdlib")] == 1
+    assert counts[("email-address", "unexplained")] == 1
+
+    payload = tmp_path / "payload"
+    write(payload / "pyz" / "00001-0-tarfile", b"\0" + mail)
+    write(payload / "pyz" / "00002-0-utteran_gui.own", b"\0" + mail)
+    counts, _ = attribution.attribute_tree(ctx, payload, kind="payload", flavor="installer")
+    assert counts[("email-address", "upstream-source:stdlib")] == 1
+    assert counts[("email-address", "own-code")] == 1

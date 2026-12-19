@@ -99,8 +99,8 @@ def check_notices(
         for path in bundle.rglob("*")
         if path.is_file() and path != index_path
     )
-    for name in sorted({n for n in listed if listed.count(n) > 1}):
-        result.fail("notice_listed_twice", f"{subject}/{name}")
+    # One original may cover several components (the Vue packages share one LICENSE), so a
+    # file may be listed more than once; what matters is that listed and present agree.
     for name in sorted(set(listed) - set(on_disk)):
         result.fail("notice_file_missing", f"{subject}/{name}")
     for name in sorted(set(on_disk) - set(listed)):
@@ -193,7 +193,7 @@ def check_notices(
         if "PYTHON SOFTWARE FOUNDATION LICENSE" not in text:
             result.fail("notice_digest_mismatch", f"{subject}/python-runtime/LICENSE.txt")
     return {
-        "index_files": len(listed),
+        "index_files": len(set(listed)),
         "bundle_files": len(on_disk),
         "manifest_originals_matched": matched,
         "python_distributions": len(distributions),

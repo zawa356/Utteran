@@ -33,7 +33,16 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from .verify import RELEASE_DIR, STAGING_INSTALLER, STAGING_PORTABLE, installer_payload
+from .attribution import Context, attribute_file, attribute_tree
+from .notices import check_notices
+from .verify import (
+    BUILD_SITE_PACKAGES,
+    RELEASE_DIR,
+    STAGING_INSTALLER,
+    STAGING_PORTABLE,
+    Result,
+    installer_payload,
+)
 
 REPORT_SCHEMA = "utteran.release-privacy-gate.v1"
 PYINSTALLER_UNREAD = frozenset({"pyinstaller_archive_not_extracted", "pe_overlay_not_extracted"})
@@ -125,8 +134,6 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
     for label, record in records.items():
         if record["status"] == "refused":
             findings.append({"code": "privacy_scan_refused", "subject": label})
-        if record["blocking"]:
-            findings.append({"code": "privacy_blocking", "subject": label})
 
     def unknown(label: str) -> dict[str, int]:
         return dict(records.get(label, {}).get("unknown", {}))
@@ -165,6 +172,50 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
     if "installer" in records and not set(unknown("installer")) <= INNO_UNREAD:
         findings.append({"code": "privacy_unexplained_incomplete", "subject": "installer"})
 
+    # Every blocking hit must be attributed, with proof from this build, to upstream text.
+    notice_result = Result()
+    site = root / BUILD_SITE_PACKAGES
+    for staging in (STAGING_INSTALLER, STAGING_PORTABLE):
+        check_notices(root, staging, site if site.is_dir() else None, notice_result)
+    notices_verified = not notice_result.findings
+    ctx = Context(root, scanner)
+    attributed: dict[str, dict[str, int]] = {}
+    for label, (path, _digest) in inputs.items():
+        record = records.get(label)
+        if record is None or not record["blocking"]:
+            continue
+        flavor = "installer" if label.startswith("installer") else "portable"
+        if label == "portable-zip":
+            # File-for-file identical to the portable staging (verify.py, CRC and list).
+            staging_blocking = records.get("portable-staging", {}).get("blocking")
+            counts = {"same-as-portable-staging": record["blocking"]}
+            if staging_blocking != record["blocking"]:
+                counts = {"unexplained": record["blocking"]}
+            attributed[label] = counts
+            continue
+        if label in {"installer", "installer-exe", "portable-exe"}:
+            kind = "raw-installer" if label == "installer" else "raw-exe"
+            per = attribute_file(ctx, path.read_bytes(), name=None, kind=kind, flavor=flavor)
+            name_hits = 0
+        else:
+            kind = "payload" if label.endswith("-pyinstaller") else "staging"
+            per, name_hits = attribute_tree(ctx, path, kind=kind, flavor=flavor)
+        counts = {}
+        for (detector, bucket), count in sorted(per.items()):
+            if bucket == "license-notice" and not notices_verified:
+                bucket = "unexplained"
+            counts[f"{detector}:{bucket}"] = counts.get(f"{detector}:{bucket}", 0) + count
+        if name_hits:
+            counts["name:unexplained"] = name_hits
+        attributed[label] = counts
+        if sum(counts.values()) != record["blocking"]:
+            findings.append({"code": "privacy_attribution_incomplete", "subject": label})
+    for label, counts in attributed.items():
+        if any(
+            key.endswith((":unexplained", ":own-code")) or key == "unexplained" for key in counts
+        ):
+            findings.append({"code": "privacy_blocking_unexplained", "subject": label})
+
     report = {
         "schema": REPORT_SCHEMA,
         "status": "FAIL" if findings else "PASS",
@@ -172,6 +223,8 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
         "installer_payload_files": payload_files,
         "inputs": records,
         "pyinstaller_payloads": payloads,
+        "notices_verified": notices_verified,
+        "blocking_attribution": attributed,
         "explained_unread": {
             "exe": sorted(PYINSTALLER_UNREAD),
             "installer": sorted(INNO_UNREAD),
@@ -198,6 +251,8 @@ def summary_markdown(report: dict[str, Any]) -> str:
         for detector, count in record["counts_by_detector"].items():
             if not detector.startswith("info:"):
                 lines.append(f"  - `{detector}` x{count}")
+        for bucket, count in report.get("blocking_attribution", {}).get(label, {}).items():
+            lines.append(f"  - blocking from `{bucket}` x{count}")
     codes = ", ".join(f"`{f['code']}` {f['subject']}" for f in report["findings"]) or "none"
     lines.append(f"- findings: {codes}")
     return "\n".join(lines) + "\n"

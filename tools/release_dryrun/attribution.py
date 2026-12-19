@@ -1,0 +1,359 @@
+"""Attribute every blocking artifact-scan hit of one build to where it came from (sprint 2).
+
+``tools/public_artifact_scan.py`` reports *that* an entry holds an e-mail address or a user
+path, never the value or the entry name. A Windows build carries upstream code whose own
+text holds such strings (author credits in the Python standard library and in third-party
+packages, PDB paths inside third-party DLLs, license notices). This module re-reads the
+same build on the runner, recomputes the scanner's blocking matches in memory with the
+scanner's own patterns and exemptions, and explains each one only with proof from the same
+run:
+
+* ``upstream-source:<top>``: a byte-compiled module (PYZ / ``base_library.zip``) whose source
+  file, taken from PyInstaller's build record or the build interpreter's stdlib, is outside
+  the repository and contains the matched value verbatim;
+* ``upstream-file:<top>``: a collected file byte-identical to its original in the build venv
+  or the build interpreter;
+* ``license-notice``: a ``THIRD_PARTY_LICENSES`` file (verified separately against its
+  originals by ``notices.py``);
+* ``repo-tracked``: a repository file shipped as is (identical to the git blob at HEAD;
+  covered by the tracked-file scanner gates);
+* ``compressed-pyinstaller-archive`` / ``compressed-installer-payload``: a match inside the
+  compressed archive of ``utteran-gui.exe`` or the installer's overlay, whose decompressed
+  contents are scanned separately in the same gate.
+
+Anything else, any match in the repository's own code and any mismatch between this count
+and the scanner's blocking count is ``unexplained`` and fails the gate. Only fixed bucket
+names and public top-level package names (``[A-Za-z0-9_.-]``) are reported; values, file
+names and paths never leave this module.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import io
+import re
+import struct
+import subprocess
+import zipfile
+from collections import Counter
+from collections.abc import Iterator
+from pathlib import Path, PurePosixPath
+from types import ModuleType
+
+_LABEL = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+_PAYLOAD_NAME = re.compile(r"^\d{5}-[A-Za-z0-9_]-(?P<module>.+)$")
+MAX_TOC_BYTES = 64 * 1024**2
+PYI_COOKIE = b"MEI\x0c\x0b\x0a\x0b\x0e"
+
+
+def _label(prefix: str, name: str) -> str:
+    return f"{prefix}:{name}" if _LABEL.fullmatch(name) else f"{prefix}:other"
+
+
+def blocking_matches(
+    scanner: ModuleType, data: bytes, *, name: str | None
+) -> Iterator[tuple[str, bytes, str]]:
+    """(detector, value, view) for each match the scanner counts as blocking in ``data``."""
+    license_context = name is not None and scanner._is_license_name(name)
+    pinned = scanner._is_pinned_notice(name, data)
+    views = [("content", data)] + [("utf16le", view) for view in scanner._utf16le_views(data)]
+    for view_name, view in views:
+        for pattern in scanner.SCAN.PATTERNS:
+            if not pattern.blocking:
+                continue
+            for match in pattern.regex.finditer(view):
+                value = match.group(0)
+                if pattern.placeholders_allowed and scanner.SCAN._is_placeholder(
+                    pattern.name, value
+                ):
+                    continue
+                if pattern.name == "email-address" and (pinned and view_name == "content"):
+                    continue
+                if pattern.name == "absolute-user-path" and scanner._ci_runner_path(value):
+                    continue
+                if (
+                    pattern.name == "email-address"
+                    and license_context
+                    and scanner._copyright_line(view, match.start(), match.end())
+                ):
+                    continue
+                yield pattern.name, value, view_name
+
+
+def name_matches(scanner: ModuleType, name: str) -> int:
+    return sum(
+        1 for _ in blocking_matches(scanner, name.encode("utf-8", "surrogateescape"), name=None)
+    )
+
+
+def _toc_sources(path: Path) -> dict[str, str]:
+    """``{entry name: source path}`` from a PyInstaller ``*.toc`` build record."""
+    try:
+        if path.stat().st_size > MAX_TOC_BYTES:
+            return {}
+        tree = ast.literal_eval(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, SyntaxError, MemoryError, RecursionError):
+        return {}
+    found: dict[str, str] = {}
+
+    def walk(node: object) -> None:
+        if isinstance(node, (list, tuple)):
+            if len(node) == 3 and all(isinstance(i, str) for i in node) and node[2].isupper():
+                found.setdefault(node[0], node[1])
+                return
+            for item in node:
+                walk(item)
+
+    walk(tree)
+    return found
+
+
+class Context:
+    """Where the originals of this build live (all on the build runner)."""
+
+    def __init__(self, root: Path, scanner: ModuleType) -> None:
+        self.root = root.resolve()
+        self.scanner = scanner
+        venv = self.root / ".venvs" / "win-gui-build"
+        self.site = venv / "Lib" / "site-packages"
+        home = ""
+        try:
+            for line in (venv / "pyvenv.cfg").read_text(encoding="utf-8").splitlines():
+                key, _, value = line.partition("=")
+                if key.strip() == "home":
+                    home = value.strip()
+        except OSError:
+            pass
+        self.home = Path(home) if home else None
+        self.sources: dict[str, dict[str, str]] = {
+            flavor: {
+                **_toc_sources(self.root / work / "PKG-00.toc"),
+                **_toc_sources(self.root / work / "PYZ-00.toc"),
+            }
+            for flavor, work in (("installer", "build/gui"), ("portable", "build/portable/gui"))
+        }
+        self._tracked: dict[str, str] | None = None
+
+    # --- provenance helpers -----------------------------------------------------------
+
+    def _own(self, path: Path) -> bool:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return True
+        return resolved.is_relative_to(self.root) and not resolved.is_relative_to(
+            self.root / ".venvs"
+        )
+
+    def _top(self, path: Path) -> str:
+        resolved = path.resolve()
+        if resolved.is_relative_to(self.site.resolve()):
+            return _label("upstream-source", resolved.relative_to(self.site.resolve()).parts[0])
+        return "upstream-source:stdlib"
+
+    def stdlib_source(self, module: str) -> Path | None:
+        if self.home is None:
+            return None
+        parts = module.split(".")
+        for candidate in (
+            self.home.joinpath("Lib", *parts).with_suffix(".py"),
+            self.home.joinpath("Lib", *parts, "__init__.py"),
+        ):
+            if candidate.is_file():
+                return candidate
+        loader = self.site / "PyInstaller" / "loader" / f"{module}.py"
+        return loader if loader.is_file() else None
+
+    def module_source(self, flavor: str, module: str) -> Path | None:
+        recorded = self.sources.get(flavor, {}).get(module)
+        if recorded:
+            path = Path(recorded)
+            if path.suffix == ".py" and path.is_file():
+                return path
+        return self.stdlib_source(module)
+
+    def tracked(self) -> dict[str, str]:
+        if self._tracked is None:
+            try:
+                out = subprocess.run(
+                    ["git", "ls-files", "-s", "-z"],
+                    cwd=self.root,
+                    capture_output=True,
+                    check=True,
+                    timeout=120,
+                ).stdout
+            except (OSError, subprocess.SubprocessError):
+                out = b""
+            self._tracked = {}
+            for record in out.split(b"\0"):
+                if b"\t" in record:
+                    meta, name = record.split(b"\t", 1)
+                    self._tracked[name.decode("utf-8", "surrogateescape")] = meta.split()[
+                        1
+                    ].decode()
+        return self._tracked
+
+    def repo_identical(self, repo_rel: str, data: bytes) -> bool:
+        blob = self.tracked().get(repo_rel)
+        if blob is None:
+            return False
+        header = f"blob {len(data)}\0".encode()
+        return hashlib.sha1(header + data).hexdigest() == blob
+
+    def original_identical(self, rel: str, data: bytes) -> str | None:
+        digest = hashlib.sha256(data).digest()
+        candidates = [self.site / rel]
+        if self.home is not None:
+            name = PurePosixPath(rel).name
+            candidates += [self.home / rel, self.home / "DLLs" / name, self.home / name]
+        for candidate in candidates:
+            try:
+                if (
+                    candidate.is_file()
+                    and hashlib.sha256(candidate.read_bytes()).digest() == digest
+                ):
+                    if candidate.resolve().is_relative_to(self.site.resolve()):
+                        return _label("upstream-file", PurePosixPath(rel).parts[0])
+                    return "upstream-file:python-runtime"
+            except OSError:
+                continue
+        return None
+
+
+def _values_in(source: Path, values: list[bytes]) -> bool:
+    try:
+        text = source.read_bytes()
+    except OSError:
+        return False
+    return all(value in text for value in values)
+
+
+def _pyinstaller_archive_start(data: bytes) -> int | None:
+    position = data.rfind(PYI_COOKIE)
+    if position < 0 or position + 88 > len(data):
+        return None
+    (length,) = struct.unpack_from("!I", data, position + 8)
+    start = position + 88 - length  # cookie is 88 bytes (8s I I I I 64s)
+    return start if 0 < start < len(data) else None
+
+
+def _pe_overlay_start(data: bytes) -> int | None:
+    try:
+        (pe_offset,) = struct.unpack_from("<I", data, 0x3C)
+        if data[pe_offset : pe_offset + 4] != b"PE\0\0":
+            return None
+        coff = pe_offset + 4
+        sections, optional_size = struct.unpack_from("<H12xH", data, coff + 2)
+        table = coff + 20 + optional_size
+        end = 0
+        for index in range(sections):
+            raw_size, raw_pointer = struct.unpack_from("<II", data, table + index * 40 + 16)
+            end = max(end, raw_pointer + raw_size)
+        return end or None
+    except struct.error:
+        return None
+
+
+def _offsets_after(data: bytes, values: list[tuple[bytes, str]], start: int | None) -> bool:
+    """Every value occurs (as stored bytes, or UTF-16LE for wide views) only at/after start."""
+    if start is None:
+        return False
+    for value, view in values:
+        needle = (
+            value if view == "content" else value.decode("utf-8", "replace").encode("utf-16-le")
+        )
+        first = data.find(needle)
+        if first < 0 or first < start:
+            return False
+    return True
+
+
+def attribute_file(
+    ctx: Context, data: bytes, *, name: str | None, kind: str, flavor: str
+) -> Counter[tuple[str, str]]:
+    """Counter of (detector, bucket) for one file's blocking content matches.
+
+    ``kind``: ``staging`` (relative name inside a GUI staging tree or installer payload),
+    ``payload`` (a pyinstaller_payload.py output file name), ``raw-exe`` or ``raw-installer``.
+    """
+    hits = list(blocking_matches(ctx.scanner, data, name=name))
+    counts: Counter[tuple[str, str]] = Counter()
+    if not hits:
+        return counts
+    bucket = "unexplained"
+    values = [value for _detector, value, _view in hits]
+    if kind == "raw-exe" or (kind == "staging" and name and name.endswith("utteran-gui.exe")):
+        if _offsets_after(data, [(v, w) for _d, v, w in hits], _pyinstaller_archive_start(data)):
+            bucket = "compressed-pyinstaller-archive"
+    elif kind == "raw-installer":
+        if _offsets_after(data, [(v, w) for _d, v, w in hits], _pe_overlay_start(data)):
+            bucket = "compressed-installer-payload"
+    elif kind == "payload" and name:
+        match = _PAYLOAD_NAME.match(PurePosixPath(name).name)
+        source = ctx.module_source(flavor, match.group("module")) if match else None
+        if source is not None and not ctx._own(source) and _values_in(source, values):
+            bucket = ctx._top(source)
+        elif source is not None and ctx._own(source):
+            bucket = "own-code"
+    elif kind == "staging" and name:
+        rel = name.replace("\\", "/")
+        parts = PurePosixPath(rel).parts
+        if parts and parts[0] == "THIRD_PARTY_LICENSES":
+            bucket = "license-notice"
+        elif parts and parts[0] == "_internal":
+            bucket = ctx.original_identical("/".join(parts[1:]), data) or "unexplained"
+        elif ctx.repo_identical(rel, data):
+            bucket = "repo-tracked"
+    for detector, _value, _view in hits:
+        counts[(detector, bucket)] += 1
+    return counts
+
+
+def attribute_member(
+    ctx: Context, zip_name: str, member: str, data: bytes
+) -> Counter[tuple[str, str]]:
+    """``base_library.zip``-style member: a byte-compiled stdlib module."""
+    hits = list(blocking_matches(ctx.scanner, data, name=member))
+    counts: Counter[tuple[str, str]] = Counter()
+    if not hits:
+        return counts
+    bucket = "unexplained"
+    if zip_name.endswith("base_library.zip") and member.endswith(".pyc"):
+        module = member[: -len(".pyc")].replace("/", ".").removesuffix(".__init__")
+        source = ctx.stdlib_source(module)
+        if (
+            source is not None
+            and not ctx._own(source)
+            and _values_in(source, [v for _d, v, _w in hits])
+        ):
+            bucket = "upstream-source:stdlib"
+    for detector, _value, _view in hits:
+        counts[(detector, bucket)] += 1
+    return counts
+
+
+def attribute_tree(
+    ctx: Context, base: Path, *, kind: str, flavor: str
+) -> tuple[Counter[tuple[str, str]], int]:
+    """Attribute every file of a staging/payload tree. Returns (counts, name-level hits)."""
+    counts: Counter[tuple[str, str]] = Counter()
+    name_hits = 0
+    for path in sorted(base.rglob("*")):
+        rel = path.relative_to(base).as_posix()
+        name_hits += name_matches(ctx.scanner, rel + ("/" if path.is_dir() else ""))
+        if not path.is_file() or path.is_symlink():
+            continue
+        data = path.read_bytes()
+        if data[:4] in {b"PK\x03\x04", b"PK\x05\x06"}:
+            try:
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    for info in archive.infolist():
+                        name_hits += name_matches(ctx.scanner, info.filename)
+                        if not info.is_dir():
+                            counts += attribute_member(ctx, rel, info.filename, archive.read(info))
+            except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+                counts[("archive", "unexplained")] += 1
+            continue
+        counts += attribute_file(ctx, data, name=rel, kind=kind, flavor=flavor)
+    return counts, name_hits
