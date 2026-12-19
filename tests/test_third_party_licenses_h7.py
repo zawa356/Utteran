@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import sys
 import tomllib
 from importlib import metadata
@@ -50,7 +51,10 @@ def _make_dist(
 
 
 def _notice_root(
-    tmp_path: Path, components: list[dict[str, Any]], webview2: dict[str, list[str]]
+    tmp_path: Path,
+    components: list[dict[str, Any]],
+    webview2: dict[str, list[str]],
+    pywebview_own: dict[str, list[str]],
 ) -> Path:
     root = tmp_path / "notices"
     for component in components:
@@ -59,7 +63,12 @@ def _notice_root(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
             component["files"][relpath] = _sha(content)
-    manifest = {"schema": 1, "webview2_binaries_sha256": webview2, "components": components}
+    manifest = {
+        "schema": 1,
+        "webview2_binaries_sha256": webview2,
+        "pywebview_own_binaries_sha256": pywebview_own,
+        "components": components,
+    }
     (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return root
 
@@ -95,14 +104,16 @@ def fixture_env(tmp_path: Path) -> dict[str, Any]:
         site, "pyinstaller", "6.0", {"pyinstaller-6.0.dist-info/COPYING.txt": b"GPL+exception\n"}
     )
     webview_dll = b"synthetic webview2 loader"
+    interop_dll = b"synthetic pywebview interop"
     view, view_paths = _make_dist(
         site,
-        "synthview",
+        "pywebview",
         "6.2.1",
         {
-            "synthview/__init__.py": b"",
-            "synthview/lib/WebView2Loader.dll": webview_dll,
-            "synthview-6.2.1.dist-info/LICENSE": b"synthview BSD\n",
+            "webview/__init__.py": b"",
+            "webview/lib/runtimes/win-x64/native/WebView2Loader.dll": webview_dll,
+            "webview/lib/WebBrowserInterop.x64.dll": interop_dll,
+            "pywebview-6.2.1.dist-info/LICENSE": b"pywebview BSD\n",
         },
     )
     components = [
@@ -111,7 +122,12 @@ def fixture_env(tmp_path: Path) -> dict[str, Any]:
         _component("native_fs", "pyo3", "0.30.1", "rust/pyo3-LICENSE-MIT"),
         _component("web_next", "vue", "3.5.44", "web-next/vue-LICENSE"),
     ]
-    notices = _notice_root(tmp_path, components, {"WebView2Loader.dll": [_sha(webview_dll)]})
+    notices = _notice_root(
+        tmp_path,
+        components,
+        {"WebView2Loader.dll": [_sha(webview_dll)]},
+        {"WebBrowserInterop.x64.dll": [_sha(interop_dll)]},
+    )
     python_license = tmp_path / "cpython" / "LICENSE.txt"
     python_license.parent.mkdir()
     python_license.write_text("PSF LICENSE AGREEMENT\n", encoding="utf-8")
@@ -123,7 +139,9 @@ def fixture_env(tmp_path: Path) -> dict[str, Any]:
             bare_paths["bare_tools/__init__.py"],
             own_paths["utteran/__init__.py"],
         ],
-        "webview_dll": view_paths["synthview/lib/WebView2Loader.dll"],
+        "webview_dll": view_paths["webview/lib/runtimes/win-x64/native/WebView2Loader.dll"],
+        "interop_dll": view_paths["webview/lib/WebBrowserInterop.x64.dll"],
+        "site": site,
         "notices": notices,
         "python_license": python_license,
     }
@@ -170,7 +188,9 @@ def test_bundle_copies_wheel_licenses_runtime_and_bootloader(fixture_env: dict[s
     index = (bundle / "INDEX.txt").read_text(encoding="utf-8")
     assert "synthlib 1.0" in index
     assert "bare-tools 0.1" in index and "no upstream license file" in index
-    assert "utteran" not in index.replace("bundled with utteran", "")
+    own, python = index.split("[python]")
+    assert "  utteran: LICENSE (top level, next to the exe)" in own
+    assert "utteran" not in python
 
 
 def test_optional_groups_follow_what_was_collected(fixture_env: dict[str, Any]) -> None:
@@ -187,14 +207,108 @@ def test_optional_groups_follow_what_was_collected(fixture_env: dict[str, Any]) 
     assert (bundle / "native-fs-rust" / "pyo3-LICENSE-MIT").read_text() == "license of pyo3\n"
     assert (bundle / "web-next" / "vue-LICENSE").read_text() == "license of vue\n"
     assert (
-        bundle / "python" / "synthview-6.2.1" / "synthview-6.2.1.dist-info" / "LICENSE"
+        bundle / "python" / "pywebview-6.2.1" / "pywebview-6.2.1.dist-info" / "LICENSE"
     ).is_file()
 
 
 def test_unreviewed_webview2_binary_fails_closed(fixture_env: dict[str, Any]) -> None:
     fixture_env["webview_dll"].write_bytes(b"a newer loader nobody reviewed")
-    with pytest.raises(tpl.LicenseBundleError, match=r"WebView2 SDK file WebView2Loader\.dll"):
+    with pytest.raises(
+        tpl.LicenseBundleError, match=r"WebView2 SDK scope file WebView2Loader\.dll"
+    ):
         _write(fixture_env, [*fixture_env["collected"], fixture_env["webview_dll"]])
+
+
+def _extra_file(env: dict[str, Any], relpath: str, data: bytes = b"synthetic binary") -> Path:
+    path = env["tmp"] / "extra" / relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+@pytest.mark.parametrize(
+    "relpath",
+    [
+        # A new SDK file name that the review never saw (inside or outside pywebview).
+        "site-packages/webview/lib/Microsoft.Web.WebView2.Wpf.dll",
+        "elsewhere/Microsoft.Web.WebView2.Core.Extra.dll",
+        # A case variant of a reviewed name.
+        "site-packages/webview/lib/runtimes/win-x64/native/webview2loader.dll",
+        "site-packages/webview/lib/microsoft.web.webview2.core.dll",
+        # Any other DLL that pywebview starts shipping next to the SDK.
+        "site-packages/webview/lib/SomethingNew.dll",
+        "site-packages/WebView/Lib/SomethingNew.DLL",
+    ],
+)
+def test_unreviewed_name_in_webview2_scope_fails_closed(
+    fixture_env: dict[str, Any], relpath: str
+) -> None:
+    extra = _extra_file(fixture_env, relpath)
+    with pytest.raises(tpl.LicenseBundleError, match="unreviewed binary"):
+        _write(fixture_env, [*fixture_env["collected"], extra])
+
+
+def test_pywebview_interop_is_pinned_and_unrelated_dlls_are_out_of_scope(
+    fixture_env: dict[str, Any],
+) -> None:
+    unrelated = [
+        _extra_file(fixture_env, "python/python312.dll"),
+        _extra_file(fixture_env, "site-packages/pythonnet/runtime/Python.Runtime.dll"),
+        _extra_file(fixture_env, "site-packages/webview/js/api.js"),
+    ]
+    bundle = _write(
+        fixture_env, [*fixture_env["collected"], fixture_env["interop_dll"], *unrelated]
+    )
+    # pywebview's own interop DLL is covered by pywebview's license, not the NuGet notice.
+    assert not (bundle / "microsoft-webview2").exists()
+
+    fixture_env["interop_dll"].write_bytes(b"changed interop")
+    shutil.rmtree(bundle)
+    with pytest.raises(tpl.LicenseBundleError, match=r"scope file WebBrowserInterop\.x64\.dll"):
+        _write(fixture_env, [*fixture_env["collected"], fixture_env["interop_dll"]])
+
+
+def test_internal_native_wheel_uses_top_level_license_and_still_bundles_rust(
+    fixture_env: dict[str, Any],
+) -> None:
+    # Same shape as `maturin build` (1.16.0) of native/safe-fs-py: no license file in the
+    # dist-info, only METADATA (License: MIT), WHEEL, a CycloneDX SBOM and RECORD.
+    # Checked on Linux (.abi3.so); the Windows build ships the same layout with a .pyd.
+    native, paths = _make_dist(
+        fixture_env["site"],
+        "utteran-native-fs",
+        "0.1.70",
+        {
+            "utteran_native_fs/__init__.py": b"from .utteran_native_fs import *\n",
+            "utteran_native_fs/utteran_native_fs.pyd": b"synthetic pyd",
+            "utteran_native_fs-0.1.70.dist-info/WHEEL": b"Generator: maturin (1.16.0)\n",
+            "utteran_native_fs-0.1.70.dist-info/sboms/utteran-safe-fs-py.cyclonedx.json": b"{}",
+        },
+    )
+    fixture_env["dists"].append(native)
+    assert tpl.license_files(native) == []
+    collected = [
+        *fixture_env["collected"],
+        paths["utteran_native_fs/__init__.py"],
+        paths["utteran_native_fs/utteran_native_fs.pyd"],
+    ]
+
+    bundle = _write(fixture_env, collected)
+
+    assert not (bundle / "python" / "utteran-native-fs-0.1.70").exists()
+    assert (bundle / "native-fs-rust" / "pyo3-LICENSE-MIT").read_text() == "license of pyo3\n"
+    index = (bundle / "INDEX.txt").read_text(encoding="utf-8")
+    assert "  utteran-native-fs: LICENSE (top level, next to the exe)" in index
+    assert "[native-fs-rust]" in index and "pyo3 0.30.1" in index
+
+
+def test_internal_native_wheel_alone_triggers_the_rust_notices(fixture_env: dict[str, Any]) -> None:
+    native, paths = _make_dist(
+        fixture_env["site"], "utteran-native-fs", "0.1.70", {"native_pkg/__init__.py": b""}
+    )
+    fixture_env["dists"].append(native)
+    bundle = _write(fixture_env, [*fixture_env["collected"], paths["native_pkg/__init__.py"]])
+    assert (bundle / "native-fs-rust" / "pyo3-LICENSE-MIT").is_file()
 
 
 def test_distribution_without_license_or_fallback_fails_closed(fixture_env: dict[str, Any]) -> None:

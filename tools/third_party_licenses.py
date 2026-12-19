@@ -32,12 +32,21 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 NOTICE_ROOT = REPO_ROOT / "packaging" / "third_party"
 MANIFEST_PATH = NOTICE_ROOT / "manifest.json"
 BUNDLE_DIR_NAME = "THIRD_PARTY_LICENSES"
-# The product itself is covered by the top-level LICENSE shipped next to the exe.
-OWN_DISTRIBUTIONS = frozenset({"utteran"})
+# The project's own distributions are covered by the top-level LICENSE shipped next to
+# the exe. ``utteran-native-fs`` is the internal maturin wheel (native/safe-fs-py,
+# ``license = {text = "MIT"}``); maturin 1.16 writes no license file into its dist-info,
+# so it must not reach the third-party "ships no license file" gate. The Rust crates
+# linked into it are still bundled from packaging/third_party (native_fs group).
+OWN_DISTRIBUTIONS = frozenset({"utteran", "utteran-native-fs"})
+NATIVE_FS_DISTRIBUTION = "utteran-native-fs"
 # Always embedded even though no collected Python file belongs to it: the bootloader.
 ALWAYS_DISTRIBUTIONS = ("pyinstaller",)
 NATIVE_FS_PREFIX = "utteran_native_fs"
 _LICENSE_NAME = re.compile(r"^(licen[cs]e|copying|notice|authors)", re.IGNORECASE)
+# WebView2 SDK scope: any collected file named like a WebView2 SDK binary (any case), and
+# every DLL inside pywebview's ``webview/lib`` directory. Other DLLs (CPython, pythonnet,
+# ...) are outside this check; their notices come from their own distribution metadata.
+_WEBVIEW2_SDK_NAME = re.compile(r"^(microsoft\.web\.webview2|webview2loader)", re.IGNORECASE)
 
 
 class LicenseBundleError(RuntimeError):
@@ -138,17 +147,39 @@ def _copy(source: Path, destination: Path) -> None:
     shutil.copyfile(source, destination)
 
 
+def _in_pywebview_lib(path: Path) -> bool:
+    parts = [part.lower() for part in path.parts[:-1]]
+    return any(parts[i : i + 2] == ["webview", "lib"] for i in range(len(parts) - 1))
+
+
 def _check_webview2(paths: Iterable[Path], manifest: Mapping[str, Any]) -> bool:
-    known: Mapping[str, list[str]] = manifest["webview2_binaries_sha256"]
+    """Fail closed on any unreviewed binary in the WebView2 SDK scope.
+
+    Names are compared exactly, so an unknown SDK file name, a case variant of a known one
+    or a changed digest stops the build. pywebview's own interop DLLs in the same folder
+    are pinned separately and covered by pywebview's license. Returns whether any WebView2
+    SDK binary was collected (then the NuGet LICENSE/NOTICE must ship).
+    """
+    sdk: Mapping[str, list[str]] = manifest["webview2_binaries_sha256"]
+    own: Mapping[str, list[str]] = manifest["pywebview_own_binaries_sha256"]
     present = False
     for path in paths:
-        allowed = known.get(path.name)
-        if allowed is None:
+        sdk_named = bool(_WEBVIEW2_SDK_NAME.match(path.name))
+        if not sdk_named and not (path.suffix.lower() == ".dll" and _in_pywebview_lib(path)):
             continue
-        present = True
+        if path.name in sdk:
+            present = True
+            allowed = sdk[path.name]
+        elif not sdk_named and path.name in own:
+            allowed = own[path.name]
+        else:
+            raise LicenseBundleError(
+                f"unreviewed binary {path.name} in the WebView2 SDK scope; review it and update "
+                "packaging/third_party (manifest.json and the NuGet LICENSE/NOTICE)"
+            )
         if sha256_file(path) not in allowed:
             raise LicenseBundleError(
-                f"WebView2 SDK file {path.name} is not the reviewed NuGet build; "
+                f"WebView2 SDK scope file {path.name} is not the reviewed build; "
                 "update packaging/third_party (manifest.json and the NuGet LICENSE/NOTICE)"
             )
     return present
@@ -188,7 +219,12 @@ def write_bundle(
     index += ["[python-runtime]", "  CPython: python-runtime/LICENSE.txt", ""]
     _copy(python_license, bundle / "python-runtime" / "LICENSE.txt")
 
-    index.append("[python] (license files copied from each distribution's metadata)")
+    index += ["[own]"]
+    index += [
+        f"  {name}: LICENSE (top level, next to the exe)"
+        for name in sorted(OWN_DISTRIBUTIONS & owners.keys())
+    ]
+    index += ["", "[python] (license files copied from each distribution's metadata)"]
     for name in sorted(owners):
         if name in OWN_DISTRIBUTIONS:
             continue
@@ -215,7 +251,9 @@ def write_bundle(
     groups = []
     if _check_webview2(collected, manifest):
         groups.append(("webview2", "microsoft-webview2"))
-    if any(p.name.startswith(NATIVE_FS_PREFIX) for p in collected):
+    if NATIVE_FS_DISTRIBUTION in owners or any(
+        p.name.startswith(NATIVE_FS_PREFIX) for p in collected
+    ):
         groups.append(("native_fs", "native-fs-rust"))
     if include_web_next:
         groups.append(("web_next", "web-next"))

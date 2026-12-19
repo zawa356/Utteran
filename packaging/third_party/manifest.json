@@ -14,6 +14,14 @@
       "eb5335edeaa6f2122c044e82aab2351dc8c9b4e0fe5e578c71922fb61be285e7"
     ]
   },
+  "pywebview_own_binaries_sha256": {
+    "WebBrowserInterop.x64.dll": [
+      "f6a646470f0e1058224a52e8e2e217501dca46939b30bfc9a5dd4dcdd43f088d"
+    ],
+    "WebBrowserInterop.x86.dll": [
+      "4e527297fbea7c5a0419f3a6af307c2681787beb0bf0ef3fea849a7fd85a08dc"
+    ]
+  },
   "components": [
     {
       "id": "nuget:Microsoft.Web.WebView2",
