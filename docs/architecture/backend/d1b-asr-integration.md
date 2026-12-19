@@ -95,6 +95,16 @@ as before (covered by `tests/test_whisper_cpp*.py` and a backward-compat test).
 
 ## Integration gaps (to be resolved by the integration PR, not here)
 
+Correction (owner review on `c4f34d6`): an earlier version listed "initial prompt in native
+argv" as gap 10. That was wrong. `build_command` only builds an intermediate list; on the
+private path `_run_process(..., private_cwd=...)` sends those arguments (including
+`--prompt` and the relative staged names) as a NUL-separated UTF-8 payload on stdin and
+launches `[executable, "--utteran-stdin"]`. The prompt is never in the OS argv or the
+environment. `test_whisper_cpp_private_route_through_the_runner` now checks this at the
+`subprocess.Popen` boundary (argv, environment and stdin payload) without a model; the
+existing private stdin contract and shared code are unchanged.
+
+
 1. **whisper.cpp result model ID.** The adapter reports the canonical ID (`base`), while
    the D1-A parent check `stages.backends._check_identity` expects `request.model` (the
    local path). faster-whisper reports the loaded path, so it passes. The test pins this
@@ -127,9 +137,6 @@ as before (covered by `tests/test_whisper_cpp*.py` and a backward-compat test).
    `worker_runtime` is out of scope. The integration should share one implementation.
 9. **Single GPU without binding** is stricter than B3 (which accepts the binding only):
    unbound multi-GPU requests are refused.
-10. **Initial prompt in native argv** (observed, unchanged adapter behaviour): the
-    whisper.cpp private path passes `--prompt` on the command line. It is request data,
-    not the private context, but it is visible in the process list of the host.
 
 ## Stage venv dependencies
 
@@ -139,6 +146,9 @@ whisper.cpp child: no Python inference dependency; the pinned native release
 OpenVINO IR) under `model_root`. Venv provisioning is out of scope.
 
 ## Remaining tests (NOT_RUN here)
+
+* The native child in the private-path test is a Python stand-in; the real `whisper-cli`
+  reading `--utteran-stdin` is not exercised here (no native binary in this environment).
 
 * Real CPU inference with an anonymous, fixed-revision tiny model (the Hub host is not
   reachable from this environment; NOT_RUN).

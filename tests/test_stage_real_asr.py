@@ -1,7 +1,8 @@
 """D1-B (limited, #99/#112): child-side ASR stage factory ``prepare_asr_stage``.
 
-Model-free: CTranslate2's ``WhisperModel``, the device probe, the native process and the
-GPU lookups are replaced by fakes; staging, request checks, the adapters' own load checks
+Model-free: CTranslate2's ``WhisperModel``, the device probe, the native executable (a
+Python stand-in launched at the real ``subprocess.Popen`` boundary) and the GPU lookups are
+fakes; staging, the private stdin payload, request checks, the adapters' own load checks
 and the D1-A ``runner._run`` sequence are product code. Nothing here is GPU, Intel or
 Windows evidence (NOT_RUN); real CPU inference is a separate, manual harness run.
 """
@@ -614,11 +615,10 @@ def _whisper_cpp(
     return Case(_request(config, audio), config, "base", model_root, native_root, model_dir)
 
 
-class NativeRunner:
-    """Stands in for the native process only; checks the private relative staging."""
+class FailingNative:
+    """Stands in for ``_run_process`` only: a native child that fails once launched."""
 
-    def __init__(self, fail: bool = False) -> None:
-        self.fail = fail
+    def __init__(self) -> None:
         self.commands: list[list[str]] = []
 
     def __call__(
@@ -632,45 +632,69 @@ class NativeRunner:
     ) -> str:
         assert private_cwd is not None
         self.commands.append(list(command))
-        if self.fail:
-            raise BackendUnavailableError("synthetic native failure")
-        for flag in ("-m", "-f", "--vad-model"):
-            if flag in command:
-                argument = Path(command[command.index(flag) + 1])
-                assert not argument.is_absolute() and (private_cwd / argument).is_file()
-        output = private_cwd / Path(command[command.index("-of") + 1])
-        output.with_suffix(".json").write_text(
-            json.dumps(
-                {
-                    "result": {"language": "ja"},
-                    "transcription": [
-                        {"offsets": {"from": 250, "to": 1000}, "text": "合成", "tokens": []}
-                    ],
-                }
-            ),
-            encoding="utf-8",
-        )
-        return ""
+        raise BackendUnavailableError("synthetic native failure")
+
+
+_NATIVE_CHILD = r"""
+import json, pathlib, sys
+body = sys.stdin.buffer.read()
+pathlib.Path(sys.argv[1]).write_bytes(body)
+args = body.decode("utf-8").split("\0")[:-1]
+for flag in ("-m", "-f", "--vad-model"):
+    staged = pathlib.Path(args[args.index(flag) + 1])
+    if staged.is_absolute() or not staged.is_file():
+        sys.exit(3)
+output = pathlib.Path(args[args.index("-of") + 1]).with_suffix(".json")
+output.write_text(json.dumps({
+    "result": {"language": "ja"},
+    "transcription": [{"offsets": {"from": 250, "to": 1000}, "text": "x", "tokens": []}],
+}), encoding="utf-8")
+print("utteran encoder Vulkan0", file=sys.stderr)
+"""
 
 
 def test_whisper_cpp_private_route_through_the_runner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Through the unmocked ``_run_process``: the OS boundary is ``subprocess.Popen``.
+
+    The private path turns the built argument list into a NUL-separated stdin payload and
+    launches ``[executable, "--utteran-stdin"]``; the prompt and staged names reach the
+    native child on stdin only, never in its argv or environment.
+    """
     case = _whisper_cpp(tmp_path, monkeypatch)
-    native = NativeRunner()
-    monkeypatch.setattr(whisper_cpp, "_run_process", native)
+    prompt = "非公開の合成プロンプト"
+    capture = tmp_path / "stdin.bin"
+    launches: list[tuple[list[str], dict[str, str], Path]] = []
+    real_popen = subprocess.Popen
+    monkeypatch.setattr(whisper_cpp, "resolve_runtime_library_dirs", lambda _: ())
+    monkeypatch.setattr(
+        "utteran.capabilities.fingerprints.windows_display_adapter",
+        lambda: ("Synthetic GPU", "PCI\\VEN_8086", "0"),
+    )
     monkeypatch.setattr(whisper_cpp, "_private_route", lambda stderr, v: ("vulkan", "vulkan"))
+
+    def launch(command: list[str], **kwargs: Any) -> Any:
+        launches.append((list(command), dict(kwargs["env"]), Path(kwargs["cwd"])))
+        child = [sys.executable, "-I", "-c", _NATIVE_CHILD, str(capture)]
+        return real_popen(child, **kwargs)
+
+    monkeypatch.setattr(whisper_cpp.subprocess, "Popen", launch)
     with _enter(case) as backend:
         assert isinstance(backend.adapter, WhisperCppBackend)
         assert backend.adapter._allow_fallback is False
         result = _run(case.request, backend, CancelToken(), _emit_log()[1])
-    (command,) = native.commands
-    joined = "\0".join(command)
-    assert str(tmp_path) not in joined[len(command[0]) :]  # argv carries no private path
-    # Observed, unchanged adapter behaviour (recorded as an integration gap): the request's
-    # initial prompt reaches the native argv. It is request data, not the private context.
-    assert command[command.index("--prompt") + 1] == "非公開の合成プロンプト"
-    assert "--vad-model" in command  # Silero VAD from the injected model root, not switched off
+    ((argv, environment, cwd),) = launches
+    executable = NativeBuilder(case.native_root or tmp_path).worker_executable({}, "vulkan")
+    assert argv == [str(executable), "--utteran-stdin"]
+    assert not cwd.exists()  # private staging directory removed after the run
+    exposed = json.dumps([argv[1:], sorted(environment.items())], ensure_ascii=False)
+    for private in (prompt, str(case.model_root), str(case.model_dir), case.request.audio_path):
+        assert private not in exposed
+    payload_args = capture.read_bytes().decode("utf-8").split("\0")[:-1]
+    assert payload_args[payload_args.index("--prompt") + 1] == prompt  # on stdin only
+    assert "--vad-model" in payload_args  # Silero VAD from the injected model root
+    assert not any(str(tmp_path) in arg for arg in payload_args)  # relative staging only
     payload = TranscriptionPayload.model_validate(result)
     assert (payload.backend, payload.device, payload.model_id) == ("whisper-cpp", "vulkan", "base")
     assert payload.duration == 1.0  # whisper.cpp's own time base (no WAV duration in JSON)
@@ -686,7 +710,7 @@ def test_whisper_cpp_native_failure_has_a_fixed_code_and_no_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = _whisper_cpp(tmp_path, monkeypatch)
-    native = NativeRunner(fail=True)
+    native = FailingNative()
     monkeypatch.setattr(whisper_cpp, "_run_process", native)
     with pytest.raises(BackendUnavailableError) as caught, _enter(case) as backend:
         _run(case.request, backend, CancelToken(), _emit_log()[1])
