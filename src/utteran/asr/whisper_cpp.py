@@ -99,9 +99,18 @@ class WhisperCppBackend(ASRBackend):
         *,
         allow_fallback: bool | None = None,
         private_model: tuple[str, Path] | None = None,
+        private_roots: tuple[Path, Path] | None = None,
     ) -> None:
+        # D1-B (#112): a stage child does not inherit UTTERAN_DATA_ROOT, so it passes the
+        # managed ``(native root, model root)`` explicitly. Only together with a private
+        # model; the default and B3 calls (no roots) resolve the data root exactly as before.
+        if private_roots is not None and (
+            private_model is None or not all(root.is_absolute() for root in private_roots)
+        ):
+            raise BackendUnavailableError("whisper.cpp private roots require a private model")
         self.settings = settings or WhisperCppConfig()
         self._private_model = private_model
+        self._private_roots = private_roots
         self.observed_route: tuple[str, str] | None = None
         self._allow_fallback = private_model is None and (
             self.settings.variant == "auto" if allow_fallback is None else allow_fallback
@@ -158,7 +167,7 @@ class WhisperCppBackend(ASRBackend):
             )
         model_path = directory / entry.artifact_filename
         builder = NativeBuilder(
-            resolve_data_paths().native if self._private_model is not None else resolve_native_dir()
+            self._private_native_root() if self._private_model is not None else resolve_native_dir()
         )
         manifest = builder.load_manifest()
         backends = manifest.get("backends")
@@ -241,7 +250,7 @@ class WhisperCppBackend(ASRBackend):
                     resolved_vad = _resolve_vad_model(self.settings)
                 else:
                     vad_entry = get_model("whisper-cpp-vad:silero-v6.2.0")
-                    resolved_vad = ModelManager(resolve_data_paths().models).managed_path(
+                    resolved_vad = ModelManager(self._private_model_root()).managed_path(
                         vad_entry
                     ) / (vad_entry.artifact_filename or "")
                     if not resolved_vad.is_file():
@@ -389,6 +398,14 @@ class WhisperCppBackend(ASRBackend):
             repetition_limit=self.settings.repetition_limit,
             max_word_duration_seconds=self.settings.max_word_duration_seconds,
         )
+
+    def _private_native_root(self) -> Path:
+        roots = self._private_roots
+        return resolve_data_paths().native if roots is None else roots[0]
+
+    def _private_model_root(self) -> Path:
+        roots = self._private_roots
+        return resolve_data_paths().models if roots is None else roots[1]
 
     def _record_inputs(
         self,
