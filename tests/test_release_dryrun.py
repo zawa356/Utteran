@@ -445,6 +445,8 @@ def test_workflow_triggers_only_on_its_own_files_and_manual_dispatch() -> None:
             ".github/workflows/windows-package-dryrun.yml",
             "tools/release_dryrun/**",
             "tests/test_release_dryrun.py",
+            # 0.1.82: a build.ps1 change re-runs the real build and its output checks.
+            "build.ps1",
         ]
     )
 

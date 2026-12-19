@@ -11,6 +11,7 @@ on:
       - ".github/workflows/windows-package-dryrun.yml"
       - "tools/release_dryrun/**"
       - "tests/test_release_dryrun.py"
+      - "build.ps1"
   workflow_dispatch:
 
 permissions:
