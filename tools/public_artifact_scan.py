@@ -114,6 +114,16 @@ _LICENSE_NAME = re.compile(
     r"(?:licen[cs]e|copying|copyright|notice|third[-_ ]?party[-_ ]?notices?)(?:[-._].*)?"
 )
 _LICENSE_DIRS = frozenset({"licenses", "license", "licences"})
+# Upstream notice files that must ship verbatim and list contributor e-mail addresses on
+# lines without a copyright mark (sprint 2, #125/#140). Exact file name and exact SHA-256
+# only: any other bytes, any other name and every other detector are judged as usual.
+# Rust std 1.97.0 ``share/doc/rust/COPYRIGHT-library.html`` = packaging/third_party/
+# manifest.json ``sysroot_files`` (tests keep the two equal).
+PINNED_NOTICE_SHA256: dict[str, frozenset[str]] = {
+    "copyright-library.html": frozenset(
+        {"0a65bb747c49c7bb816cbc7188319bd6e4e8d08091c1190b8a3c0971c47968ed"}
+    ),
+}
 _WINDOWS_RESERVED = frozenset(
     {"con", "prn", "aux", "nul"}
     | {f"com{n}" for n in range(1, 10)}
@@ -246,6 +256,16 @@ def _is_license_name(name: str) -> bool:
     )
 
 
+def _is_pinned_notice(name: str | None, data: bytes) -> bool:
+    if name is None:
+        return False
+    parts = _normalized_parts(name)
+    if not parts:
+        return False
+    digests = PINNED_NOTICE_SHA256.get(parts[-1].casefold())
+    return digests is not None and hashlib.sha256(data).hexdigest() in digests
+
+
 def _copyright_line(data: bytes, start: int, end: int) -> bool:
     line_start = data.rfind(b"\n", 0, start) + 1
     line_end = data.find(b"\n", end)
@@ -260,13 +280,17 @@ def _ci_runner_path(value: bytes) -> bool:
     )
 
 
-def _classify_matches(data: bytes, *, license_context: bool) -> Iterator[tuple[str, str, str]]:
+def _classify_matches(
+    data: bytes, *, license_context: bool, pinned_notice: bool = False
+) -> Iterator[tuple[str, str, str]]:
     """Yield (category, detector, severity) per match; the matched value never leaves."""
     for pattern in SCAN.PATTERNS:
         for match in pattern.regex.finditer(data):
             value = match.group(0)
             if pattern.placeholders_allowed and SCAN._is_placeholder(pattern.name, value):
                 yield "test-placeholder", pattern.name, INFO
+            elif pattern.name == "email-address" and pinned_notice:
+                yield "license-notice", "pinned-license-notice-email", INFO
             elif pattern.name == "absolute-user-path" and _ci_runner_path(value):
                 yield "known-build-path", "ci-runner-user-path", INFO
             elif (
@@ -393,9 +417,17 @@ class _InputState:
 
 
 def _scan_text(
-    state: _InputState, data: bytes, entry: str, where: str, *, license_context: bool = False
+    state: _InputState,
+    data: bytes,
+    entry: str,
+    where: str,
+    *,
+    license_context: bool = False,
+    pinned_notice: bool = False,
 ) -> None:
-    for category, detector, severity in _classify_matches(data, license_context=license_context):
+    for category, detector, severity in _classify_matches(
+        data, license_context=license_context, pinned_notice=pinned_notice
+    ):
         state.add(entry, where, category, detector, severity)
 
 
@@ -438,7 +470,14 @@ def _scan_entry(state: _InputState, name: str | None, data: bytes, entry: str, d
     if _scan_nested(state, data, entry, depth):
         return
     license_context = name is not None and _is_license_name(name)
-    _scan_raw(state, data, entry, "content", license_context=license_context)
+    _scan_raw(
+        state,
+        data,
+        entry,
+        "content",
+        license_context=license_context,
+        pinned_notice=_is_pinned_notice(name, data),
+    )
     if data[:2] == b"MZ":
         state.coverage["pe_files_raw_strings"] += 1
         for problem in _pe_problems(data):
@@ -451,10 +490,21 @@ def _scan_entry(state: _InputState, name: str | None, data: bytes, entry: str, d
 
 
 def _scan_raw(
-    state: _InputState, data: bytes, entry: str, where: str, *, license_context: bool = False
+    state: _InputState,
+    data: bytes,
+    entry: str,
+    where: str,
+    *,
+    license_context: bool = False,
+    pinned_notice: bool = False,
 ) -> None:
-    """Raw bytes (UTF-8/ASCII and visible binary strings) plus both UTF-16LE alignments."""
-    _scan_text(state, data, entry, where, license_context=license_context)
+    """Raw bytes (UTF-8/ASCII and visible binary strings) plus both UTF-16LE alignments.
+
+    ``pinned_notice`` applies to the plain view of the member's own content only.
+    """
+    _scan_text(
+        state, data, entry, where, license_context=license_context, pinned_notice=pinned_notice
+    )
     for view in _utf16le_views(data):
         _scan_text(state, view, entry, where + "-utf16le", license_context=license_context)
 
@@ -674,6 +724,39 @@ def _zip_data_end(stream: IO[bytes], info: zipfile.ZipInfo, data_end: int, start
     return -1
 
 
+def _empty_deflate_directory(stream: IO[bytes], info: zipfile.ZipInfo) -> bool:
+    """A directory member declared empty whose member region is exactly one complete,
+    empty deflate stream: decompresses to 0 bytes, ends inside the region and leaves no
+    byte after its end. Anything else is judged as a directory entry with data."""
+    if info.file_size != 0 or info.compress_type != zipfile.ZIP_DEFLATED:
+        return False
+    if info.flag_bits & 0x1 or not 0 < info.compress_size <= 16:
+        return False
+    position = stream.tell()
+    try:
+        stream.seek(info.header_offset)
+        header = stream.read(30)
+        if len(header) < 30 or header[:4] != b"PK\x03\x04":
+            return False
+        name_length, extra_length = struct.unpack_from("<HH", header, 26)
+        stream.seek(info.header_offset + 30 + name_length + extra_length)
+        raw = stream.read(info.compress_size)
+        if len(raw) != info.compress_size:
+            return False
+        decompressor = zlib.decompressobj(-15)
+        output = decompressor.decompress(raw, 1)
+        return (
+            output == b""
+            and decompressor.eof
+            and not decompressor.unused_data
+            and not decompressor.unconsumed_tail
+        )
+    except (OSError, ValueError, struct.error, zlib.error):
+        return False
+    finally:
+        stream.seek(position)
+
+
 def _check_zip_member_extent(
     state: _InputState, stream: IO[bytes], info: zipfile.ZipInfo, data_start: int, entry: str
 ) -> None:
@@ -818,6 +901,12 @@ def _scan_zip(state: _InputState, stream: IO[bytes], *, prefix: str, depth: int)
             if info.is_dir():
                 if not (info.file_size or info.compress_size):
                     _scan_name(state, info.filename, entry, None)
+                    continue
+                if _empty_deflate_directory(stream, info):
+                    # Writers such as .NET ZipArchive (build.ps1) store an empty folder as
+                    # an empty deflate stream; it carries no bytes (sprint 2, #140).
+                    _scan_name(state, info.filename, entry, None)
+                    state.add(entry, "name", "archive-structure", "empty-deflate-directory", INFO)
                     continue
                 # A name ending in "/" can still carry data: read it like a file.
                 state.add(entry, "name", "archive-structure", "directory-entry-with-data", BLOCKING)

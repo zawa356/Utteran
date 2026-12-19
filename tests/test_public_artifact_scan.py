@@ -712,3 +712,90 @@ def test_errors_and_usage_never_print_exception_text_or_arguments(
         PAS.main(["--bogus", USER_PATH])
     assert raised.value.code == PAS.EXIT_ERROR
     _assert_value_free(capsys.readouterr().err)
+
+
+# --- sprint 2: pinned upstream notice (Rust std COPYRIGHT-library.html) ----------------
+
+
+def test_pinned_notice_digest_matches_the_third_party_manifest() -> None:
+    manifest = json.loads(
+        (Path(__file__).parents[1] / "packaging" / "third_party" / "manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    digests = {
+        digest
+        for entry in manifest["components"]
+        for name, digest in (entry.get("sysroot_files") or {}).items()
+        if name.endswith("/COPYRIGHT-library.html")
+    }
+    assert digests and digests == set(PAS.PINNED_NOTICE_SHA256["copyright-library.html"])
+
+
+def test_pinned_notice_only_downgrades_its_own_emails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contributor = "contributor" + "@" + "upstream" + "project.test"
+    notice = f"<li>Some crate by A. Person &lt;{contributor}&gt;</li>\n<p>{TOKEN}</p>\n".encode()
+    digest = hashlib.sha256(notice).hexdigest()
+    monkeypatch.setitem(PAS.PINNED_NOTICE_SHA256, "copyright-library.html", frozenset({digest}))
+
+    pinned = PAS.scan_inputs(
+        [
+            _write(
+                tmp_path,
+                "pinned.zip",
+                _zip_bytes([("THIRD_PARTY_LICENSES/rust/COPYRIGHT-library.html", notice)]),
+            )
+        ]
+    )
+    assert "pinned-license-notice-email" in _detectors(pinned, "info")
+    assert "email-address" not in _detectors(pinned, "blocking")
+    # Other detectors in the same pinned file are judged as usual (the token still blocks).
+    assert pinned["verdict"] == "blocking"
+    assert _detectors(pinned, "blocking")
+
+    # Same name, other bytes (another address): blocking as before.
+    other = notice.replace(contributor.encode(), EMAIL.encode())
+    changed = PAS.scan_inputs(
+        [
+            _write(
+                tmp_path,
+                "changed.zip",
+                _zip_bytes([("THIRD_PARTY_LICENSES/rust/COPYRIGHT-library.html", other)]),
+            )
+        ]
+    )
+    assert "email-address" in _detectors(changed, "blocking")
+    assert "pinned-license-notice-email" not in _detectors(changed, "info")
+
+    # Same bytes under another name: no exception.
+    renamed = PAS.scan_inputs(
+        [_write(tmp_path, "renamed.zip", _zip_bytes([("docs/notice.html", notice)]))]
+    )
+    assert "email-address" in _detectors(renamed, "blocking")
+    assert "pinned-license-notice-email" not in _detectors(renamed, "info")
+
+
+def test_empty_deflate_directory_is_not_a_directory_with_data(tmp_path: Path) -> None:
+    """Sprint 2: .NET ZipArchive (build.ps1) stores an empty folder as an empty deflate
+    stream (2 bytes, declared size 0). Only that exact shape is accepted."""
+    empty = _raw_zip([{"name": "src/empty/", "content": b"", "method": 8}])
+    report = PAS.scan_inputs([_write(tmp_path, "empty-dir.zip", empty)])
+    assert report["verdict"] == "clean" and report["inputs"][0]["status"] == "complete"
+    assert "empty-deflate-directory" in _detectors(report, "info")
+
+    secret = TOKEN.encode()
+    bad = {
+        # empty stream followed by bytes inside the member region
+        "trailing": {"name": "d/", "content": b"", "method": 8, "region": _deflate(b"") + secret},
+        # declared empty but the stream decompresses to data
+        "data": {"name": "d/", "content": secret, "method": 8, "file_size": 0},
+        # stored (not deflate) bytes under a directory name
+        "stored": {"name": "d/", "content": b"", "region": secret, "file_size": 0},
+    }
+    for label, entry in bad.items():
+        result = PAS.scan_inputs([_write(tmp_path, f"bad-{label}.zip", _raw_zip([entry]))])
+        assert "empty-deflate-directory" not in _detectors(result), label
+        assert result["verdict"] != "clean", label
+        assert "directory-entry-with-data" in _detectors(result, "blocking"), label

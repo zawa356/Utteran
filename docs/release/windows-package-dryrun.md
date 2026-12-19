@@ -19,7 +19,7 @@ Windows runner で再現し、生成物を検査する**開発用**の仕組み�
 
 ## 起動条件と権限
 
-- `pull_request` は上表の3ファイルと `build.ps1`（0.1.82 から）が変わったときだけ起動します。既存の CI、Native、Native distribution とは独立です。
+- `pull_request` は上表の3ファイルと `build.ps1`（0.1.82 から）、`packaging/**`・`tools/third_party_licenses.py`・`tools/public_artifact_scan.py`・`tests/test_release_notices.py`（0.2.0 スプリント2 から）が変わったときだけ起動します。既存の CI、Native、Native distribution とは独立です。
 - `workflow_dispatch` は入力なしです。GitHub は既定ブランチにある workflow だけを手動実行できるため、
   main へ統合されるまでは PR からの起動だけが使えます。統合後は Actions 画面で対象ブランチを選んで実行します。
 - `permissions: contents: read` のみ。`pull_request_target`、secret、書き込み token、署名、attestation、
@@ -59,6 +59,25 @@ Windows runner で再現し、生成物を検査する**開発用**の仕組み�
 
 installer の中身の展開（固定の安全な extractor による読み取り）は未実施です。
 
+### 0.2.0 スプリント2 で追加した検査
+
+- **第三者通知（`--notices`、`tools/release_dryrun/notices.py`）**: 両 staging の `THIRD_PARTY_LICENSES/` について、
+  `INDEX.txt` に載る全ファイルの存在と載っていないファイルがないこと、`packaging/third_party/manifest.json` の
+  原本（WebView2 SDK、Rust crate と std の `COPYRIGHT-library.html`、web-next の npm、proxy-tools＋Werkzeug）の
+  SHA-256、`[python]` 節の各 license が build venv（`.venvs/win-gui-build`）の `*.dist-info` 原本と同一であること、
+  各グループが該当部品の同梱と一致すること（適用範囲）、VC++ runtime の DLL がないことを照合します。portable ZIP は
+  staging とファイル単位で同一であることを既存検査で確認しているため、同じ通知を持ちます。
+- **PyInstaller payload の読取り（`tools/release_dryrun/pyinstaller_payload.py`）**: raw 検査では読めない
+  `utteran-gui.exe` 内の CArchive と PYZ を、build venv の固定 PyInstaller（`uv.lock`）自身の reader で読み、
+  同じ run の `PKG-00.toc`／`PYZ-00.toc` と一覧を照合したうえで、展開した bytes（PYZ は unmarshal しない）を
+  専用の一時領域（`RUNNER_TEMP`）に書きます。exe は実行しません。
+- **privacy gate（`tools/release_dryrun/privacy_gate.py`）**: 同じ build の installer payload（`installer.iss`
+  [Files] のとおりに一時領域へ複写したもの）、portable staging、portable ZIP（sidecar の SHA-256 固定）、
+  installer raw（同）、各 exe 単体、各 PyInstaller payload を `tools/public_artifact_scan.py` で検査します。
+  blocking・拒否が 0 で、読めなかった部分が「exe 単体の PyInstaller archive（payload を読んで検査済み）」と
+  「installer の Inno Setup payload（installer payload の複写を検査済み）」だけで説明できるときに限り PASS です。
+  incomplete を clean とは扱いません。report は件数・固定コード・入力 SHA-256 だけで、名前や値を含みません。
+
 ## NOT_RUN
 
 installer の install／uninstall、payload 展開、GUI 起動、新UI の実動作、native 推論、コード署名、
@@ -68,8 +87,9 @@ install は行いません。
 ## privacy と artifact
 
 公開 repo の Actions artifact は誰でも見られる可能性があるため、exe、zip、生の build ログ、staging は
-upload しません。upload するのは `report.json`（7日保持）だけで、内容は repo 相対名、サイズ、digest、版、
-commit、固定 finding code に限ります。report に build root の絶対パスや Windows の絶対パスが入りそうな
+upload しません。upload するのは `report.json` と `privacy-report.json`（7日保持）だけで、内容は repo 相対名、
+サイズ、digest、版、commit、固定 finding code、検査件数に限ります。PyInstaller payload と installer payload の
+複写は runner の一時領域にだけ置きます。report に build root の絶対パスや Windows の絶対パスが入りそうな
 場合、検査ツールは report を書かずに止まります。実 binary の開発用 upload は、タスクI（artifact privacy
 検査）の成果と通知同梱の扱いが確立したあとで、別途オーナー承認を得てから検討します。
 

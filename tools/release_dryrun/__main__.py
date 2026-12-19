@@ -17,6 +17,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expected-commit", required=True, help="commit the run must have built")
     parser.add_argument("--report", type=Path, required=True, help="value-free JSON report")
     parser.add_argument("--summary", type=Path, help="append a Markdown summary here")
+    parser.add_argument(
+        "--notices",
+        action="store_true",
+        help="also verify THIRD_PARTY_LICENSES of both staging trees (sprint 2)",
+    )
     args = parser.parse_args(argv)
     try:
         facts = json.loads(args.facts.read_text(encoding="utf-8-sig"))
@@ -26,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(facts, dict):
         print("release-dryrun: facts must be a JSON object", file=sys.stderr)
         return 2
-    report = verify(args.root.resolve(), facts, args.expected_commit)
+    report = verify(args.root.resolve(), facts, args.expected_commit, notices=args.notices)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(
         json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

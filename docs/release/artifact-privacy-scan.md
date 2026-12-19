@@ -91,6 +91,8 @@ artifact 用に追加した分類（名前の完全一致か拡張子だけ。�
 | `license-copyright-email` | license / notice / copying 系の名前か `licenses/` 配下の file で、かつ同じ行に `Copyright` / `(c)` / `©` がある mail address。名前だけ、または同じ行に著作権表記がない場合は blocking のまま |
 | `reviewed-synthetic-media` | 既存 manifest の exact path + git blob と一致する合成 fixture（archive 内の相対 path が repo の path と完全一致する場合だけ） |
 | `typescript-source-path` | `.ts` が NUL なし UTF-8 の TypeScript（既存規則） |
+| `pinned-license-notice-email` | 0.2.0 スプリント2。ファイル名が `COPYRIGHT-library.html` と完全一致し、かつ中身の SHA-256 が `PINNED_NOTICE_SHA256`（Rust std 1.97.0、`packaging/third_party/manifest.json` の `sysroot_files` と同値であることを試験で確認）と一致する file の、生 bytes の mail address だけ。同じ file の他の detector、別の bytes・別の名前・UTF-16LE view は通常どおり（別 email や token は blocking のまま、回帰試験あり） |
+| `empty-deflate-directory` | 0.2.0 スプリント2。`/` で終わる ZIP member で、宣言サイズ 0、deflate、member 領域（16 bytes 以下）がちょうど1個の完結した空 deflate stream（展開長 0、stream が領域内で終わり、後ろに bytes がない）。.NET `ZipArchive`（`build.ps1`）が空フォルダをこの形で書く。中身・余剰・stored の bytes がある directory 名 member は `directory-entry-with-data` で blocking のまま |
 
 広い allowlist、名前だけの例外、原本の許可を理由にした除外は作らない。
 

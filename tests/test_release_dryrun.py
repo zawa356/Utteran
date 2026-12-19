@@ -447,6 +447,11 @@ def test_workflow_triggers_only_on_its_own_files_and_manual_dispatch() -> None:
             "tests/test_release_dryrun.py",
             # 0.1.82: a build.ps1 change re-runs the real build and its output checks.
             "build.ps1",
+            # 0.2.0 sprint 2: notice folder and artifact privacy gate of the same build.
+            "packaging/**",
+            "tools/third_party_licenses.py",
+            "tools/public_artifact_scan.py",
+            "tests/test_release_notices.py",
         ]
     )
 
@@ -495,8 +500,10 @@ def test_workflow_uploads_only_the_redacted_report() -> None:
     uploads = [s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
     assert len(uploads) == 1
     options = uploads[0]["with"]
-    assert str(options["path"]).endswith("report.json")
-    assert not re.search(r"\.(exe|zip|log)\b|dist|staging", str(options["path"]))
+    paths = str(options["path"]).splitlines()
+    # Sprint 2: the value-free privacy gate report travels with the dry-run report.
+    assert [Path(p).name for p in paths] == ["privacy-report.json", "report.json"]
+    assert not re.search(r"\.(exe|zip|log)\b|dist|staging|pyi-", str(options["path"]))
     assert int(options["retention-days"]) <= 7
 
 
@@ -511,3 +518,78 @@ def test_workflow_runs_the_real_build_script_and_the_checker() -> None:
     assert re.search(r'INNO_SETUP_ISCC_SHA256: "[0-9a-f]{64}"', text)
     assert "inno_setup_digest_mismatch" in text
     assert "Get-AuthenticodeSignature" in text
+
+
+def test_notices_are_checked_only_when_asked(build: tuple[Path, dict]) -> None:
+    """Sprint 2: ``--notices`` adds the THIRD_PARTY_LICENSES check of both staging trees."""
+    root, facts = build
+    plain = verify(root, facts, COMMIT)
+    assert plain["status"] == "PASS"
+    report = verify(root, facts, COMMIT, notices=True)
+    missing = {f["subject"] for f in report["findings"] if f["code"] == "notice_index_missing"}
+    assert missing == {
+        "dist/staging/installer-gui/THIRD_PARTY_LICENSES",
+        "dist/staging/portable-gui/THIRD_PARTY_LICENSES",
+    }
+    assert report["status"] == "FAIL"
+
+
+def _payload(root: Path, temp: Path, flavor: str, staging: str) -> None:
+    exe = root / "dist" / "staging" / staging / "utteran-gui.exe"
+    write(temp / f"pyi-{flavor}" / "pyz" / "00001-0-module", b"synthetic module bytes")
+    summary = {
+        "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
+        "pkg_entries": 3,
+        "pyz_entries": 1,
+        "files_written": 1,
+        "findings": [],
+    }
+    write(temp / f"pyi-{flavor}.json", json.dumps(summary))
+
+
+def test_privacy_gate_scans_every_form_of_the_same_build(
+    build: tuple[Path, dict], tmp_path: Path
+) -> None:
+    from release_dryrun.privacy_gate import run_gate, summary_markdown
+
+    root, _facts = build
+    # The synthetic PE stubs are not well-formed PE images; the gate's attribution rules
+    # are covered with plain bytes here (real PE/PyInstaller/Inno codes in the scanner tests).
+    for staging in ("installer-gui", "portable-gui"):
+        write(root / "dist" / "staging" / staging / "utteran-gui.exe", b"synthetic exe")
+        native = root / "dist" / "staging" / staging / "_internal" / "utteran_native_fs"
+        write(native / "utteran_native_fs.pyd", b"synthetic module")
+    rezip(root)
+    installer = root / "dist" / "release" / f"utteran-setup-{VERSION}.exe"
+    write(installer, b"synthetic installer")
+    sidecar(installer)
+    temp = tmp_path / "privacy"
+    _payload(root, temp, "installer", "installer-gui")
+    _payload(root, temp, "portable", "portable-gui")
+    report = run_gate(root, temp)
+    assert report["status"] == "PASS", report["findings"]
+    assert set(report["inputs"]) == {
+        "installer-payload",
+        "portable-staging",
+        "portable-zip",
+        "installer",
+        "installer-exe",
+        "portable-exe",
+        "installer-pyinstaller",
+        "portable-pyinstaller",
+    }
+    assert report["installer_payload_files"] > 10
+    assert report["inputs"]["portable-zip"]["sha256"]
+    text = summary_markdown(report) + json.dumps(report)
+    assert str(root) not in text and str(temp) not in text
+
+    # A private value in the shipped tree blocks; a payload that was not read is unverified.
+    mail = "someone" + "@" + "private" + "mail.test"
+    write(root / "dist" / "staging" / "portable-gui" / "notes.txt", mail)
+    shutil.rmtree(temp / "pyi-installer")
+    temp2 = tmp_path / "privacy2"
+    _payload(root, temp2, "portable", "portable-gui")
+    failed = run_gate(root, temp2)
+    found = {(f["code"], f["subject"]) for f in failed["findings"]}
+    assert ("privacy_blocking", "portable-staging") in found
+    assert ("privacy_payload_unverified", "installer-exe") in found

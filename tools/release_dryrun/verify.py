@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .notices import check_notices
+
 REPORT_SCHEMA = "utteran.windows-package-dryrun.v1"
 
 RELEASE_DIR = "dist/release"
@@ -34,6 +36,9 @@ ANALYSIS_TOCS = {
     STAGING_PORTABLE: "build/portable/gui/Analysis-00.toc",
 }
 MAX_TOC_BYTES = 64 * 1024**2
+# build.ps1's dedicated build venv (UV_PROJECT_ENVIRONMENT): the originals of the
+# ``[python]`` notices are the license files in its ``*.dist-info`` directories.
+BUILD_SITE_PACKAGES = ".venvs/win-gui-build/Lib/site-packages"
 CONTENTS_DIR = "_internal"  # PyInstaller 6 default contents directory (gui.spec sets none)
 GUI_EXE = "utteran-gui.exe"
 
@@ -573,6 +578,61 @@ def check_portable_zip(
 _ISS_FILE_LINE = re.compile(r'^Source:\s*"(?P<source>[^"]+)";(?P<rest>.*)$')
 
 
+def installer_payload(root: Path, text: str) -> tuple[dict[str, Path], list[tuple[str, str]], int]:
+    """What Inno Setup compiles into the installer, from ``installer.iss`` [Files].
+
+    Returns ``{installed relative path: source file}``, problems as (code, subject) and the
+    number of rules. Only the rule forms used by ``installer.iss`` are understood; a source
+    that does not exist (without ``skipifsourcedoesntexist``) is a problem, never skipped.
+    """
+    section = re.search(r"^\[Files\]\s*$(.*?)^\[", text, re.M | re.S)
+    payload: dict[str, Path] = {}
+    problems: list[tuple[str, str]] = []
+    rules = 0
+    for line in (section.group(1) if section else "").splitlines():
+        match = _ISS_FILE_LINE.match(line.strip())
+        if match is None:
+            continue
+        rules += 1
+        rest = match.group("rest")
+        flags_match = re.search(r"Flags:\s*([^;]+)", rest)
+        flags = set(flags_match.group(1).split()) if flags_match else set()
+        excludes_match = re.search(r'Excludes:\s*"([^"]*)"', rest)
+        excludes = [p.strip() for p in excludes_match.group(1).split(",")] if excludes_match else []
+        dest_match = re.search(r'DestDir:\s*"([^"]*)"', rest)
+        dest = (dest_match.group(1) if dest_match else "").replace("\\", "/")
+        if dest != "{app}" and not dest.startswith("{app}/"):
+            problems.append(("iss_rule_mismatch", "DestDir"))
+            continue
+        dest_prefix = dest[len("{app}") :].strip("/")
+        source = (
+            match.group("source")
+            .replace("{#GuiDistDir}", STAGING_INSTALLER)
+            .replace("{#RepoRoot}\\", "")
+            .replace("\\", "/")
+        )
+        if source.endswith("/*"):
+            base = root / source[:-2]
+            if not base.is_dir():
+                problems.append(("iss_source_missing", source))
+                continue
+            pattern = "**/*" if "recursesubdirs" in flags else "*"
+            for path in sorted(base.glob(pattern)):
+                rel_parts = path.relative_to(base).parts
+                if not path.is_file() or any(
+                    fnmatch.fnmatchcase(part, ex) for part in rel_parts for ex in excludes
+                ):
+                    continue
+                payload["/".join(filter(None, (dest_prefix, *rel_parts)))] = path
+        else:
+            path = root / source
+            if path.is_file():
+                payload["/".join(filter(None, (dest_prefix, path.name)))] = path
+            elif "skipifsourcedoesntexist" not in flags:
+                problems.append(("iss_source_missing", source))
+    return payload, problems, rules
+
+
 def check_installer_script(root: Path, version: str, result: Result) -> dict[str, Any]:
     script = root / "packaging" / "installer.iss"
     subject = "packaging/installer.iss"
@@ -595,53 +655,19 @@ def check_installer_script(root: Path, version: str, result: Result) -> dict[str
             result.fail("iss_rule_mismatch", key)
     if re.search(r"^\[Run\]", text, re.M | re.I):
         result.fail("iss_rule_mismatch", "[Run]")
-    section = re.search(r"^\[Files\]\s*$(.*?)^\[", text, re.M | re.S)
-    payload_files = 0
-    payload_bytes = 0
-    rules = 0
-    for line in (section.group(1) if section else "").splitlines():
-        match = _ISS_FILE_LINE.match(line.strip())
-        if match is None:
-            continue
-        rules += 1
-        rest = match.group("rest")
-        flags_match = re.search(r"Flags:\s*([^;]+)", rest)
-        flags = set(flags_match.group(1).split()) if flags_match else set()
-        excludes_match = re.search(r'Excludes:\s*"([^"]*)"', rest)
-        excludes = [p.strip() for p in excludes_match.group(1).split(",")] if excludes_match else []
-        source = (
-            match.group("source")
-            .replace("{#GuiDistDir}", STAGING_INSTALLER)
-            .replace("{#RepoRoot}\\", "")
-            .replace("\\", "/")
-        )
-        if source.endswith("/*"):
-            base = root / source[:-2]
-            if not base.is_dir():
-                result.fail("iss_source_missing", source)
-                continue
-            pattern = "**/*" if "recursesubdirs" in flags else "*"
-            for path in sorted(base.glob(pattern)):
-                rel_parts = path.relative_to(base).parts
-                if not path.is_file() or any(
-                    fnmatch.fnmatchcase(part, ex) for part in rel_parts for ex in excludes
-                ):
-                    continue
-                payload_files += 1
-                payload_bytes += path.stat().st_size
-        else:
-            path = root / source
-            if path.is_file():
-                payload_files += 1
-                payload_bytes += path.stat().st_size
-            elif "skipifsourcedoesntexist" not in flags:
-                result.fail("iss_source_missing", source)
+    payload, problems, rules = installer_payload(root, text)
+    for code, subject in problems:
+        result.fail(code, subject)
     if rules == 0:
         result.fail("iss_rule_mismatch", "[Files]")
+    payload_files = len(payload)
+    payload_bytes = sum(path.stat().st_size for path in payload.values())
     return {"file_rules": rules, "payload_files": payload_files, "payload_bytes": payload_bytes}
 
 
-def verify(root: Path, facts: dict[str, Any], expected_commit: str) -> dict[str, Any]:
+def verify(
+    root: Path, facts: dict[str, Any], expected_commit: str, *, notices: bool = False
+) -> dict[str, Any]:
     result = Result()
     try:
         version = project_version(root)
@@ -665,6 +691,15 @@ def verify(root: Path, facts: dict[str, Any], expected_commit: str) -> dict[str,
             root, artifacts["portable"], portable_files, result
         )
     result.data["installer_script"] = check_installer_script(root, version, result)
+    if notices:
+        # Sprint 2: the notice folder of both real staging trees (the portable ZIP is
+        # compared file by file with its staging above, so it carries the same folder).
+        site = root / BUILD_SITE_PACKAGES
+        for base_rel in (STAGING_INSTALLER, STAGING_PORTABLE):
+            staging = result.data.setdefault("staging", {}).setdefault(base_rel, {})
+            staging["notices"] = check_notices(
+                root, base_rel, site if site.is_dir() else None, result
+            )
     report = {
         "schema": REPORT_SCHEMA,
         "status": "FAIL" if result.findings else "PASS",
@@ -695,10 +730,21 @@ def summary_markdown(report: dict[str, Any]) -> str:
     for kind, info in report.get("artifacts", {}).items():
         lines.append(f"- {kind}: `{info['name']}` {info['size']} bytes, sha256 `{info['sha256']}`")
     for name, info in report.get("staging", {}).items():
-        lines.append(
-            f"- staging `{name}`: {info['files']} files, {info['bytes']} bytes, "
-            f"next-ui files {info['next_ui_files']}, manifest `{info['manifest_sha256']}`"
-        )
+        if "files" in info:
+            lines.append(
+                f"- staging `{name}`: {info['files']} files, {info['bytes']} bytes, "
+                f"next-ui files {info['next_ui_files']}, manifest `{info['manifest_sha256']}`"
+            )
+        notice = info.get("notices")
+        if notice:
+            lines.append(
+                f"- notices `{name}`: index {notice['index_files']} / bundle "
+                f"{notice['bundle_files']} files, reviewed originals "
+                f"{notice['manifest_originals_matched']}, python originals "
+                f"{notice['python_originals_matched']} of {notice['python_distributions']} "
+                f"distributions, groups {', '.join(notice['groups']) or '-'}, "
+                f"VC++ runtime files {notice['vc_runtime_files']}"
+            )
     codes: dict[str, int] = {}
     for finding in report.get("findings", []):
         codes[finding["code"]] = codes.get(finding["code"], 0) + 1

@@ -12,6 +12,11 @@ on:
       - "tools/release_dryrun/**"
       - "tests/test_release_dryrun.py"
       - "build.ps1"
+      # 0.2.0 sprint 2: notice folder and artifact privacy gate of the same build.
+      - "packaging/**"
+      - "tools/third_party_licenses.py"
+      - "tools/public_artifact_scan.py"
+      - "tests/test_release_notices.py"
   workflow_dispatch:
 
 permissions:
@@ -119,6 +124,7 @@ jobs:
           rustc --version
 
       - name: Run build.ps1 with Windows PowerShell 5.1 (unsigned, default parameters)
+        id: build
         run: |
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
           if ($LASTEXITCODE -ne 0) { Write-Error "release-dryrun: build_script_failed (exit $LASTEXITCODE)"; exit 1 }
@@ -139,16 +145,46 @@ jobs:
       - name: Verify installer, portable ZIP and staging
         run: |
           $out = Join-Path $env:RUNNER_TEMP "dryrun"
-          uv run --no-project python -m tools.release_dryrun --root . `
+          uv run --no-project python -m tools.release_dryrun --root . --notices `
             --facts (Join-Path $out "facts.json") --expected-commit $env:EXPECTED_COMMIT `
             --report (Join-Path $out "report.json") --summary $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload the redacted report (no binaries, logs or staging)
+      # Sprint 2 (#140/#16): the raw scan cannot read PyInstaller's embedded archive, so the
+      # pinned PyInstaller's own reader (build venv, uv.lock) writes each exe's payload to a
+      # dedicated temporary directory, compared with PyInstaller's build records of this run.
+      - name: Read the PyInstaller payload of both GUI shells
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "privacy"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $python = ".venvs\win-gui-build\Scripts\python.exe"
+          foreach ($flavor in @(
+            @{ name = "installer"; staging = "dist\staging\installer-gui"; work = "build\gui" },
+            @{ name = "portable"; staging = "dist\staging\portable-gui"; work = "build\portable\gui" }
+          )) {
+            & $python -I tools\release_dryrun\pyinstaller_payload.py `
+              --exe (Join-Path $flavor.staging "utteran-gui.exe") --workpath $flavor.work `
+              --out (Join-Path $out "pyi-$($flavor.name)") --summary (Join-Path $out "pyi-$($flavor.name).json")
+            if ($LASTEXITCODE -ne 0) { Write-Error "release-dryrun: pyinstaller_payload_unverified"; exit 1 }
+          }
+
+      - name: Privacy gate for every distributable form of this build (value-free)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          uv run --no-project python -m tools.release_dryrun.privacy_gate --root . `
+            --temp (Join-Path $env:RUNNER_TEMP "privacy") `
+            --report (Join-Path $env:RUNNER_TEMP "dryrun\privacy-report.json") `
+            --summary $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload the redacted reports (no binaries, logs, payload or staging)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-package-dryrun-report
-          path: ${{ runner.temp }}/dryrun/report.json
+          path: |
+            ${{ runner.temp }}/dryrun/privacy-report.json
+            ${{ runner.temp }}/dryrun/report.json
           retention-days: 7
           if-no-files-found: ignore
