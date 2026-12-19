@@ -654,3 +654,20 @@ def test_gate_fails_on_any_unexplained_or_own_code_bucket() -> None:
 
     source = inspect.getsource(privacy_gate.run_gate)
     assert '":unexplained" in key' in source and '":own-code"' in source
+
+
+def test_path_match_running_into_marshal_bytes_is_explained_by_its_constant(
+    tmp_path: Path,
+) -> None:
+    from release_dryrun import attribution
+    from release_dryrun.privacy_gate import _scanner
+
+    scanner = _scanner()
+    path = "C:" + "\\" + "Users" + "\\" + "Shared"
+    source = write(tmp_path / "mod.py", 'r"""Shared folder e.g. ``' + path + '``."""\n')
+    compiled_tail = (path + "``.").encode() + b"\x29\x01"  # string end, then marshal bytes
+    value = next(v for d, v, _w in attribution.blocking_matches(scanner, compiled_tail, name=None))
+    assert value not in source.read_bytes()
+    assert attribution._values_in(source, [value], scanner, "absolute-user-path")
+    other = ("C:" + "\\" + "Users" + "\\" + "Somebody").encode() + b"\x29"
+    assert not attribution._values_in(source, [other], scanner, "absolute-user-path")
