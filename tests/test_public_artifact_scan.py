@@ -15,6 +15,7 @@ import struct
 import sys
 import tarfile
 import zipfile
+import zlib
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -329,6 +330,172 @@ def test_bytes_outside_archive_structure_are_not_skipped(tmp_path: Path) -> None
     tar_tail = PAS.scan_inputs([_write(tmp_path, "t.tar", buffer.getvalue() + TOKEN.encode())])
     hits = [f for f in tar_tail["findings"] if f["detector"] == "hugging-face-token"]
     assert hits and hits[0]["where"] == "trailing-data"
+
+
+def _deflate(data: bytes) -> bytes:
+    compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return compressor.compress(data) + compressor.flush()
+
+
+def _raw_zip(entries: list[dict[str, Any]]) -> bytes:
+    """Hand-built ZIP so tests can place bytes where zipfile never writes them.
+
+    Each entry: name, content, method (0 stored / 8 deflate), and optionally region
+    (the stored bytes, default derived from content), gap_after, local_extra,
+    central_extra.
+    """
+    body = bytearray()
+    central = bytearray()
+    for entry in entries:
+        name = entry["name"].encode()
+        content = entry["content"]
+        method = entry.get("method", 0)
+        region = entry.get("region", content if method == 0 else _deflate(content))
+        local_extra = entry.get("local_extra", b"")
+        central_extra = entry.get("central_extra", b"")
+        crc = zlib.crc32(content)
+        offset = len(body)
+        body += struct.pack(
+            "<4sHHHHHIIIHH",
+            b"PK\x03\x04",
+            20,
+            0,
+            method,
+            0,
+            0,
+            crc,
+            len(region),
+            len(content),
+            len(name),
+            len(local_extra),
+        )
+        body += name + local_extra + region + entry.get("gap_after", b"")
+        central += struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02",
+            20,
+            20,
+            0,
+            method,
+            0,
+            0,
+            crc,
+            len(region),
+            len(content),
+            len(name),
+            len(central_extra),
+            0,
+            0,
+            0,
+            0,
+            offset,
+        )
+        central += name + central_extra
+    end = struct.pack(
+        "<4sHHHHIIH", b"PK\x05\x06", 0, 0, len(entries), len(entries), len(central), len(body), 0
+    )
+    return bytes(body + central + end)
+
+
+def _extra_field(data: bytes) -> bytes:
+    return struct.pack("<HH", 0xCAFE, len(data)) + data
+
+
+def test_zip_bytes_outside_member_content_are_scanned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review P1: extra fields, bytes after a compressed stream and gaps between members."""
+    cases = {
+        "central-extra": [
+            {"name": "a.txt", "content": b"ok", "central_extra": _extra_field(TOKEN.encode())}
+        ],
+        "local-extra": [
+            {"name": "a.txt", "content": b"ok", "local_extra": _extra_field(USER_PATH.encode())}
+        ],
+        "member-trailing-data": [
+            {
+                "name": "a.txt",
+                "content": b"ok" * 20,
+                "method": 8,
+                "region": _deflate(b"ok" * 20) + EMAIL.encode(),
+            }
+        ],
+        "archive-gap": [
+            {"name": "a.txt", "content": b"ok", "gap_after": b"\0" + TOKEN.encode()},
+            {"name": "b.txt", "content": b"ok"},
+        ],
+    }
+    for where, entries in cases.items():
+        artifact = _write(tmp_path, f"{where}.zip", _raw_zip(entries))
+        with zipfile.ZipFile(artifact) as archive:  # stays a valid archive for zipfile
+            assert all(archive.read(info) for info in archive.infolist())
+        report_path = tmp_path / f"{where}.json"
+        code, output = _run(
+            ["--input", str(artifact), "--report", str(report_path), "--fail-on-findings"],
+            capsys,
+        )
+        report_text = report_path.read_text(encoding="utf-8")
+        report = json.loads(report_text)
+        hits = [f for f in report["findings"] if f["severity"] == "blocking"]
+        assert code == PAS.EXIT_BLOCKING, where
+        assert any(f["where"].startswith(where) for f in hits), where
+        _assert_value_free(output + report_text)
+
+    clean = PAS.scan_inputs(
+        [_write(tmp_path, "clean-raw.zip", _raw_zip([{"name": "a.txt", "content": b"ok"}]))]
+    )
+    assert clean["verdict"] == "clean" and clean["inputs"][0]["status"] == "complete"
+
+
+def test_zip_member_with_unprovable_layout_is_incomplete(tmp_path: Path) -> None:
+    # A deflate stream that never ends inside its region cannot be called covered.
+    region = _deflate(b"ok" * 20)[:-2]
+    entries = [{"name": "a.txt", "content": b"ok" * 20, "method": 8, "region": region}]
+    report = PAS.scan_inputs([_write(tmp_path, "cut.zip", _raw_zip(entries))])
+    assert report["verdict"] == "incomplete"
+
+
+def test_tar_bytes_outside_members_are_scanned(tmp_path: Path) -> None:
+    """Review P1: padding after data, data after the tar end inside a compressed stream,
+    and raw bytes after the compressed stream."""
+    import bz2
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        info = tarfile.TarInfo("a.txt")
+        info.size = 2
+        archive.addfile(info, io.BytesIO(b"ok"))
+    plain = buffer.getvalue()
+
+    padded = bytearray(plain)
+    padded[512 + 2 : 512 + 2 + len(TOKEN)] = TOKEN.encode()
+    cases = {
+        "tar-padding": ("pad.tar", bytes(padded)),
+        "trailing-data": ("inner.tar.gz", gzip_bytes(plain + EMAIL.encode())),
+    }
+    after_gzip = gzip_bytes(plain) + b"\n" + TOKEN.encode()
+    after_bz2 = bz2.compress(plain) + b"\n" + TOKEN.encode()
+    for where, (name, payload) in cases.items():
+        report = PAS.scan_inputs([_write(tmp_path, name, payload)])
+        assert report["inputs"][0]["kind"] == "tar", name
+        assert any(
+            f["where"] == where and f["severity"] == "blocking" for f in report["findings"]
+        ), name
+        _assert_value_free(json.dumps(report))
+    for name, payload in (("after.tar.gz", after_gzip), ("after.tar.bz2", after_bz2)):
+        report = PAS.scan_inputs([_write(tmp_path, name, payload)])
+        assert report["verdict"] == "blocking", name
+        assert any(f["where"] == "trailing-data" for f in report["findings"]), name
+        _assert_value_free(json.dumps(report))
+
+    clean = PAS.scan_inputs([_write(tmp_path, "clean.tar.gz", gzip_bytes(plain))])
+    assert clean["verdict"] == "clean" and clean["inputs"][0]["status"] == "complete"
+
+
+def gzip_bytes(data: bytes) -> bytes:
+    import gzip
+
+    return gzip.compress(data, mtime=0)
 
 
 def test_size_ratio_and_count_limits_are_incomplete(tmp_path: Path) -> None:

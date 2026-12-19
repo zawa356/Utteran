@@ -28,10 +28,12 @@ Exit codes: 0 clean, 1 blocking findings (with ``--fail-on-findings``),
 from __future__ import annotations
 
 import argparse
+import bz2
 import hashlib
 import importlib.util
 import io
 import json
+import lzma
 import os
 import re
 import stat
@@ -46,14 +48,10 @@ import zlib
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field
+from lzma import LZMAError
 from pathlib import Path, PurePosixPath
 from types import ModuleType
-from typing import IO, Any, NoReturn
-
-try:
-    from lzma import LZMAError
-except ImportError:  # pragma: no cover - stdlib built without lzma
-    LZMAError = OSError  # type: ignore[misc,assignment]
+from typing import IO, Any, NoReturn, cast
 
 EXIT_CLEAN = 0
 EXIT_BLOCKING = 1
@@ -380,10 +378,13 @@ class _InputState:
             return False
         return True
 
-    def read(self, stream: IO[bytes], declared: int, entry: str) -> bytes | None:
+    def read(
+        self, stream: IO[bytes], declared: int, entry: str, *, exact: bool = False
+    ) -> bytes | None:
+        """Read one member (up to the limit) or, with ``exact``, a fixed-size region."""
         if not self.admit_bytes(declared, entry):
             return None
-        data = stream.read(self.limits.max_entry_bytes + 1)
+        data = stream.read(declared if exact else self.limits.max_entry_bytes + 1)
         if len(data) > self.limits.max_entry_bytes:
             self.mark_unknown("entry_too_large", entry)
             return None
@@ -516,9 +517,16 @@ class _NameTracker:
         self.folded.setdefault(folded, name)
 
 
-def _zip_outer_problems(stream: IO[bytes]) -> list[str]:
-    """Bytes before the first local header or after the end record are not read by
-    ``zipfile``; report them instead of calling the archive complete."""
+_ZIP_RECORD_SIGNATURES = {b"PK\x03\x04", b"PK\x01\x02", b"PK\x05\x06", b"PK\x06\x06", b"PK\x06\x07"}
+
+
+def _zip_end_record(stream: IO[bytes]) -> tuple[int, list[str]]:
+    """Locate the end-of-central-directory record; report bytes ``zipfile`` never reads.
+
+    Bytes before the first local header or after the end record are reported (the
+    archive is then incomplete) rather than called covered. Returns the end record's
+    offset (-1 when it cannot be found) and the problems.
+    """
     problems: list[str] = []
     head = stream.read(4)
     size = stream.seek(0, os.SEEK_END)
@@ -529,24 +537,224 @@ def _zip_outer_problems(stream: IO[bytes]) -> list[str]:
     if head not in {b"PK\x03\x04", b"PK\x05\x06"}:
         problems.append("archive_prefix_data")
     position = tail.rfind(b"PK\x05\x06")
-    if position >= 0 and position + 22 <= len(tail):
-        (comment_length,) = struct.unpack_from("<H", tail, position + 20)
-        if size - window + position + 22 + comment_length != size:
-            problems.append("archive_trailing_data")
-    return problems
+    if position < 0 or position + 22 > len(tail):
+        return -1, problems
+    (comment_length,) = struct.unpack_from("<H", tail, position + 20)
+    if size - window + position + 22 + comment_length != size:
+        problems.append("archive_trailing_data")
+    return size - window + position, problems
+
+
+@dataclass
+class _Output:
+    """Decompressed bytes seen so far; keeps only what lies at or after ``keep_from``."""
+
+    keep_from: int | None = None
+    position: int = 0
+    kept: bytearray = field(default_factory=bytearray)
+
+    def add(self, data: bytes) -> None:
+        if self.keep_from is not None and self.position + len(data) > self.keep_from:
+            self.kept += data[max(0, self.keep_from - self.position) :]
+        self.position += len(data)
+
+
+def _drain(decompressor: Any, data: bytes, output: _Output) -> None:
+    """Feed ``data`` while keeping each output chunk bounded."""
+    if isinstance(decompressor, type(zlib.decompressobj())):
+        pending = data
+        while pending and not decompressor.eof:
+            output.add(decompressor.decompress(pending, _CHUNK))
+            pending = decompressor.unconsumed_tail
+        return
+    output.add(decompressor.decompress(data, _CHUNK))
+    while not decompressor.eof and not decompressor.needs_input:
+        output.add(decompressor.decompress(b"", _CHUNK))
+
+
+def _new_decompressor(kind: str) -> Any:
+    if kind == "deflate":
+        return zlib.decompressobj(-15)
+    if kind == "gzip":
+        return zlib.decompressobj(31)
+    if kind == "bzip2":
+        return bz2.BZ2Decompressor()
+    return lzma.LZMADecompressor()
+
+
+def _stream_leftover(
+    stream: IO[bytes],
+    start: int,
+    length: int | None,
+    kind: str,
+    *,
+    multi: bool,
+    limit: int,
+    output: _Output | None = None,
+) -> tuple[bytes, str]:
+    """Raw bytes after the end of a compressed stream within a region.
+
+    ``zipfile``/``tarfile`` stop at the end of the compressed stream and never read
+    what follows inside the member or after the stream. Returns (leftover, status):
+    ``ok``, ``truncated`` (the stream never ended) or ``too_large`` (more than ``limit``
+    leftover or kept bytes). With ``multi``, concatenated members of the same format
+    (one stream to tarfile) are decoded in turn. ``output`` receives the decompressed
+    bytes (kept only from its ``keep_from`` offset).
+    """
+    magic = dict(zip(("gzip", "bzip2", "xz"), _COMPRESSED_TAR_MAGIC, strict=True)).get(kind)
+    sink = output or _Output()
+    stream.seek(start)
+    remaining = length
+    decompressor = _new_decompressor(kind)
+    leftover = b""
+    while True:
+        want = _CHUNK if remaining is None else min(_CHUNK, remaining)
+        chunk = stream.read(want) if want > 0 else b""
+        if remaining is not None:
+            remaining -= len(chunk)
+        if not decompressor.eof:
+            if not chunk:
+                return b"", "truncated"
+            _drain(decompressor, chunk, sink)
+            if len(sink.kept) > limit:
+                return b"", "too_large"
+            if not decompressor.eof:
+                continue
+            leftover = decompressor.unused_data
+        else:
+            if not chunk:
+                return leftover, "ok"
+            leftover += chunk
+        if multi and magic is not None and leftover.startswith(magic):
+            decompressor = _new_decompressor(kind)
+            data, leftover = leftover, b""
+            _drain(decompressor, data, sink)
+            if decompressor.eof:
+                leftover = decompressor.unused_data
+            continue
+        if len(leftover) > limit:
+            return b"", "too_large"
+
+
+def _scan_region(state: _InputState, stream: IO[bytes], start: int, end: int, entry: str) -> None:
+    """Raw-scan bytes that belong to no member (gaps), within the read limits."""
+    if end <= start:
+        return
+    stream.seek(start)
+    data = state.read(stream, end - start, entry, exact=True)
+    if data is not None and data.strip(b"\0"):
+        _scan_raw(state, data, entry, "archive-gap")
+
+
+def _zip_data_end(stream: IO[bytes], info: zipfile.ZipInfo, data_end: int, start_dir: int) -> int:
+    """End of the member including its data descriptor, or -1 when not provable."""
+    if not info.flag_bits & 0x08:
+        return data_end
+    stream.seek(data_end)
+    signed = stream.read(4) == b"PK\x07\x08"
+    for size in (16, 24) if signed else (12, 20):
+        candidate = data_end + size
+        stream.seek(candidate)
+        if candidate == start_dir or stream.read(4) in _ZIP_RECORD_SIGNATURES:
+            return candidate
+    return -1
+
+
+def _scan_zip_layout(
+    state: _InputState,
+    stream: IO[bytes],
+    archive: zipfile.ZipFile,
+    container: str,
+    prefix: str,
+    end_record: int,
+) -> None:
+    """Scan every byte of the ZIP that the member reads do not cover.
+
+    Local-header extra fields, bytes after a member's compressed stream, gaps between
+    members, and records between the central directory and its end record. Anything
+    whose position cannot be proven makes the archive incomplete.
+    """
+    start_dir = archive.start_dir
+    spans: list[tuple[int, int]] = []
+    for index, info in enumerate(archive.infolist(), start=1):
+        entry = f"{prefix}e{index}"
+        stream.seek(info.header_offset)
+        header = stream.read(30)
+        if len(header) < 30 or header[:4] != b"PK\x03\x04":
+            state.mark_unknown("archive_layout_unverified", entry)
+            return
+        name_length, extra_length = struct.unpack_from("<HH", header, 26)
+        stream.seek(info.header_offset + 30 + name_length)
+        local_extra = stream.read(extra_length)
+        if local_extra:
+            _scan_raw(state, local_extra, entry, "local-extra")
+        data_start = info.header_offset + 30 + name_length + extra_length
+        data_end = data_start + info.compress_size
+        if info.compress_type in {zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2} and not (
+            info.flag_bits & 0x1
+        ):
+            kind = "deflate" if info.compress_type == zipfile.ZIP_DEFLATED else "bzip2"
+            try:
+                leftover, status = _stream_leftover(
+                    stream,
+                    data_start,
+                    info.compress_size,
+                    kind,
+                    multi=False,
+                    limit=state.limits.max_entry_bytes,
+                )
+            except (zlib.error, OSError, EOFError, ValueError):
+                leftover, status = b"", "truncated"
+            if status != "ok":
+                state.mark_unknown("archive_layout_unverified", entry)
+            elif leftover:
+                _scan_raw(state, leftover, entry, "member-trailing-data")
+        elif info.compress_type != zipfile.ZIP_STORED and info.compress_size:
+            state.mark_unknown("archive_layout_unverified", entry)
+        end = _zip_data_end(stream, info, data_end, start_dir)
+        if end < 0:
+            state.mark_unknown("archive_layout_unverified", entry)
+            return
+        spans.append((info.header_offset, end))
+    cursor = min((start for start, _end in spans), default=start_dir)
+    for start, end in sorted(spans):
+        if start < cursor:
+            state.mark_unknown("archive_layout_unverified", container)
+            return
+        _scan_region(state, stream, cursor, start, container)
+        cursor = end
+    if cursor > start_dir:
+        state.mark_unknown("archive_layout_unverified", container)
+        return
+    _scan_region(state, stream, cursor, start_dir, container)
+    stream.seek(start_dir)
+    for _info in archive.infolist():
+        record = stream.read(46)
+        if len(record) < 46 or record[:4] != b"PK\x01\x02":
+            state.mark_unknown("archive_layout_unverified", container)
+            return
+        name_length, extra_length, comment_length = struct.unpack_from("<HHH", record, 28)
+        stream.seek(name_length + extra_length + comment_length, os.SEEK_CUR)
+    central_end = stream.tell()
+    if end_record < central_end:
+        state.mark_unknown("archive_layout_unverified", container)
+        return
+    _scan_region(state, stream, central_end, end_record, container)
 
 
 def _scan_zip(state: _InputState, stream: IO[bytes], *, prefix: str, depth: int) -> None:
-    for problem in _zip_outer_problems(stream):
-        state.mark_unknown(problem, prefix.rstrip("/"))
+    container = prefix.rstrip("/")
+    end_record, problems = _zip_end_record(stream)
+    for problem in problems:
+        state.mark_unknown(problem, container)
     try:
         archive = zipfile.ZipFile(stream)
     except (zipfile.BadZipFile, OSError, EOFError, ValueError, NotImplementedError):
-        state.mark_unknown("archive_malformed", prefix.rstrip("/"))
+        state.mark_unknown("archive_malformed", container)
         return
     with archive:
         if archive.comment:
-            _scan_text(state, archive.comment, prefix.rstrip("/"), "archive-comment")
+            _scan_text(state, archive.comment, container, "archive-comment")
         names = _NameTracker(state)
         for index, info in enumerate(archive.infolist(), start=1):
             entry = f"{prefix}e{index}"
@@ -555,6 +763,8 @@ def _scan_zip(state: _InputState, stream: IO[bytes], *, prefix: str, depth: int)
             names.check(info.filename, entry)
             if info.comment:
                 _scan_text(state, info.comment, entry, "entry-comment")
+            if info.extra:
+                _scan_raw(state, info.extra, entry, "central-extra")
             mode = (info.external_attr >> 16) & 0o170000
             if info.is_dir():
                 _scan_name(state, info.filename, entry, None)
@@ -590,20 +800,35 @@ def _scan_zip(state: _InputState, stream: IO[bytes], *, prefix: str, depth: int)
                 _scan_text(state, data, entry, "link-target")
                 continue
             _scan_entry(state, info.filename, data, entry, depth)
+        if end_record < 0:
+            state.mark_unknown("archive_layout_unverified", container)
+            return
+        try:
+            _scan_zip_layout(state, stream, archive, container, prefix, end_record)
+        except (OSError, ValueError, struct.error):
+            state.mark_unknown("archive_layout_unverified", container)
 
 
 def _scan_tar(state: _InputState, stream: IO[bytes], *, prefix: str, depth: int) -> None:
+    container = prefix.rstrip("/")
     try:
         archive = tarfile.open(fileobj=stream, mode="r:*")  # noqa: SIM115 - closed below
     except _ARCHIVE_ERRORS:
-        state.mark_unknown("archive_malformed", prefix.rstrip("/"))
+        state.mark_unknown("archive_malformed", container)
         return
     names = _NameTracker(state)
+    layout: list[tuple[int, int, int]] = []
+    layout_known = True
     try:
         for index, member in enumerate(archive, start=1):
             entry = f"{prefix}e{index}"
             if not state.admit_entry(entry):
                 return
+            if member.issparse():
+                state.mark_unknown("tar_layout_unverified", entry)
+                layout_known = False
+            stored = member.size if member.isreg() else 0
+            layout.append((member.offset, member.offset_data, stored))
             names.check(member.name, entry)
             if member.uname not in {"", "root"} or member.gname not in {"", "root"}:
                 state.add(entry, "tar-metadata", "personal-data", "tar-owner-name", REVIEW)
@@ -632,22 +857,93 @@ def _scan_tar(state: _InputState, stream: IO[bytes], *, prefix: str, depth: int)
                     _scan_name(state, member.name, entry, None)
                 else:
                     _scan_entry(state, member.name, data, entry, depth)
-        if archive.fileobj is stream:  # uncompressed: bytes after the last member
-            _scan_tar_tail(state, stream, archive.offset, prefix.rstrip("/"))
+        compressed = archive.fileobj is not stream
+        if not layout_known:
+            return
+        cursor = _scan_tar_layout(
+            state,
+            cast("IO[bytes]", archive.fileobj),
+            layout,
+            container,
+            read_tail=not compressed,
+        )
+        if compressed and cursor is not None:
+            _scan_compressed_tail(state, stream, container, cursor)
     except _ARCHIVE_ERRORS:
-        state.mark_unknown("archive_malformed", prefix.rstrip("/"))
+        state.mark_unknown("archive_malformed", container)
     finally:
         archive.close()
 
 
-def _scan_tar_tail(state: _InputState, stream: IO[bytes], offset: int, entry: str) -> None:
-    size = stream.seek(0, os.SEEK_END)
-    stream.seek(offset)
-    tail = state.read(stream, max(0, size - offset), entry)
-    if tail is None:
+def _scan_tar_layout(
+    state: _InputState,
+    stream: IO[bytes],
+    layout: list[tuple[int, int, int]],
+    entry: str,
+    *,
+    read_tail: bool,
+) -> int | None:
+    """Raw-scan the (decompressed) tar bytes that member reads do not cover.
+
+    Header blocks (incl. pax/GNU long-name blocks and their unused bytes), the padding
+    after each member's data, gaps between members, and everything after the last
+    member up to the end of the decompressed stream (for a compressed tar that tail is
+    taken from the decompressor instead, see ``_scan_compressed_tail``). Returns the
+    offset where the tail starts, or None when the layout could not be followed.
+    """
+    cursor = 0
+    for offset, offset_data, stored in layout:
+        if offset < cursor or offset_data < offset:
+            state.mark_unknown("tar_layout_unverified", entry)
+            return None
+        _scan_region(state, stream, cursor, offset, entry)
+        stream.seek(offset)
+        header = state.read(stream, offset_data - offset, entry, exact=True)
+        if header is None:
+            return None
+        _scan_raw(state, header, entry, "tar-header")
+        data_end = offset_data + stored
+        padded = data_end + (-stored % tarfile.BLOCKSIZE)
+        stream.seek(data_end)
+        padding = stream.read(padded - data_end)
+        if padding.strip(b"\0"):
+            _scan_raw(state, padding, entry, "tar-padding")
+        cursor = padded
+    if read_tail:
+        stream.seek(cursor)
+        tail = state.read(stream, 0, entry)
+        if tail is not None and tail.strip(b"\0"):
+            _scan_raw(state, tail, entry, "trailing-data")
+    return cursor
+
+
+def _scan_compressed_tail(state: _InputState, stream: IO[bytes], entry: str, cursor: int) -> None:
+    """Data after the tar's last member inside the compressed stream, and raw bytes after
+    the compressed stream; tarfile reads neither."""
+    stream.seek(0)
+    head = stream.read(6)
+    kinds = {b"\x1f\x8b": "gzip", b"BZh": "bzip2", b"\xfd7zXZ\x00": "xz"}
+    kind = next((k for magic, k in kinds.items() if head.startswith(magic)), None)
+    if kind is None:
+        state.mark_unknown("tar_layout_unverified", entry)
         return
-    if tail.strip(b"\0"):
-        _scan_raw(state, tail, entry, "trailing-data")
+    output = _Output(keep_from=cursor)
+    try:
+        leftover, status = _stream_leftover(
+            stream, 0, None, kind, multi=True, limit=state.limits.max_entry_bytes, output=output
+        )
+    except (zlib.error, OSError, EOFError, ValueError, LZMAError):
+        leftover, status = b"", "truncated"
+    if status == "too_large":
+        state.mark_unknown("entry_too_large", entry)
+        return
+    if status != "ok":
+        state.mark_unknown("archive_malformed", entry)
+        return
+    for data in (bytes(output.kept), leftover):
+        if data.strip(b"\0") and state.admit_bytes(len(data), entry):
+            state.total_bytes += len(data)
+            _scan_raw(state, data, entry, "trailing-data")
 
 
 def _is_link_or_reparse(info: os.stat_result) -> bool:

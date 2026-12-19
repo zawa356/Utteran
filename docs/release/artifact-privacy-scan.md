@@ -41,8 +41,9 @@ python tools/public_artifact_scan.py --input <artifact> [--input <artifact> ...]
   `e<N>/e<M>`）で示す。directory 入力は名前順に走査した位置。
 - 各入力について artifact 全体の SHA-256 とサイズを出す（機密値の hash ではない）。
 - 所見は `category` / `detector` / `severity`（`blocking` / `review` / `info`）/ `count` と、
-  どこで見つかったか（`name`、`content`、`content-utf16le`、`link-target`、`archive-comment`、
-  `entry-comment`、`tar-metadata`、`trailing-data`）だけ。
+  どこで見つかったか（`name`、`content`、`link-target`、`archive-comment`、`entry-comment`、
+  `central-extra`、`local-extra`、`member-trailing-data`、`archive-gap`、`tar-metadata`、
+  `tar-header`、`tar-padding`、`trailing-data`。生 bytes 系は UTF-16LE 版に `-utf16le` が付く）だけ。
 
 ## 検査内容
 
@@ -55,7 +56,12 @@ exact `(path, blob)` 判定、path 分類（media / `.env` / transcript 候補 /
 - entry 名（path 分類 + 名前文字列への PATTERNS）
 - 中身の生 bytes（UTF-8/ASCII とバイナリ中の可視文字列）と、UTF-16LE として読んだ 2 通りの
   境界（Windows の PE resource / wide string 向け）
-- archive comment、entry comment、tar の pax header、tar の末尾以降の bytes
+- archive comment、entry comment、tar の pax header
+- member の読み取りでは通らない構造上の bytes（#140 レビュー P1 で追加）:
+  - ZIP: central directory と local file header 両方の extra field、圧縮 stream の終端より後で
+    member 領域内に残る bytes、member 間の隙間、central directory と end record の間
+  - tar: header block（pax / GNU long name の block、未使用部分を含む）、data 後の padding、
+    member 間の隙間、最後の member より後（圧縮 tar では展開後の終端以降と、圧縮 stream の後の生 bytes の両方）
 - nested ZIP / tar（最大深さ 3）
 
 artifact 用に追加した分類（名前の完全一致か拡張子だけ。既存判定を弱めることはない）:
@@ -95,6 +101,7 @@ artifact 用に追加した分類（名前の完全一致か拡張子だけ。�
 | `entry_too_large` / `total_size_limit` / `entry_count_limit` / `compression_ratio_limit` / `nest_depth_limit` / `time_limit` | 上限で読まなかった |
 | `encrypted_entry` / `unsupported_compression` / `corrupt_entry` / `archive_malformed` | 暗号化・未対応圧縮・CRC 不一致・壊れた archive |
 | `archive_prefix_data` / `archive_trailing_data` | ZIP の先頭 local header より前、end record より後に bytes がある（zipfile が読まない部分） |
+| `archive_layout_unverified` / `tar_layout_unverified` | member の位置・data descriptor・圧縮 stream の終端・central directory の並びを確認できない、重なりがある、未対応圧縮方式の member 領域、GNU sparse member |
 | `unsupported_archive_format` / `unsupported_compressed_format` | 7z / RAR / CAB / OLE(MSI) / 単体 gzip・bz2・xz・zstd |
 | `pe_overlay_not_extracted` / `pyinstaller_archive_not_extracted` / `inno_setup_not_extracted` / `nsis_not_extracted` / `embedded_7z_not_extracted` / `packed_executable` / `pe_malformed` | PE の中に展開していない payload がある |
 | `special_file` / `link_unreadable` / `entry_unreadable` / `directory_unreadable` | directory 入力で読めなかった |
@@ -107,8 +114,8 @@ home・home の祖先、`UTTERAN_DATA_ROOT` と重なる directory、`sha256_mis
 
 | 形式 | 状態 |
 |---|---|
-| ZIP / wheel / nupkg / docx 等（stored, deflate, bzip2, lzma） | 名前と中身を全部読む。entry 間の隙間 bytes は読まない（下の限界） |
-| tar / tar.gz / tar.bz2 / tar.xz（ustar magic、または圧縮 stream が tar として開けるもの） | 名前・中身・pax header・末尾以降の bytes を読む。magic のない古い v7 tar は平文の file として生 bytes を検査する |
+| ZIP / wheel / nupkg / docx 等（stored, deflate, bzip2） | 名前・中身・extra（両 header）・圧縮 stream 後の残り・member 間と central directory 後の隙間を読む。lzma 等その他の圧縮方式は中身は読むが member 領域の残りを確認できないため incomplete |
+| tar / tar.gz / tar.bz2 / tar.xz（ustar magic、または圧縮 stream が tar として開けるもの） | 名前・中身・pax header・header block・padding・隙間・終端以降（展開後と圧縮 stream 後の両方）を読む。magic のない古い v7 tar は平文の file として生 bytes を検査する |
 | staging directory | 名前順に全 file を読む。link / junction は追わない |
 | PE（DLL / EXE、overlay なし、または Authenticode 証明書だけの overlay） | 生 bytes と UTF-16LE の文字列を読む。中身は圧縮されていないため complete 扱い |
 | installer / Portable の PE（Inno Setup、NSIS、PyInstaller、7z SFX、UPX、overlay あり） | 生 bytes の文字列検査はするが **binary content incomplete**（exit 2）。中の file は展開しない |
@@ -177,11 +184,13 @@ CI に入れる場合の例（オーナー統合時の提案）:
 - 参考: 同じ基点の `git archive`（tar.gz と zip）は 2 件とも complete、blocking 0。review 3,506 件の
   大半は `media-path-in-content`（コード中の拡張子参照）、info 490 件は placeholder・TypeScript・
   reviewed fixture。
+- 2026-12-19 レビュー P1 修正後の再実行: 4 ZIP は `--expect-sha256` 照合のうえ同じく clean・complete・
+  所見 0。`git archive` は complete・blocking 0、review 3,741（tar header の raw 検査分が増加）。
 
 ## 既知の限界
 
-- ZIP の entry と entry の間にある bytes（どの entry にも属さない領域）は読まない。先頭・末尾の
-  余分な bytes は incomplete として報告する。
+- ZIP の先頭・末尾の余分な bytes は読まずに incomplete として報告する（SFX の stub 等を想定）。
+- tar header の raw 検査は名前の検査と重なるため、同じ値が `name` と `tar-header` の両方で数えられることがある（件数は増えるが判定は変わらない）。
 - UTF-16BE の文字列は検査しない。1 entry 256 MiB を超えるものは incomplete。
 - directory 入力は読み取り前後の digest 比較をしない（file 入力はする）。走査中に link へ
   差し替えられる競合は、各 file を `O_NOFOLLOW` 相当で開くことで抑えているが完全ではない。
