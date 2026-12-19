@@ -190,7 +190,11 @@ def test_build_creates_installer_and_portable_artifacts() -> None:
 
     assert '"utteran-setup-$Version.exe"' in build
     assert '"utteran-portable-$Version.zip"' in build
-    assert "Compress-Archive" in build
+    # The portable ZIP is written with System.IO.Compression and "/" entry names (ZIP spec); Windows
+    # PowerShell 5.1's Compress-Archive writes backslash separators, so it must not create the ZIP.
+    assert "System.IO.Compression.ZipArchive" in build
+    assert '$EntryName = $RelativeName.Replace("\\", "/")' in build
+    assert not re.search(r"^\s*Compress-Archive\b", build, re.MULTILINE)
     assert 'UTTERAN_BUILD_FLAVOR") == "portable"' in spec
     assert 'os.environ["UTTERAN_DATA_ROOT"]' in hook
     assert 'os.environ["UTTERAN_TOKEN_MODE"] = "session"' in hook

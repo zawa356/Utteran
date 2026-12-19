@@ -285,8 +285,40 @@ Write-Host $HashLine
 
 $PortablePath = Join-Path $ReleaseDir "utteran-portable-$Version.zip"
 Write-BuildStep "Creating portable ZIP"
-Compress-Archive -Path (Join-Path $PortableDistDir "*") -DestinationPath $PortablePath `
-    -CompressionLevel Optimal
+# Write the ZIP with System.IO.Compression instead of Compress-Archive: Windows PowerShell 5.1's
+# Compress-Archive (Microsoft.PowerShell.Archive 1.0.1.0) writes "\" separators, while the ZIP spec
+# (APPNOTE 4.4.17) requires "/". Same content as before: every file under the portable folder,
+# plus an entry for each empty folder, at Optimal compression.
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$PortableRoot = (Get-Item -LiteralPath $PortableDistDir).FullName.TrimEnd("\") + "\"
+$PortableItems = @(Get-ChildItem -LiteralPath $PortableDistDir -Recurse -Force)
+$PortableNames = @($PortableItems | ForEach-Object { $_.FullName.Substring($PortableRoot.Length) })
+[Array]::Sort($PortableNames, [StringComparer]::Ordinal)
+$PortableStream = [IO.File]::Open($PortablePath, [IO.FileMode]::CreateNew)
+try {
+    $PortableZip = New-Object System.IO.Compression.ZipArchive(
+        $PortableStream, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($RelativeName in $PortableNames) {
+            $SourcePath = Join-Path $PortableRoot $RelativeName
+            $EntryName = $RelativeName.Replace("\", "/")
+            if (Test-Path -LiteralPath $SourcePath -PathType Container) {
+                if (@(Get-ChildItem -LiteralPath $SourcePath -Force).Count -eq 0) {
+                    [void]$PortableZip.CreateEntry("$EntryName/")
+                }
+                continue
+            }
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $PortableZip, $SourcePath, $EntryName,
+                [System.IO.Compression.CompressionLevel]::Optimal)
+        }
+    } finally {
+        $PortableZip.Dispose()
+    }
+} finally {
+    $PortableStream.Dispose()
+}
 $Portable = Get-Item -LiteralPath $PortablePath
 $PortableHash = Get-FileHash -LiteralPath $Portable.FullName -Algorithm SHA256
 $PortableHashLine = "$($PortableHash.Hash.ToLowerInvariant())  $($Portable.Name)"
