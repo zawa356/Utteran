@@ -73,7 +73,7 @@ describe("E-B projection (pure)", () => {
     expect(plan.rows.map((r) => r.overrides.glossary)).toEqual([["X"], undefined, [], ["X"]]);
     expect(plan.rows[2]!.overrides).toEqual({ glossary: [], formats: ["srt"], language: "en" });
     expect(plan.primaryIndex).toBe(2);
-    expect(plan.screen).toEqual({ language: null, formats: [] });
+    expect(plan.screen).toEqual({ language: null, formats: [], leaves: {} });
   });
 
   it("names: trimmed, 1–120 characters, no control characters", () => {

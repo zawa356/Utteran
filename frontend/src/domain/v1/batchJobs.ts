@@ -18,14 +18,15 @@ import { MutationIntent, type RandomSource } from "../../api/idempotency";
 import type { JobV1, JsonObject, ResolutionV1, V1ResourcesApi, ValidationV1 } from "../../api/v1Resources";
 import type { ApiError } from "../../api/errors";
 import { classifyStartFailure } from "../admission";
-import { type AvailabilityProblem, availabilityProblem, type CollectionState, type InputRow } from "../inputCollection";
+import { type AvailabilityProblem, availabilityProblem, type CollectionState } from "../inputCollection";
 import { toApiError } from "../operation";
 import { checkPath, type PathProblem } from "../paths";
 import { type ReadonlyStore, Store } from "../store";
 import type { FormState } from "../transcription";
 import { isFinished, type LogicalJob } from "./logicalJobs";
 import type { LibraryState } from "./library";
-import { canonical, clone, commonOverrides, effectiveSettings, type SettingOverride } from "./settings";
+import { resolveOutput } from "./outputFolder";
+import { canonical, clone, commonOverrides, effectiveSettings, fileOverrides } from "./settings";
 
 /** B7 `MAX_BATCH`. */
 export const V1_MAX_BATCH = 100;
@@ -87,26 +88,7 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-function leaf(settings: JsonObject, path: string): unknown {
-  let node: unknown = settings;
-  for (const part of path.split("/").slice(1)) node = (node as JsonObject)[part];
-  return node;
-}
-
-/** A row's own differences from the common effective settings, as registered B5 leaf overrides. */
-export function fileOverrides(common: JsonObject, row: InputRow): SettingOverride[] {
-  const out: SettingOverride[] = [];
-  const add = (path: SettingOverride["path"], value: string | readonly string[] | undefined) => {
-    if (value === undefined || canonical(value) === canonical(leaf(common, path))) return;
-    out.push({ path, value: (Array.isArray(value) ? [...value] : value) as SettingOverride["value"] });
-  };
-  add("/asr/backend", row.overrides.asrBackend);
-  add("/asr/model", row.overrides.asrModel);
-  add("/asr/language", row.overrides.language);
-  add("/output/formats", row.overrides.formats);
-  if (row.overrides.glossary !== undefined) out.push({ path: "/asr/glossary", value: [...row.overrides.glossary] });
-  return out;
-}
+export { fileOverrides } from "./settings";
 
 interface RerunSelection {
   readonly jobId: string;
@@ -198,7 +180,7 @@ export class V1BatchController {
     if (rows.length === 0) issues.push({ field: "rows", problem: "none" });
     if (rows.length > V1_MAX_BATCH) issues.push({ field: "rows", problem: "too_many" });
     const defaultOutput = this.form.get().draft.outputDir;
-    const outputs = rows.map((row) => (row.output.kind === "custom" ? row.output.path : defaultOutput));
+    const outputs = rows.map((row) => resolveOutput(row, defaultOutput).dir);
     rows.forEach((row, index) => {
       const input = checkPath(row.inputPath, "input_file") ?? availabilityProblem(row);
       if (input) issues.push({ field: "input", rowId: row.clientFileId, problem: input });
@@ -267,6 +249,28 @@ export class V1BatchController {
     const prepared: PreparedBatch = { session, canonical: canonical(session), files: deepFreeze(clone(evaluation.files) as PreparedFile[]), validation: null, resolution: null };
     this.store.patch({ step: "validating", failedAt: null, error: null, mismatched: [], prepared, pending: null, jobs: [] });
     await this.runValidation(new MutationIntent<JsonObject>(session, this.options.random));
+  }
+
+  /**
+   * #96: one click = check then submit of the same frozen batch. It stops (prepared request left
+   * on screen) for a refusal, an unknown answer, any validation/resolution warning, an edit made
+   * meanwhile, an expired token or a busy gate. Nothing is resent and the queue is not resumed.
+   */
+  async start(): Promise<void> {
+    if (!this.canPrepare()) return;
+    await this.prepare();
+    const s = this.store.get();
+    if (this.disposed || s.step !== "resolved" || this.needsReview() || !this.canSubmit()) return;
+    await this.submit();
+  }
+
+  /** Warnings the person should see before this prepared batch is sent. */
+  needsReview(): boolean {
+    const p = this.store.get().prepared;
+    if (!p) return false;
+    const validation = p.validation?.files.some((f) => f.warnings.length > 0) ?? false;
+    const resolution = p.resolution?.files.some((f) => f.spec.warnings.length > 0) ?? false;
+    return validation || resolution;
   }
 
   async submit(): Promise<void> {

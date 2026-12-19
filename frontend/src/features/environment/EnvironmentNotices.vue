@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { EnvironmentIssue, LegacyEnvironment } from "../../api/legacy";
-import { useI18n } from "../../composables/core";
+import { useCore, useI18n } from "../../composables/core";
 import type { MessageKey } from "../../i18n";
 import { rebuildNeeded } from "../../domain/environmentSummary";
 
@@ -11,6 +11,8 @@ import { rebuildNeeded } from "../../domain/environmentSummary";
  */
 const props = defineProps<{ data: LegacyEnvironment }>();
 const { t } = useI18n();
+// The v1 shape has a setup page; legacy keeps its "legacy screen" guidance.
+const v1Shape = useCore().apiMode === "v1-dev";
 
 function issueText(issue: EnvironmentIssue): string {
   const probe = t(`env.probeName.${issue.probe ?? "unknown"}` as MessageKey);
@@ -19,11 +21,11 @@ function issueText(issue: EnvironmentIssue): string {
 }
 
 const rebuild = computed(() =>
-  rebuildNeeded(props.data).map((p) => t("env.rebuild", { profile: p.name, reason: t(`env.reason.${p.compatibilityReason ?? "other"}` as MessageKey) })),
+  rebuildNeeded(props.data).map((p) => t(v1Shape ? "env.rebuildV1" : "env.rebuild", { profile: p.name, reason: t(`env.reason.${p.compatibilityReason ?? "other"}` as MessageKey) })),
 );
 const otherWarnings = computed(() => Math.max(0, props.data.profileWarningCount - rebuild.value.length));
 const issues = computed(() => props.data.issues.map(issueText));
-const guidance = computed(() => props.data.guidance.map((g) => t(`env.guidance.${g}` as MessageKey)));
+const guidance = computed(() => props.data.guidance.map((g) => t(`${v1Shape ? "env.guidanceV1" : "env.guidance"}.${g}` as MessageKey)));
 const empty = computed(() => !rebuild.value.length && !otherWarnings.value && !issues.value.length && !guidance.value.length);
 </script>
 
@@ -35,7 +37,7 @@ const empty = computed(() => !rebuild.value.length && !otherWarnings.value && !i
     </ul>
     <ul v-if="rebuild.length || otherWarnings" class="u-env-list" data-testid="env-rebuild">
       <li v-for="(text, i) in rebuild" :key="`r${i}`">{{ text }}</li>
-      <li v-if="otherWarnings">{{ t("env.otherWarnings", { count: otherWarnings }) }}</li>
+      <li v-if="otherWarnings">{{ t(v1Shape ? "env.otherWarningsV1" : "env.otherWarnings", { count: otherWarnings }) }}</li>
     </ul>
     <ul v-if="guidance.length" class="u-env-list" data-testid="env-guidance">
       <li v-for="(text, i) in guidance" :key="`g${i}`">{{ text }}</li>

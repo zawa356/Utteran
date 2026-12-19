@@ -4,6 +4,7 @@ import { ApiError } from "../api/errors";
 import { createLegacyJobsApi, type LegacyJobsApi } from "../api/legacyJobs";
 import { createV1ResourcesApi, type V1ResourcesApi } from "../api/v1Resources";
 import { createReexportApi } from "../api/reexport";
+import { createSetupApi } from "../api/setup";
 import { createWorksetsApi } from "../api/worksets";
 import { translate } from "../i18n";
 import type { HostBridge } from "../host";
@@ -22,8 +23,10 @@ import { V1BatchController } from "./v1/batchJobs";
 import { QueueMutationGate } from "./v1/queueGate";
 import { V1JobBoardController } from "./v1/jobBoard";
 import { V1DeletionController } from "./v1/jobDeletion";
+import { FirstRunController } from "./v1/firstRun";
 import { V1LibraryController } from "./v1/library";
 import { V1ReexportController } from "./v1/reexport";
+import { SetupController } from "./v1/setup";
 import { V1SingleJobController } from "./v1/singleJob";
 import { WorksetController } from "./v1/worksets";
 import { WizardStatusController } from "./wizard";
@@ -45,6 +48,10 @@ export interface V1Core {
   worksets: WorksetController;
   /** E-C: re-export a finished job from its verified JSON (no ASR, no job, no queue). */
   reexport: V1ReexportController;
+  /** 束F: B8 setup (plan → approval → operation), diagnostics and readiness. */
+  setup: SetupController;
+  /** #96 UX-013: the first-run setup shell (decided from the real Preset/Policy lists). */
+  firstRun: FirstRunController;
 }
 
 /**
@@ -147,7 +154,18 @@ export function createCore(deps: { fetch: FetchLike; host: HostBridge; eventSour
     });
     worksetsRef = worksets;
     const reexport = new V1ReexportController(createReexportApi(http));
-    v1 = { api, queueGate, library, job, batch, rerun, board, deletion, worksets, reexport };
+    const setup = new SetupController(createSetupApi(http), api, {
+      gate: queueGate,
+      selection: () => ({ preset: library.store.get().preset.item, policy: library.store.get().policy.item }),
+      // Defaults created after the first successful setup are loaded and selected explicitly.
+      onDefaults: async (preset, policy) => {
+        await library.load();
+        await library.select("preset", preset.id);
+        await library.select("policy", policy.id);
+      },
+    });
+    const firstRun = new FirstRunController(library.store);
+    v1 = { api, queueGate, library, job, batch, rerun, board, deletion, worksets, reexport, setup, firstRun };
   }
   return {
     host: deps.host,
@@ -167,6 +185,8 @@ export function createCore(deps: { fetch: FetchLike; host: HostBridge; eventSour
       v1?.board.dispose();
       v1?.deletion.dispose();
       v1?.reexport.dispose();
+      v1?.setup.dispose();
+      v1?.firstRun.dispose();
       batch.dispose();
       job.dispose();
       transcription.dispose();

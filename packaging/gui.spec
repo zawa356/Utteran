@@ -22,7 +22,9 @@ more than a tidier install folder, so onedir wins here.
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import sys
 
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 from PyInstaller.utils.win32.versioninfo import (
@@ -82,8 +84,15 @@ version_info = VSVersionInfo(
 # what PyInstaller's dependency walker actually decided to collect.
 FORBIDDEN_MODULES = ("utteran", "torch", "faster_whisper", "pyannote", "ctranslate2")
 
+# E-C2b (#87): the internal native wheel, imported lazily by reexport_files_native (so
+# PyInstaller cannot see it). A Windows build without it would ship re-export disabled.
+_NATIVE = importlib.util.find_spec("utteran_native_fs") is not None
+if sys.platform == "win32" and not _NATIVE:
+    raise SystemExit("utteran_native_fs is not installed in the build environment (build.ps1)")
+
 hidden_imports = (
-    collect_submodules("uvicorn")
+    (["utteran_native_fs"] if _NATIVE else [])
+    + collect_submodules("uvicorn")
     + collect_submodules("webview")
     + collect_submodules("fastapi")
     + collect_submodules("keyring")
@@ -99,7 +108,8 @@ datas = [
     # alone therefore leaves a frozen executable with the fail backend.
     *copy_metadata("keyring"),
 ]
-if os.path.isfile(os.path.join(NEXT_UI_ASSETS_DIR, "index.html")):
+BUNDLE_NEXT_UI = os.path.isfile(os.path.join(NEXT_UI_ASSETS_DIR, "index.html"))
+if BUNDLE_NEXT_UI:
     datas.append((NEXT_UI_ASSETS_DIR, os.path.join("utteran_gui", "web-next")))
 
 a = Analysis(  # noqa: F821
@@ -121,6 +131,22 @@ for module_name, _module_path, _typecode in a.pure:
             "profile executables as subprocesses, never import them."
         )
 
+# H7 (#125) license helpers, loaded by path because the repository's ``packaging/``
+# directory would shadow the ``packaging`` distribution on import.
+_licenses_spec = importlib.util.spec_from_file_location(
+    "utteran_third_party_licenses", os.path.join(REPO_ROOT, "tools", "third_party_licenses.py")
+)
+if _licenses_spec is None or _licenses_spec.loader is None:
+    raise SystemExit("packaging/gui.spec: tools/third_party_licenses.py is missing")
+_licenses = importlib.util.module_from_spec(_licenses_spec)
+_licenses_spec.loader.exec_module(_licenses)
+
+# #125 sprint 1: never ship the Microsoft Visual C++ runtime DLLs (vcruntime140*.dll,
+# msvcp140*.dll, ...) that PyInstaller pulls in for python3*.dll and the extension
+# modules. Redistribution rights of the distributor could not be confirmed, so the user
+# installs Microsoft's official VC++ Redistributable (x64); write_bundle() re-checks this.
+a.binaries = _licenses.without_vc_runtime(a.binaries)
+
 pyz = PYZ(a.pure)  # noqa: F821
 
 exe = EXE(  # noqa: F821
@@ -141,4 +167,17 @@ coll = COLLECT(  # noqa: F821
     strip=False,
     upx=False,
     name=DIST_NAME,
+)
+
+# H7 (#125): ship the license originals of everything collected above in
+# THIRD_PARTY_LICENSES/ next to the exe (Python wheels, CPython, PyInstaller bootloader,
+# WebView2 SDK DLLs, Rust crates in utteran_native_fs, the web-next bundle). Fails the
+# build instead of shipping an incomplete folder.
+_licenses.write_bundle(
+    os.path.join(DISTPATH, DIST_NAME),  # noqa: F821  (DISTPATH is a PyInstaller spec global)
+    [entry[1] for entry in (*a.scripts, *a.pure, *a.binaries, *a.datas)],
+    python_license=_licenses.python_license_file(),
+    include_web_next=BUNDLE_NEXT_UI,
+    # COPYRIGHT-library.html of the statically linked Rust std (native/rust-toolchain.toml).
+    rust_sysroot=_licenses.rust_sysroot() if _NATIVE else None,
 )

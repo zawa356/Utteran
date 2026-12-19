@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from utteran.errors import ConfigurationError
+from utteran_paths import resolve_data_paths
 
 #: extras synced for each profile, matching 要件定義.md 15章.
 PROFILE_EXTRAS: dict[str, tuple[str, ...]] = {
@@ -62,8 +63,9 @@ def profile_extras(profile: str) -> tuple[str, ...]:
 
 
 def default_venv_root(repo_root: Path) -> Path:
-    """Return the documented repository-relative default: `<repo>/.venvs`."""
-    return repo_root / ".venvs"
+    """Use the managed data root, otherwise the legacy `<repo>/.venvs`."""
+    paths = resolve_data_paths(repo_root)
+    return paths.venvs if paths.root is not None else repo_root / ".venvs"
 
 
 def resolve_venv_root(
@@ -71,7 +73,7 @@ def resolve_venv_root(
     *,
     configured: Path | None = None,
 ) -> Path:
-    """Resolve explicit config > UTTERAN_VENV_DIR > repository-relative default."""
+    """Resolve explicit config > UTTERAN_VENV_DIR > managed/repository default."""
     if configured is not None:
         return configured.expanduser()
     if environment := os.environ.get(_ENV_VENV_DIR):

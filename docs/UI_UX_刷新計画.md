@@ -1,5 +1,7 @@
 # UI/UX刷新計画・次期開発引継ぎ
 
+> **2026-12-01 最新方針:** [全体ロードマップ #17](https://github.com/zawa356/Utteran/issues/17) / [束H #105](https://github.com/zawa356/Utteran/issues/105) に従い束Hの品質安定化へ移行。main `f859a5d6345f4a824de5c43f6b8f1baa77688d78`（0.1.69、未リリース）と、最新実機検証対象の [Draft #103](https://github.com/zawa356/Utteran/pull/103) `0ba180a95d2763ef37f9eb9a6ed74a3e03132cb6`（0.1.73）を区別する。後者のコードレビュー・合成CIはPASS。2026-12-01実機は既存root・通常TEMP/TMPのSetup簡易試験/ready PASS、GUI実ジョブ/診断性 FAIL。実機受入中断。 [Design Freeze第5案](architecture/ui3/design-freeze.md)を目標とし、新規デザインを作らずH1〜H6で横断点検・必要な修正・再レビュー/受入を行う。UX正本は [#100](https://github.com/zawa356/Utteran/issues/100)、Freeze整合は [#96](https://github.com/zawa356/Utteran/issues/96)、受入は [#22](https://github.com/zawa356/Utteran/issues/22)。下記の旧計画や進捗は歴史資料として保持する。
+
 > **2026-11-06最新状況:** [UI-3-0設計確定記録](architecture/ui3/design-freeze.md)を正本として第5案を採用。[PR #38](https://github.com/zawa356/Utteran/pull/38)をmainへ統合（`701a94e`）。通常1ファイル中心/Expert可変3ペインとVue/Vuetify・WebView2基本は確定。**UI-3 #21はS1〜S5本番移行が残るためオープン**、UI-4 #22はWindows実機/配布未受入。以下の古い「Draft」「未着手」は当時の記録。
 
 

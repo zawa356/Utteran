@@ -4,7 +4,13 @@
  * UI-2 does not call any of this against a real server (v1 is never activated by the
  * next UI); it is verified with contract tests and fakes only.
  * Schema authority: docs/architecture/b9/events.schema.json, b7/jobs.schema.json.
+ *
+ * Consumers: `createV1Api` (`syncAll`/`eventsUrl`/`submitJob`/`setQueueOrder`) and the `parse*`
+ * helpers serve both production and the UI-2/B9 transport (`src/transport/sync.ts`,
+ * `reducer.ts`, test-only; the product polls via `domain/v1/jobBoard.ts`). The `If-Match`
+ * helper used by every production v1 client lives in `./ifMatch`.
  */
+import { ifMatch } from "./ifMatch";
 import { int, list, oneOf, optStr, record, str } from "./guards";
 import type { HttpClient } from "./http";
 import { IDEMPOTENCY_KEY_PATTERN, type MutationIntent } from "./idempotency";
@@ -124,12 +130,6 @@ export function parseJobBatch(raw: unknown): JobAccepted {
   });
   if (jobs.length === 0) throw new Error("batch.jobs");
   return { jobs, queueRevision: int(r.queue_revision, "batch.queue_revision") };
-}
-
-/** `If-Match` takes the strong ETag form the B5/B7 servers emit: `"<revision>"`. */
-export function ifMatch(revision: number): string {
-  if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("revision");
-  return `"${revision}"`;
 }
 
 export interface V1Api {

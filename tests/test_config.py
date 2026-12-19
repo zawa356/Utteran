@@ -15,6 +15,31 @@ from utteran.errors import ConfigurationError
 from utteran.jobs import stage_config_hashes
 
 
+@pytest.mark.parametrize("token", [None, "hf_" + "synthetic_session_only"])
+def test_session_token_mode_never_reads_persisted_credentials(tmp_path, monkeypatch, token):
+    import keyring
+
+    from utteran.config import KeyringTokenProvider
+
+    monkeypatch.setenv("UTTERAN_TOKEN_MODE", "session")
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    if token is not None:
+        monkeypatch.setenv("HF_TOKEN", token)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("session-only mode accessed persisted credentials")
+
+    monkeypatch.setattr(DotEnvTokenProvider, "get_token", forbidden)
+    monkeypatch.setattr(KeyringTokenProvider, "get_token", forbidden)
+    monkeypatch.setattr(keyring, "get_password", forbidden)
+    assert default_token_provider(tmp_path / ".env").get_token() == token
+    status = resolve_token_status(tmp_path / ".env")
+    assert status.configured is (token is not None)
+    assert status.source == ("environment" if token is not None else "none")
+    assert status.keyring_available is False
+
+
 def test_whisper_cpp_defaults() -> None:
     config = Config()
 

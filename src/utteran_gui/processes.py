@@ -15,11 +15,27 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
 PopenFactory = Callable[..., subprocess.Popen[str]]
 TreeKiller = Callable[[subprocess.Popen[str]], None]
+
+
+class ChildLaunchUnconfirmed(RuntimeError):
+    """A child spawned without supervision and its exit could not be verified."""
+
+    def __init__(self, process: subprocess.Popen[str]) -> None:
+        super().__init__("child_launch_unconfirmed")
+        self.process = process
+
+
+class DescendantExitUnconfirmed(RuntimeError):
+    """The supervisor could not prove that the descendants of its children exited."""
+
+    def __init__(self) -> None:
+        super().__init__("descendant_exit_unconfirmed")
 
 
 class ProcessSupervisor:
@@ -36,47 +52,86 @@ class ProcessSupervisor:
         self._processes: dict[int, subprocess.Popen[str]] = {}
         self._job_handle = _create_kill_on_close_job() if sys.platform == "win32" else None
         self._closed = False
+        # True only after Windows reported the Job Object empty (P2-1). POSIX callers
+        # prove their own process group instead.
+        self.descendants_confirmed = False
+        # An empty job proves nothing about a child that never joined it.
+        self._unassigned = False
 
     def popen(self, command: list[str], **kwargs: Any) -> subprocess.Popen[str]:
         """Start and immediately attach one direct child to this supervisor."""
         with self._lock:
             if self._closed:
                 raise RuntimeError("GUI process supervisor is shutting down")
-        process = cast(subprocess.Popen[str], subprocess.Popen(command, **kwargs))
-        try:
-            if self._job_handle is not None:
-                _assign_process_to_job(self._job_handle, process)
-        except Exception:
-            kill_process_tree(process)
-            raise
-        with self._lock:
-            if self._closed:
-                kill_process_tree(process)
-                raise RuntimeError("GUI process supervisor shut down during process launch")
+            process: subprocess.Popen[str] = subprocess.Popen(command, **kwargs)
             self._processes[process.pid] = process
+            try:
+                if self._job_handle is not None:
+                    _assign_process_to_job(self._job_handle, process)
+            except Exception:
+                self._unassigned = True
+                with suppress(Exception):
+                    kill_process_tree(process)
+                try:
+                    process.wait(timeout=5)
+                except Exception:
+                    exited = False
+                    with suppress(Exception):
+                        exited = process.poll() is not None
+                    if not exited:
+                        raise ChildLaunchUnconfirmed(process) from None
+                raise
         return process
 
     def shutdown(self, *, timeout: float = 5.0) -> None:
-        """Stop direct children first, wait briefly, then close the job handle."""
+        """Stop direct children first, wait briefly, then end and close the job.
+
+        On Windows the job is terminated and must report no active process before
+        ``descendants_confirmed`` is set; otherwise ``DescendantExitUnconfirmed`` is
+        raised (it takes precedence over other errors). A failed ``CloseHandle`` is an
+        error of its own and never proves that descendants exited.
+        """
         with self._lock:
             if self._closed:
                 return
             self._closed = True
             processes = list(self._processes.values())
-        for process in processes:
-            if process.poll() is None:
-                kill_process_tree(process)
+            job_handle, self._job_handle = self._job_handle, None
+        error: Exception | None = None
+        unconfirmed: DescendantExitUnconfirmed | None = None
         deadline = time.monotonic() + timeout
-        for process in processes:
-            if process.poll() is not None:
-                continue
-            try:
-                process.wait(timeout=max(0.0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                continue
-        if self._job_handle is not None:
-            _close_windows_handle(self._job_handle)
-            self._job_handle = None
+        try:
+            for process in processes:
+                try:
+                    if process.poll() is None:
+                        kill_process_tree(process)
+                except Exception as exc:
+                    error = error or exc
+            for process in processes:
+                try:
+                    if process.poll() is None:
+                        process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    continue
+                except Exception as exc:
+                    error = error or exc
+        finally:
+            if job_handle is not None:
+                try:
+                    _end_windows_job(job_handle, max(0.5, deadline - time.monotonic()))
+                    if self._unassigned:
+                        raise RuntimeError("a supervised child never joined the job")
+                    self.descendants_confirmed = True
+                except Exception:
+                    unconfirmed = DescendantExitUnconfirmed()
+                try:
+                    _close_windows_handle(job_handle)
+                except Exception as exc:
+                    error = error or exc
+        if unconfirmed is not None:
+            raise unconfirmed from error
+        if error is not None:
+            raise error
 
     def active_pids(self) -> tuple[int, ...]:
         """Return currently live direct children for diagnostics and tests."""
@@ -152,6 +207,59 @@ def kill_process_tree(process: subprocess.Popen[str]) -> None:
         killpg(process.pid, sigkill)
     except ProcessLookupError:
         return
+
+
+def process_group_gone(process: subprocess.Popen[str]) -> bool:
+    """Whether a reaped child's own POSIX process group has no member left.
+
+    Valid for children started with ``start_new_session``: the group keeps the leader's
+    PID reserved while any member lives, so only ``ESRCH`` proves the group is gone. A
+    live leader, a permission error, or Windows (no such primitive) is no proof.
+    """
+    if os.name == "nt" or process.poll() is None:
+        return False
+    killpg = cast(Callable[[int, int], None], getattr(os, "killpg"))  # noqa: B009
+    try:
+        killpg(process.pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    # Exited members wait for a reaper that may not run (e.g. a container's PID 1).
+    return sys.platform == "linux" and linux_group_contains_only_zombies(process.pid)
+
+
+def linux_group_contains_only_zombies(pgid: int) -> bool:
+    """Linux: whether every remaining member of the group is a zombie (has exited)."""
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            # comm can contain spaces and parentheses; pgrp is after the final ')'.
+            state, _, group, *_ = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        if int(group) == pgid and state not in {"Z", "X"}:
+            return False
+    return True
+
+
+def kill_orphaned_process_group(process: subprocess.Popen[str]) -> bool:
+    """Stop descendants left in a reaped child's own POSIX process group.
+
+    ``kill_process_tree`` does nothing once the direct child exited, but a descendant
+    can still hold its pipes (H1-21). The group created by ``start_new_session`` keeps
+    the leader's PID reserved while any member lives. Windows has no per-tree primitive
+    after the parent exited; returns ``False`` there and the caller keeps waiting (the
+    GUI's kill-on-close Job Object ends the tree at shutdown).
+    """
+    if os.name == "nt" or process.poll() is None:
+        return False
+    killpg = cast(Callable[[int, int], None], getattr(os, "killpg"))  # noqa: B009
+    sigkill = cast(int, getattr(signal, "SIGKILL", signal.SIGTERM))
+    with suppress(ProcessLookupError):
+        killpg(process.pid, sigkill)
+    return True
 
 
 def _create_kill_on_close_job() -> int:
@@ -250,4 +358,57 @@ def _close_windows_handle(handle: int) -> None:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
-    kernel32.CloseHandle(handle)
+    if not kernel32.CloseHandle(handle):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _end_windows_job(handle: int, timeout: float) -> None:
+    """Terminate every process in the job and wait until Windows reports none active.
+
+    ``KILL_ON_JOB_CLOSE`` alone is asynchronous and silent: a successful close does
+    not show that the members exited. ``ActiveProcesses`` drops when a member process
+    terminates, so zero is the exit evidence for the whole tree in this job.
+    """
+    if sys.platform != "win32":
+        raise OSError("Job Objects requires Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    class BasicAccountingInformation(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_longlong),
+            ("TotalKernelTime", ctypes.c_longlong),
+            ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+            ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+            ("TotalPageFaultCount", wintypes.DWORD),
+            ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD),
+            ("TotalTerminatedProcesses", wintypes.DWORD),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+    ]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    if not kernel32.TerminateJobObject(handle, 1):
+        raise ctypes.WinError(ctypes.get_last_error())
+    information = BasicAccountingInformation()
+    deadline = time.monotonic() + timeout
+    while True:
+        # JobObjectBasicAccountingInformation = 1
+        if not kernel32.QueryInformationJobObject(
+            handle, 1, ctypes.byref(information), ctypes.sizeof(information), None
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if information.ActiveProcesses == 0:
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("job processes still active")
+        time.sleep(0.05)

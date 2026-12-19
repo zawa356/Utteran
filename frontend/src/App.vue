@@ -33,7 +33,7 @@ onMounted(() => void core.start());
 </script>
 
 <template>
-  <v-app data-testid="app-ready" :data-api-mode="core.apiMode" :data-accent="v1 ? shell.accent : undefined">
+  <v-app :class="{ 'p-app': v1 }" data-testid="app-ready" :data-api-mode="core.apiMode" :data-accent="v1 ? shell.accent : undefined">
     <AppShell />
   </v-app>
 </template>

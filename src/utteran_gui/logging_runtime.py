@@ -32,6 +32,9 @@ class GuiLoggingStatus:
     raw_subprocess_logs: bool
 
 
+APP_LOG_NAME = "app.log"
+APP_LOG_MAX_BYTES = 10 * 1024 * 1024
+APP_LOG_BACKUPS = 5
 _STATUS: GuiLoggingStatus | None = None
 
 
@@ -122,9 +125,9 @@ def configure_gui_logging(*, install_dir: Path, packaged: bool = False) -> GuiLo
         raw_max_bytes=settings.raw_max_bytes,
     )
     handler = RotatingFileHandler(
-        selected / "app.log",
-        maxBytes=10 * 1024 * 1024,
-        backupCount=5,
+        selected / APP_LOG_NAME,
+        maxBytes=APP_LOG_MAX_BYTES,
+        backupCount=APP_LOG_BACKUPS,
         encoding="utf-8",
     )
     handler.setFormatter(_JsonFormatter())
@@ -149,6 +152,11 @@ def configure_gui_logging(*, install_dir: Path, packaged: bool = False) -> GuiLo
             deleted_bytes,
         )
     return _STATUS
+
+
+def active_gui_log_dir() -> Path | None:
+    """The actual handler location, without creating or probing any path."""
+    return None if _STATUS is None else _STATUS.log_dir
 
 
 def gui_logging_status(*, install_dir: Path) -> GuiLoggingStatus:

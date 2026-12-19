@@ -5,7 +5,7 @@ import { json } from "../../test/fakeFetch";
 import { fakeV1Server, presetWire, V1_PRESET } from "../../test/v1Server";
 import { apiModeFrom, readApiMode } from "./apiMode";
 import { V1LibraryController } from "./library";
-import { commonOverrides, effectiveSettings, policyBody, presetBody, presetDraftIssues } from "./settings";
+import { commonOverrides, cudaPolicyBody, effectiveSettings, policyBody, presetBody, presetDraftIssues } from "./settings";
 
 function library(options: Parameters<typeof fakeV1Server>[0] = {}) {
   const server = fakeV1Server(options);
@@ -55,6 +55,16 @@ describe("B5 helpers", () => {
     expect(body.settings.diarization!.enabled).toBe(false);
     expect(policyBody("cpu")).toEqual({ schema_version: 1, name: "cpu", mode: "auto", fixed_candidate_id: null, allowed_profile_ids: ["cpu"], objective: "balanced", max_memory_bytes: null, fallback: "none", execution_deadline_seconds: null });
     expect(presetDraftIssues({ name: "", model: "bad model", language: "xx", formats: [] })).toEqual(["name", "model", "language", "formats"]);
+  });
+
+  it("#127: a GPU Policy is a new CUDA-only Policy carrying the opaque reference, name and memory", () => {
+    const gpu = { ref: `gpu-${"a".repeat(24)}`, name: "NVIDIA Synthetic GPU", memoryBytes: null };
+    expect(cudaPolicyBody(` Setup cuda（${"x".repeat(200)}）`, gpu)).toMatchObject({
+      allowed_profile_ids: ["cuda"],
+      fallback: "none",
+      cuda_device: { ref: gpu.ref, name: gpu.name, memory_bytes: null },
+    });
+    expect((cudaPolicyBody(` ${"x".repeat(200)}`, gpu).name as string).length).toBe(120);
   });
 });
 

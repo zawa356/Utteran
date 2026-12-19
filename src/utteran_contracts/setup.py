@@ -16,7 +16,7 @@ from pydantic import AwareDatetime, Field, StrictBool, StrictInt, StrictStr
 
 from utteran_contracts.base import Contract, VersionedContract
 from utteran_contracts.control import Reason, Revision, Status
-from utteran_contracts.settings import Ref
+from utteran_contracts.settings import CudaDeviceSelection, ProcessingSettings, Ref
 
 ProfileKind = Literal["cpu", "cuda", "intel", "vulkan"]
 PROFILE_KINDS: tuple[ProfileKind, ...] = ("cpu", "cuda", "intel", "vulkan")
@@ -32,6 +32,9 @@ AgreementId = Annotated[StrictStr, Field(pattern=r"^hf-gated:[A-Za-z0-9][A-Za-z0
 CredentialId = Literal["hf_token"]
 ByteCount = Annotated[StrictInt, Field(ge=0)]
 
+# Fixed CLI status for the managed community-1 verify/download subprocess.
+COMMUNITY_ASSETS_MISMATCH_EXIT = 5
+
 PlanState = Literal["proposed", "approved", "consumed", "expired"]
 ChangeAction = Literal["create", "reuse", "rebuild", "verify"]
 ChangeKind = Literal["profile", "model", "native", "ir"]
@@ -40,6 +43,8 @@ ChangeReason = Literal[
     "profile_compatible",
     "model_not_observed",
     "model_present_unverified",
+    # 0.1.81 (#8 H7): the native step installs the pinned prebuilt asset (no local build).
+    "native_prebuilt",
 ]
 StepKind = Literal[
     "hardware",
@@ -49,6 +54,7 @@ StepKind = Literal[
     "native_build",
     "ir_build",
     "smoke",
+    "capability_smoke",
     "register",
 ]
 StepRecovery = Literal["rerun", "verified_reuse", "manager_resume"]
@@ -60,6 +66,7 @@ StepReason = Literal[
     "launch_failed",
     "process_failed",
     "verification_failed",
+    "community_assets_mismatch",
     "credential_required",
     "agreement_required",
     "network_error",
@@ -67,12 +74,23 @@ StepReason = Literal[
     "interrupted",
     "cancelled",
     "superseded",
+    # capability_smoke (B4 evidence) outcomes, grouped; never the raw child output.
+    "smoke_model_incomplete",
+    "smoke_backend_unavailable",
+    "smoke_out_of_memory",
+    "smoke_route_unverified",
+    "smoke_unsupported",
+    "smoke_failed",
+    # 0.1.78 (#126): several NVIDIA GPUs and no (or no longer identifiable) chosen GPU.
+    "smoke_gpu_selection",
 ]
 EvidenceKind = Literal[
     "profile_manifest_verified",
     "manager_verified",
     "credential_checked",
     "smoke_output_present",
+    "capability_evidence_recorded",
+    "native_asset_verified",
 ]
 WaitingReason = Literal[
     "credential_required", "agreement_required", "inventory_changed", "approval_expired"
@@ -81,10 +99,12 @@ SetupErrorCode = Literal[
     "launch_failed",
     "process_failed",
     "verification_failed",
+    "community_assets_mismatch",
     "network_error",
     "preflight_invalid",
     "executor_failed",
     "unsupported_step",
+    "smoke_failed",
 ]
 # Fixed refusal codes for plan creation (HTTP 409/422; see docs/architecture/b8/api.md).
 PlanRejection = Literal[
@@ -96,7 +116,17 @@ PlanRejection = Literal[
     "diarization_model_mismatch",
     "venv_build_platform_unsupported",
     "profile_rebuild_unsupported",
+    "verification_unsupported",
+    "defaults_require_verification",
 ]
+# B4 recipes a setup can verify with the explicit smoke child (utteran.capabilities.smoke).
+VerificationRecipe = Literal["fw-cpu", "fw-cuda", "wc-vulkan", "wc-ov", "wc-ov-vk"]
+NATIVE_VERIFICATION_RECIPES = MappingProxyType(
+    {"vulkan": "wc-vulkan", "openvino": "wc-ov", "openvino_vulkan": "wc-ov-vk"}
+)
+VERIFICATION_RECIPES: MappingProxyType[str, str] = MappingProxyType(
+    {"cpu": "fw-cpu", "cuda": "fw-cuda", "intel": "wc-vulkan", "vulkan": "wc-vulkan"}
+)
 
 PLAN_TTL_SECONDS = 24 * 3600
 APPROVAL_TTL_SECONDS = 24 * 3600
@@ -130,6 +160,32 @@ class SetupModel:
         """Managed directory component (``ModelManager.managed_path`` rule)."""
         return re.sub(r"[^A-Za-z0-9_.-]+", "--", self.model_id).strip("-")
 
+
+# UX-007: the multilingual whisper.cpp GGML models the new GUI can set up and run on the
+# intel / vulkan profiles: tiny … large-v3-turbo with every quantization the core catalog
+# ships. Sizes are copied from ``utteran.models.catalog`` (tested for drift), and the GUI's
+# ``frontend/src/domain/v1/nativeModels.json`` must list exactly these ids (tested too).
+# Not offered: English-only ``*.en`` models (a Japanese/auto job would be refused as a
+# language conflict) and the superseded large-v1 / large-v2 (same size as large-v3).
+WHISPER_CPP_SETUP_FILES: tuple[tuple[str, int], ...] = (
+    ("tiny", 77691713),
+    ("tiny-q5_1", 32152673),
+    ("tiny-q8_0", 43537433),
+    ("base", 147951465),
+    ("base-q5_1", 59707625),
+    ("base-q8_0", 81768585),
+    ("small", 487601967),
+    ("small-q5_1", 190085487),
+    ("small-q8_0", 264464607),
+    ("medium", 1533763059),
+    ("medium-q5_0", 539212467),
+    ("medium-q8_0", 823369779),
+    ("large-v3", 3095033483),
+    ("large-v3-q5_0", 1081140203),
+    ("large-v3-turbo", 1624555275),
+    ("large-v3-turbo-q5_0", 574041195),
+    ("large-v3-turbo-q8_0", 874188075),
+)
 
 SETUP_MODELS: MappingProxyType[str, SetupModel] = MappingProxyType(
     {
@@ -191,6 +247,18 @@ SETUP_MODELS: MappingProxyType[str, SetupModel] = MappingProxyType(
                 1632087572,
                 False,
             ),
+            *(
+                SetupModel("whisper-cpp", model_id, "GGML", "ggerganov/whisper.cpp", size, False)
+                for model_id, size in WHISPER_CPP_SETUP_FILES
+            ),
+            SetupModel(
+                "whisper-cpp-vad",
+                "silero-v6.2.0",
+                "GGML VAD",
+                "ggml-org/whisper-vad",
+                885159,
+                False,
+            ),
             SetupModel(
                 "pyannote",
                 "pyannote/speaker-diarization-community-1",
@@ -208,12 +276,14 @@ PROFILE_BACKENDS: MappingProxyType[str, frozenset[str]] = MappingProxyType(
     {
         "cpu": frozenset({"faster-whisper", "pyannote"}),
         "cuda": frozenset({"faster-whisper", "pyannote"}),
-        "intel": frozenset({"faster-whisper", "whisper-cpp", "openvino-genai", "pyannote"}),
-        "vulkan": frozenset({"faster-whisper", "whisper-cpp", "pyannote"}),
+        "intel": frozenset(
+            {"faster-whisper", "whisper-cpp", "whisper-cpp-vad", "openvino-genai", "pyannote"}
+        ),
+        "vulkan": frozenset({"faster-whisper", "whisper-cpp", "whisper-cpp-vad", "pyannote"}),
     }
 )
 # Backends the B8 executor can set up end to end (no native build / IR generation yet).
-EXECUTABLE_BACKENDS: frozenset[str] = frozenset({"faster-whisper", "pyannote"})
+EXECUTABLE_BACKENDS = frozenset({"faster-whisper", "whisper-cpp", "whisper-cpp-vad", "pyannote"})
 ASR_BACKENDS: frozenset[str] = frozenset({"faster-whisper", "whisper-cpp", "openvino-genai"})
 
 
@@ -221,9 +291,24 @@ ASR_BACKENDS: frozenset[str] = frozenset({"faster-whisper", "whisper-cpp", "open
 
 
 class SetupPlanRequest(VersionedContract):
+    nonnullable_optional = frozenset({"verification_settings", "apply_defaults", "cuda_device"})
+
     profile_kind: ProfileKind
     model_refs: Annotated[tuple[ModelRef, ...], Field(min_length=1, max_length=MAX_MODEL_REFS)]
     diarization_enabled: StrictBool
+    # F-A: the effective settings a job will run with. When present the plan ends with a
+    # ``capability_smoke`` step that records B4 evidence for exactly these settings
+    # (ASR only; the evidence scope binds the whole settings value). Private: the plan
+    # view exposes only its digest.
+    verification_settings: ProcessingSettings | None = None
+    # PR #91 P2-1: the person's intent "first setup: create the common defaults from the
+    # verified settings if the settings store is empty". Stored in the hashed plan so a
+    # reload, a retry or a second window recovers it; a re-verification never sets it.
+    apply_defaults: StrictBool | None = None
+    # 0.1.78 (#126): the CUDA GPU the verification (and the default Policy) is for. Only
+    # with ``verification_settings`` on the cuda profile; required on a host with several
+    # NVIDIA GPUs (the smoke refuses an unchosen or unidentifiable GPU).
+    cuda_device: CudaDeviceSelection | None = None
 
 
 class ApprovalRequest(VersionedContract):
@@ -234,6 +319,12 @@ class ApprovalRequest(VersionedContract):
 class SetupStart(VersionedContract):
     plan_ref: Ref
     approval_id: ApprovalId
+    # UX-021: the person's Start in the first-run wizard also asks to run this setup now.
+    # The store honours it only for a true first installation (no job and no succeeded
+    # operation ever, nothing else queued, active or awaiting recovery, and dispatch paused
+    # by startup recovery rather than by the person). Otherwise the queue is left as is and
+    # the explicit resume stays the only way to run it. Never resumes other work.
+    first_run_dispatch: StrictBool | None = None
 
 
 class SetupRetryRequest(VersionedContract):
@@ -272,8 +363,30 @@ class SetupStep(Contract):
     target: Annotated[StrictStr, Field(min_length=1, max_length=240)] | None
 
 
+class PlanVerification(Contract):
+    """Stored (private) verification target of a plan; never returned as is."""
+
+    nonnullable_optional = frozenset({"cuda_device"})
+    recipe_id: VerificationRecipe
+    model_ref: ModelRef
+    settings: ProcessingSettings
+    # Absent without a chosen GPU, so earlier plan hashes are unchanged.
+    cuda_device: CudaDeviceSelection | None = None
+
+
+class PlanVerificationView(Contract):
+    nonnullable_optional = frozenset({"cuda_device"})
+    recipe_id: VerificationRecipe
+    model_ref: ModelRef
+    settings_sha256: Digest
+    # Opaque reference + display name only (never the private identity).
+    cuda_device: CudaDeviceSelection | None = None
+
+
 class PlanContent(VersionedContract):
     """Hashed plan body (``plan_hash`` = SHA-256 of its canonical JSON)."""
+
+    nonnullable_optional = frozenset({"verification", "apply_defaults"})
 
     profile_kind: ProfileKind
     model_refs: tuple[ModelRef, ...]
@@ -285,9 +398,13 @@ class PlanContent(VersionedContract):
     preserved_environment_ids: tuple[ProfileKind, ...]
     required_agreements: tuple[AgreementId, ...]
     missing_credentials: tuple[CredentialId, ...]
+    verification: PlanVerification | None = None
+    apply_defaults: StrictBool | None = None
 
 
 class SetupPlan(VersionedContract):
+    nonnullable_optional = frozenset({"verification", "apply_defaults"})
+
     id: PlanId
     revision: Revision
     state: PlanState
@@ -305,6 +422,8 @@ class SetupPlan(VersionedContract):
     preserved_environment_ids: tuple[ProfileKind, ...]
     required_agreements: tuple[AgreementId, ...]
     missing_credentials: tuple[CredentialId, ...]
+    verification: PlanVerificationView | None = None
+    apply_defaults: StrictBool | None = None
 
 
 class Approval(VersionedContract):
@@ -377,6 +496,8 @@ PUBLIC_MODELS: tuple[type[Contract], ...] = (
     Estimate,
     SetupChange,
     SetupStep,
+    PlanVerification,
+    PlanVerificationView,
     PlanContent,
     SetupPlan,
     Approval,

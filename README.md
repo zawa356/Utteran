@@ -6,8 +6,13 @@ utteranは、音声・動画から話者別の文字起こしをローカル生�
 会議・インタビュー・講演を、SRT / VTT / JSON / TXT / Markdownへ出力します。
 入力音声をクラウド文字起こしAPIへ送信しません。
 
-> 現在の開発版: `0.1.69`（未release）。API・設定は1.0まで変更されます。
+> 現在の開発版: `0.2.0`（公開候補、未release）。API・設定は1.0まで変更されます。
 > 開発専用 v1 の名前付き作業セット（自動保存・復元）は [E-B の仕様](docs/architecture/ui3/e-b-worksets.md) を参照してください。
+> **0.1.73（#96 Design Freeze UI 移植・未リリース）**: `--next-ui-v1` の表示層を Design Freeze 第5案へ移植（初回専用シェル、Setup、Normal、Expert、キュー、結果と履歴、設定）。Windows 実機は未確認です。[移植記録](docs/architecture/ui3/design-freeze-port.md)
+>
+> **0.1.72（束F・未リリース）**: `--next-ui-v1` の［セットアップ］ページで、環境の確認（GPU・ドライバー・VC++・GPUランタイム）、標準/カスタムのセットアップ（計画の確認→開始→進捗・取消・再試行・再開）、実行の検証（B4 証拠）と「実行の可否」の確認ができます。CUDA の ready は実機で未確認です。[束F の仕様](docs/architecture/ui3/f-setup.md)
+> **0.1.70（E-C2b・未リリース）**: 再出力の Windows 対応（ローカル NTFS のみ）。安全なファイル操作を Rust の共通基盤（内部 wheel）で行い、Git リポジトリ内への出力は Windows では常に拒否します。Windows 実機の受入は未完了です。[E-C2a ADR](docs/architecture/ui3/e-c2a-rust-safe-fs.md)
+>
 > **0.1.69（束 E-C・未リリース）**: Expert の結果・履歴から、成功したジョブの検証済み JSON だけを使って、音声の再認識なしに別の形式・表示設定で新しいフォルダへ再出力できます（`--next-ui-v1` のみ、Linux/macOS。Windows は安全な書込みを証明できないため現時点では利用不可）。[E-C の仕様](docs/architecture/ui3/e-c-reexport.md)
 > 開発専用 v1 の案件別 Preset 管理・用語集は [E-A の製品仕様](docs/architecture/ui3/e-a-presets-glossary.md) を参照してください。
 
@@ -156,6 +161,10 @@ Python やuvを知らなくても、これだけで使い始められます。�
 GUIはMicrosoft Edge WebView2ランタイムを使用します。Windows 11には標準搭載されています。
 Windows 10で起動時に画面が表示されない場合は、
 [WebView2ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/)を導入してください。
+
+installer／portable版はMicrosoft Visual C++ランタイムを同梱しません（再頒布の条件を確認できないため）。
+事前にMicrosoft公式の[Visual C++ 再頒布可能パッケージ（x64）](https://aka.ms/vs/17/release/vc_redist.x64.exe)を導入してください。
+whisper.cppのnative版も同じランタイムを使います。
 
 アンインストールは「アプリと機能」から行えます。アプリ本体、プロファイル環境（`.venvs`）、
 ダウンロード済みモデル、OpenVINO／デバイスキャッシュ、native build、ffmpegは再構築可能なため
@@ -521,11 +530,15 @@ pyannoteのメモリは固定的な基礎量が大きく、音声を短くして
 CUDAはGTX 1070 Tiの139分1点（7.31 GiB）だけで、傾向を推定できません。いずれも保証値ではなく、
 他のhardware、driver、model、同時実行processでは外れます。
 
-既定の`memory_guard = "auto"`は、CUDAなら空き専用VRAM、XPUならGPU上限と空きsystem RAMの
-小さい方、CPUなら空きsystem RAMから安全率を差し引きます。推定が予算に近い場合、deviceも
-`auto`なら安全と確認できたCPUへ退避します。明示deviceは変更せず警告し、基礎量すら入らない
-場合は処理前に停止します。取得APIが使えない場合は「不明」と警告し、十分とはみなしません。
-実行中のOOMもautoではCPUへ1回だけ再試行し、音声抽出とASR中間結果を再利用します。
+上記の値はプロセスのworking set（RAM）の測定値で、CUDA/XPUのVRAM使用量ではありません。
+予算は、CUDAなら空き専用VRAM、XPUならGPU上限と空きsystem RAMの小さい方、CPUなら空き
+system RAMから安全率を差し引いた値です。指標の異なる推定（CUDA/XPUに対するworking set）は
+参考値として「不明」の警告にとどめます。推定値はすべて経験的な推定で、必要量の下限を
+証明するものではないため、どの`memory_guard`でも処理前に停止したり、CPUへ事前退避したり
+しません。安全マージンは「危険」の警告に使います（`auto`と`warn`の事前判定は同じで、
+`off`は推定による事前判定を行いません）。取得APIが使えない場合は「不明」と警告し、十分とは
+みなしません。実行中に実際のOOMが起きた場合だけ、deviceが`auto`（guardはautoかoff）なら
+CPUへ1回だけ再試行し、音声抽出とASR中間結果を再利用します。明示deviceは変更しません。
 
 ```toml
 [diarization]
@@ -533,9 +546,13 @@ memory_guard = "auto"       # auto | warn | off
 memory_safety_margin = 0.0  # 0ならCUDA 10% / XPU 30% / CPU 20%
 ```
 
-実測peakは音声長と構成・日時だけをprofile共通領域へ蓄積し、同一構成3点以上かつ5分以上の
-音声長spanが得られてからローカル式を
-優先します。音声名、path、認識内容は保存しません。
+実測peakは音声長、構成、指標（working set／CUDA・XPUで段階開始時から増えたallocator
+予約量）、日時と、GPU個体・モデルから作った非公開のscope digestだけを
+profile共通領域の`memory-calibration-v3.json`へ蓄積します。GPU個体（torchのdevice UUID）を
+確認できない場合は記録しません。同じscope・同じ指標で3点以上、かつ5分以上の音声長spanが
+得られてからローカル式を優先します。別のGPUや別のモデルの記録は使いません。旧版が書く
+`memory-calibration.json`は読み取り専用の参考扱いで、書き換え・削除しません
+（`memory reset`も新しいファイルだけを削除します）。音声名、path、認識内容、UUIDは保存しません。
 
 ```console
 uv run utteran memory show

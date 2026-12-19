@@ -1,0 +1,121 @@
+[
+  {
+    "id": "tiny",
+    "family": "tiny",
+    "quantization": "f16",
+    "size_bytes": 77691713,
+    "recommended": false
+  },
+  {
+    "id": "tiny-q5_1",
+    "family": "tiny",
+    "quantization": "q5_1",
+    "size_bytes": 32152673,
+    "recommended": false
+  },
+  {
+    "id": "tiny-q8_0",
+    "family": "tiny",
+    "quantization": "q8_0",
+    "size_bytes": 43537433,
+    "recommended": false
+  },
+  {
+    "id": "base",
+    "family": "base",
+    "quantization": "f16",
+    "size_bytes": 147951465,
+    "recommended": true
+  },
+  {
+    "id": "base-q5_1",
+    "family": "base",
+    "quantization": "q5_1",
+    "size_bytes": 59707625,
+    "recommended": false
+  },
+  {
+    "id": "base-q8_0",
+    "family": "base",
+    "quantization": "q8_0",
+    "size_bytes": 81768585,
+    "recommended": false
+  },
+  {
+    "id": "small",
+    "family": "small",
+    "quantization": "f16",
+    "size_bytes": 487601967,
+    "recommended": false
+  },
+  {
+    "id": "small-q5_1",
+    "family": "small",
+    "quantization": "q5_1",
+    "size_bytes": 190085487,
+    "recommended": false
+  },
+  {
+    "id": "small-q8_0",
+    "family": "small",
+    "quantization": "q8_0",
+    "size_bytes": 264464607,
+    "recommended": false
+  },
+  {
+    "id": "medium",
+    "family": "medium",
+    "quantization": "f16",
+    "size_bytes": 1533763059,
+    "recommended": false
+  },
+  {
+    "id": "medium-q5_0",
+    "family": "medium",
+    "quantization": "q5_0",
+    "size_bytes": 539212467,
+    "recommended": true
+  },
+  {
+    "id": "medium-q8_0",
+    "family": "medium",
+    "quantization": "q8_0",
+    "size_bytes": 823369779,
+    "recommended": false
+  },
+  {
+    "id": "large-v3",
+    "family": "large-v3",
+    "quantization": "f16",
+    "size_bytes": 3095033483,
+    "recommended": true
+  },
+  {
+    "id": "large-v3-q5_0",
+    "family": "large-v3",
+    "quantization": "q5_0",
+    "size_bytes": 1081140203,
+    "recommended": true
+  },
+  {
+    "id": "large-v3-turbo",
+    "family": "large-v3-turbo",
+    "quantization": "f16",
+    "size_bytes": 1624555275,
+    "recommended": true
+  },
+  {
+    "id": "large-v3-turbo-q5_0",
+    "family": "large-v3-turbo",
+    "quantization": "q5_0",
+    "size_bytes": 574041195,
+    "recommended": true
+  },
+  {
+    "id": "large-v3-turbo-q8_0",
+    "family": "large-v3-turbo",
+    "quantization": "q8_0",
+    "size_bytes": 874188075,
+    "recommended": false
+  }
+]

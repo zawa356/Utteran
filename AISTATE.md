@@ -1,5 +1,112 @@
 # AI 作業状態
 
+## H7 whisper.cpp ネイティブバイナリ配布（2026-12-17 JST、開発版0.1.81）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/8#issuecomment-7798428998)。基点 #130 `384cb5e`（stacked Draft #132）、#115 `c9ff4e4` を統合。S1：専用 workflow `native-dist.yml`（windows-2022、cpu/vulkan/openvino/openvino_vulkan、`native build --distribution` = compile-only・AVX2基準、pack→verify→PE import検査→clean PATH起動、CPUは短尺合成推論、開発用Artifacts）。S2：`utteran native install`（固定カタログ→取得→検証→原子的配置、`NativeBuilder` manifestへ記録）、Setup計画の `native_prebuilt`。[手順](docs/native配布資産手順.md)
+- カタログは空（正式公開・pinは別承認）。GPU実機・Intel短尺受入は NOT_RUN。PRはDraft、オーナーレビュー待ち。
+
+## H6-D 前半 Worker診断ログ欠損の限定修正（2026-12-17 JST、開発版0.1.80）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/104#issuecomment-7795894686)。基点 #129 `3357521`（stacked Draft）。v1 ジョブで `utteran.log` が 0 byte。根因は `utteran/worker.py` の `logging.disable(sys.maxsize)`（意図的）と `job_log` の即時ファイル作成、および実効精度・GPU照合・メモリ事前判定が構造化ログにしか無かったこと。型付き Worker 診断 revision 3（`asr_runtime`/`gpu_identity`/`memory_assessment`）を追加し、親の `app.log` `worker_attempt_diagnostic` に試行ID付きで記録。`job_log` は `delay=True`。
+- オーナーレビュー P2-1：話者分離の読込時 PyTorch 側照合（`community.verify_torch_cuda_identity`、序数不一致）も `gpu_identity` を記録し、先行する driver API の matched を後の失敗が上書き。`driver_check`/`torch_check` で根拠を区別（torch に UUID 属性がなければ `unavailable` = driver API のみ）。
+- 合成試験（`tests/test_worker_attempt_log_h6d.py`、実worker子プロセス経路、`tests/test_multi_cuda_selection_126.py` の driver一致/torch不一致）。実機は[範囲縮小](https://github.com/zawa356/Utteran/issues/104#issuecomment-7796172682)により Intel 短尺1件のみ（レビュー/CI 後の別工程）。CUDA の 0.1.80 実GPU再試験は NOT_RUN、0.1.79 の CUDA 実機証拠を保持。PR は Draft、レビュー待ち。
+
+## #128 CUDA int8 の正常な精度具体化を許容（2026-12-16 JST、開発版0.1.79）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/128)。基点 #127 `ef52604`（stacked Draft）。H6-C 実機（1070 Ti、CC 6.1）で要求 `int8` → replica `int8_float32` を v1 が route mismatch で拒否していた P1 を修正。規則は `src/utteran/ctranslate2_compute.py` に一本化し、`FasterWhisperBackend.load`（local-only、Worker/Setup）と B4 smoke `compute_check` で共用。CUDA の具体化は `select_faster_whisper_device` が既に取得している GPU ごとの `get_supported_compute_types` に含まれる場合だけ許容。要求値/実効値を structured_event に区別して記録。
+- 合成試験のみ（`tests/test_cuda_int8_compute_128.py`）。実機再受入（R-2b 以降）はレビュー/CI 後の別工程。PR は Draft、レビュー待ち。
+
+## #126 複数CUDA GPUの単一GPU明示選択（2026-12-16 JST、開発版0.1.78）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/126)。基点 #124 `d28ddc7`。複数NVIDIA GPU機で、Setupで明示選択した1台をv1の計画→smoke→既定Policy→resolve→B7 prestart→Workerまで不透明参照 `gpu-<24hex>` で伝搬。旧UIの `cuda_identity_digest`・`expect_cuda_identities`/`verify_expected_cuda_identity`・`nvml.cuda_ordinal_uuid` を再利用。単一GPU機・可視性変数拒否・Vulkan/XPU/CPUは従来どおり。DB migrationなし。
+- 合成試験のみ（`tests/test_multi_cuda_selection_126.py`、frontend単体）。GTX 1050＋1070 Ti 実機の H6-C 再受入は NOT_RUN（レビュー/CI後の別工程）。既存Policyは変更せず、SetupでGPUを照合した後に［この GPU の実行ポリシーを作成して使う］で新規CUDA Policyを作成・選択できる（#127 P2-1）。初回で `smoke_gpu_selection` に止まった場合は［GPU を選び直す］→再検出→選択→新plan。話者分離は選択GPUの識別を読込・転送前に照合（#127 P2-2）。PRはDraft、オーナー修正レビュー待ち。
+
+## 0.1.77 統合候補（2026-12-16 JST、開発版0.1.77）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/105#issuecomment-7761542820)。基点 #109 `c575276` に #110 `83ce724`（UX-007）と #111 `1028f4a`（UX-034）をmerge commitで統合。共通変更は ja.ts/en.ts のみで自動merge・競合なし。#115〜#123（配布先行・研究・D系）は含めない。
+- 実機（Windows Intel/CUDA、H6）・H7は NOT_RUN／別作業。H2-B CONDITIONAL・未対応route・成果物削除無効・安全境界は不変。PRはDraft、オーナー最終レビュー待ち。
+
+## UX-007 モデルカタログ拡充（2026-12-16 JST、開発版0.1.76）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/100#issuecomment-7757127699)。基点 #109 `c575276`。新GUIのwhisper.cpp（intel/vulkan）選択肢を2件→多言語17件（全量子化）。正本は `utteran_contracts.setup.WHISPER_CPP_SETUP_FILES`、GUI写しは `frontend/src/domain/v1/nativeModels.json`、整合は `tests/test_ux007_model_catalog.py`。`*.en`・large-v1/v2は非表示、faster-whisper tiny〜mediumは `preprocessor_config.json` 欠如で取得のみのまま。
+- 新モデルの実機取得・実行・話者分離は NOT_RUN（H6で代表モデルを確認）。H6は中断中、PRはDraft。
+
+## 束H H3＋H4（2026-12-16 JST、開発版0.1.75）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/105#issuecomment-7754129935)。基点 #107 `50718b8`。UX-021（初回の開始1回、サーバー判定・fail closed）、UX-028/029/030/032/033、H1-13/14/19/20、Windows pytestの3分割。UX-014/016は契約変更が必要なため保留。[対応表・計測・CI](docs/architecture/program/h3-h4-ux-maintenance.md)
+- 実WebView2・GPU・Windows DPI/IME/D&Dは NOT_RUN（H6）。PRはDraft。H5/H6/H7は未着手。
+
+## 束H H2-C（2026-12-15 JST、開発版0.1.74・#107に集約）
+
+- **オーナーレビュー限定修正（P1-1/P1-2/P2-1）**：メモリの推定は警告だけにした（`impossible` と事前のCPU退避を廃止）。校正はGPU個体とモデルのscopeに限定し、`memory-calibration-v3.json` に分離した（旧ファイルは読取専用）。GUIで選んだCUDA GPUはUUID digestで読込直前に再照合し、異なれば中止する。照合できないGPUは序数で表示する。v1・Vulkan・XPUの個体指定は NOT_SUPPORTED。[記録](docs/architecture/program/h2-diagnostics-reliability.md#h2-c-オーナーレビュー限定修正2026-12-15)
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/104#issuecomment-7723141550)の固定基点 `384a01c` から次を限定修正した。ADD-01（メモリ指標の分離と誤拒否の解消）、ADD-02（CUDA序数のUUID照合と複数GPUの正直な表示）、Setupの子孫未確認、stageの実行と再利用、pyannoteの実行証拠、FFmpeg・VAD、ログ欠損の理由。ADD-04は調査のみ、ADD-03・H1-02はH6へ。[設計・試験・H6手順](docs/architecture/program/h2-diagnostics-reliability.md#h2-c-限定修正2026-12-15)
+- 診断wire revision 2（`UTTERAN_WORKER_DIAGNOSTICS=2`）、Setup診断 `DIAGNOSTICS_REVISION=5`、メモリ校正schema 2（旧版は保全）、probe cache schema 2。実GPU・Windows実機は NOT_RUN。PRはDraftのまま。H3は別指示。
+
+## 束H H2-A（2026-12-04 JST、開発版0.1.74）
+
+- #106の固定HEADから診断・ログ・実行制御を改善する作業単位。[対応表・検証・Windows Intel引継ぎ](docs/architecture/program/h2-diagnostics-reliability.md)。進捗の正本は [#105](https://github.com/zawa356/Utteran/issues/105) と [#104](https://github.com/zawa356/Utteran/issues/104)。Windows実機は NOT_RUN。
+
+## 束H H1 監査結果（2026-12-03 JST、候補0.1.73）
+
+- [#106](https://github.com/zawa356/Utteran/pull/106) に [監査報告](docs/architecture/program/h1-audit-report.md)、[指摘台帳](docs/architecture/program/h1-findings.md)、[H2〜H5計画](docs/architecture/program/h1-remediation-plan.md) を集約。製品監査基点は #103 `0ba180a95d2763ef37f9eb9a6ed74a3e03132cb6`。
+- 次工程は [#105](https://github.com/zawa356/Utteran/issues/105) H2。先に失敗試行のログ導線とSetup終端時の共有枠を扱う。Vulkan実ジョブの根本原因は未確定。Windows実機受入は [#22](https://github.com/zawa356/Utteran/issues/22) H6。以降は日付時点の記録。
+
+## 束H 安定化方針（2026-12-01、計画・実機受入中断）
+
+- [全体ロードマップ #17](https://github.com/zawa356/Utteran/issues/17) / [束H #105](https://github.com/zawa356/Utteran/issues/105) を現在の作業入口・進捗正本とする。次は H1（全体レビュー/技術負債/正本点検）、H2〜H7は待機。[program roadmap](docs/architecture/program/roadmap-2026-11-16.md)。
+- main `f859a5d6345f4a824de5c43f6b8f1baa77688d78`（0.1.69、未リリース）と、最新実機検証対象の [Draft #103](https://github.com/zawa356/Utteran/pull/103) `0ba180a95d2763ef37f9eb9a6ed74a3e03132cb6`（0.1.73）を区別する。後者のコードレビュー・合成CIはPASS。2026-12-01実機は既存root・通常TEMP/TMPのSetup簡易試験/ready PASS、GUI実ジョブ/診断性 FAIL。実機受入中断。
+- [#104](https://github.com/zawa356/Utteran/issues/104) の診断・実ジョブ障害をH1/H2へ、[#100](https://github.com/zawa356/Utteran/issues/100)/[#96](https://github.com/zawa356/Utteran/issues/96) のUXをH3へ、[#22](https://github.com/zawa356/Utteran/issues/22)の実機をH6へ。全数点検・必要最小限の改修。GUIから該当ログへ到達できればよく、全情報のGUI集約は不要。
+- これは計画・記録更新のみ。版変更・実装・実機再受入・merge/公開は未実施。以下は当時の履歴。
+
+## #96 Design Freeze UI 移植（2026-12-01、0.1.73）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/96#issuecomment-7296322768)・[順序変更](https://github.com/zawa356/Utteran/issues/96#issuecomment-7297390132)・[開始条件](https://github.com/zawa356/Utteran/issues/96#issuecomment-7297807222)。基点 #102 `ac03cfa`、branch `claude/design-freeze-ui-port`（stacked Draft、base `claude/setup-diagnostics`）。
+- `--next-ui-v1` の表示層を試作第5案へ移植（初回シェル・Setup・Normal・Expert・キュー・結果/履歴・設定）。[移植記録](docs/architecture/ui3/design-freeze-port.md)。Python/API/B4〜B9・legacy は不変。
+- Windows Intel 実機の総合受入（#101 恒久修正・新UI全体）は本移植の最終HEADで実機担当がまとめて実施。#96/#100/#101/#22 は open のまま。
+
+## #101 Setup失敗の恒久修正（2026-12-01、PR #102、0.1.72据え置き）
+
+- オーナー承認の[作業指示](https://github.com/zawa356/Utteran/pull/102#issuecomment-7296296455)。基点 `5ec9d51`、branch `claude/setup-diagnostics`（Draft #102、base `claude/ui-design-recovery`）。
+- 根本原因: private whisper.cpp の VAD 引数だけ `Path.resolve()` 済みの綴りを未解決の TEMP root で `relative_to` していた（8.3短縮名・junction・symlink TMPDIRで失敗）。同一root相対＋解決形同士の配下検証に修正。`invalid_records=1` は community-1 識別子の `<long>` 秘匿化が原因の別件で、同じPRの診断側で限定修正。
+- [正本 §9](docs/architecture/ui3/setup-diagnostics.md)。Linux で symlink 別名の実再現、Windows の短縮名・junction は Windows CI（作れなければ NOT_RUN skip）。元の TEMP での Windows Intel 実機 Setup・実音声文字起こしは NOT_RUN（§9.5 手順で実機担当へ引継ぎ）。#101 未クローズ、#100 の解除判定はオーナー。Design Freeze UI 移植（#96）は未着手。
+
+## Intel Windows実機受入（2026-11-26〜28、0.1.72・CONDITIONAL）
+
+- #22のIntel実機指示、Draft #95 / `codex/windows-integration-acceptance`。開始HEAD `4d07f07`。専用領域のArc 140TでVulkan＋XPU、ASR単独、OpenVINO＋Vulkan、OpenVINO＋CPU decoder、Vulkan＋CPU話者分離、CPU＋CPU話者分離の実B4/B3を確認。GUI B7・5形式・重複発話・6分・running取消retry・IMEも確認した。
+- 主モデル追従、単一PCI＋仮想表示、保存資格情報への暗黙アクセス、Windowsビルドパス、Setup review、Torch cache、native smoke起動口、専用profile rootを修正。OpenVINOはDXGIの完全PCI identity＋実LUIDで照合し、native子もLUIDを確認するv3へ。旧v2 worker拒否と複数PCI/CPU fallback拒否は維持。
+- [実機受入記録](docs/architecture/ui3/intel-windows-acceptance.md)。関連500 passed/4 skipped＋root/GUI 73 passed、frontend684 passed。DPIはオーナーが見送り、native D&D・任意resizeと最終GUI一部はツール/desktop lockで未完。Windows native再出力は無効。最終HEAD/CIは#95で記録し、Draftのオーナーレビュー待ち。Ready/merge/tag/Release/既定切替なし。
+
+## Windows統合受入（2026-11-26、0.1.72・未リリース）
+
+- #22の統合指示を正本に、#93（#91を含む）へ#88をmerge。別cloneの`codex/windows-integration-acceptance`、統合`587484a`、修正`e4b886a`。元PR/mainは変更していない。
+- Windows pytest巨大ID・合成試験RAM依存・SetupのPython alias/PSModulePath・Windows合成E2E stdin停滞を修正。CPU実Setup/B4・4成功ジョブ・全5形式・取消retry・再起動照合・再検証の既定値保全を確認。実GUI操作はBLOCKED。
+- [受入表と再開手順](docs/architecture/ui3/windows-integration-acceptance.md)。Windows nativeは必須VM受入未完了のため無効（wheelがあってもunsupported/no writes）。Rust lib check/clippyは成功、実test/wheelはMSVC不足、installerはInno不足。GPU実機はNOT_RUN。
+- 最終HEADとFull/Native CIは統合Draft PRで追跡。Ready/merge/tag/Release/既定切替なし。#89/#55等を継続。
+
+## 現在地（2026-11-26、束G、0.1.72・未リリース）
+
+- [#92](https://github.com/zawa356/Utteran/issues/92)。[#91](https://github.com/zawa356/Utteran/pull/91) 固定 HEAD `357dac29f5b676e8c429736abf5c1c64d521d559` から `codex/g-multiprofile` を分岐。Draft の base は `claude/admiring-brown-nv1ghq`。
+- Windows Intel の Vulkan＋XPU を優先し、native IPC、管理下の offline pyannote、B4 実経路照合、B8 と新 GUI を接続。メモリだけ不明な場合は警告。残留 lease と NVML sampler の競合を修正。
+- [束G 仕様と実機受入](docs/architecture/ui3/g-multiprofile.md)。Windows VM・GPU・実モデルは NOT_RUN。正式配布は #8、総合受入は #22。CI は最終 Draft PR の checks を参照。
+
+
+- [#93 オーナーレビュー](https://github.com/zawa356/Utteran/pull/93#pullrequestreview-6067330147) の P2 3件に対応。B4合成音声の製品同梱、話者分離の段階別メモリ証拠と上限判定、community-1資産の保全と空のデータ領域への復旧を追加。開発版は 0.1.72。Windows の配布 payload と Intel 実機の受入は #22。
+
+## 現在地（2026-11-25、束F、0.1.71・未リリース）
+
+- main 基点 `f859a5d`（0.1.69）。作業ブランチ `claude/admiring-brown-nv1ghq`（セッション指定）。[#90](https://github.com/zawa356/Utteran/issues/90)・[#89](https://github.com/zawa356/Utteran/issues/89)。PR #88（0.1.70）とは独立、そのブランチは不変。
+- `--next-ui-v1` の［セットアップ］ページ: 環境診断 → 標準/カスタム → 計画（read-only）→ 確認後に開始 → 進捗・取消・再試行・再開・復元 → 初回のみ既定 Preset/Policy → readiness 確認 → 通常の B7 投入。
+- B8 `capability_smoke` が B4 smoke 子を heavy slot・journal で起動し証拠を記録。`/api/v1/readiness-checks`（推論なし）、`/api/v1/setup-diagnostics`（single-flight・timeout 1 回再試行）。#89: CUDA probe の timeout 再試行と nvidia-smi 番号の推測対応の廃止。fw-cuda の identity・VRAM は NVML、取れなければ unknown。
+- 未実施: Windows 実機・NVIDIA GPU・実モデル取得・実 VC++（[§8 手順](docs/architecture/ui3/f-setup.md)、#22）。話者分離付き v1 実行は後続 Issue 提案（worker の offline pyannote・diarization 証拠が必要）。
+- [束F 正本](docs/architecture/ui3/f-setup.md)。HEAD・試験件数・CI・独立レビューは Draft PR に記録する。
+
+## E-C2a 採用・E-C2b Windows 再出力（2026-11-25、[#86](https://github.com/zawa356/Utteran/issues/86)／[#87](https://github.com/zawa356/Utteran/issues/87)、0.1.70・未リリース）
+
+- Draft [#88](https://github.com/zawa356/Utteran/pull/88)、branch `claude/focused-keller-9b6u6q`（main `f859a5d` を merge 済み）。オーナーが Rust 方式を採用し、同じ Draft で製品組込みまで実施。
+- `native/`（core `utteran-safe-fs`、wheel `utteran-native-fs`）。Windows の再出力だけを `reexport_files_native.py` へ接続（ローカル NTFS、Git は常に拒否）。Linux/macOS は E-C1 の Python 実装のまま。
+- `build.ps1`／`gui.spec` が wheel を build・同梱、`native.yml` を全 PR／main で実行（固定 4 ID の gate）。Windows VM 受入は Codex へ引継ぎ中（[手順](docs/architecture/ui3/e-c2a-windows-vm-handoff.md)）。W-14 等が FAIL なら Windows を無効に戻す。[ADR §13](docs/architecture/ui3/e-c2a-rust-safe-fs.md)。
+
 ## 現在地（2026-11-25、束 E-C、0.1.69・未リリース）
 
 - main 基点 `b8463129d5bd213d81a11427a02d58f726a0e056`（0.1.68、E-B 統合済み）。作業ブランチ `claude/eloquent-fermi-nfc18l`（セッション指定）、[#82](https://github.com/zawa356/Utteran/issues/82)。E-B 統合後の main CI は着手時点で実行中（完了待ちなしで着手、オーナー承認済み）。

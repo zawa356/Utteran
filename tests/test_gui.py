@@ -3,13 +3,19 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import os
 import platform
+import signal
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import pytest
 from fastapi.testclient import TestClient
 
 from utteran_gui import __version__
@@ -22,7 +28,7 @@ from utteran_gui.environment import (
     annotate_model_capabilities,
     derive_options,
 )
-from utteran_gui.jobs import JobManager, guidance_for, parse_progress_line
+from utteran_gui.jobs import TERMINAL_STATUSES, JobManager, guidance_for, parse_progress_line
 from utteran_gui.logging_runtime import _JsonFormatter
 from utteran_gui.security import mask_secrets
 from utteran_gui.settings import GuiSettings, SettingsStore, TokenStore, TokenStoreUnavailable
@@ -1085,6 +1091,123 @@ def test_job_manager_cancel_uses_injected_tree_killer(tmp_path: Path) -> None:
     assert killed == [12345]
     assert final["status"] == "cancelled"
     assert final["exit_code"] == 130
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process-group stop")
+def test_legacy_descendant_holding_stdout_does_not_hold_queue_forever(tmp_path: Path) -> None:
+    # H2-A review: the CLI exits but a descendant keeps the inherited stdout open.
+    # The slot is held until EOF, and the CLI's own process group is stopped.
+    from utteran_gui.operation_queue import OperationQueue
+
+    _create_profile(tmp_path, "cuda")
+    marker = tmp_path / "descendant.pid"
+    child = (
+        "import subprocess, sys; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+        "stderr=subprocess.DEVNULL); "
+        f"open({str(marker)!r}, 'w').write(str(p.pid))"
+    )
+    queue = OperationQueue()
+    manager = JobManager(
+        CliAdapter(tmp_path),
+        operation_queue=queue,
+        popen_factory=lambda _command, **kwargs: subprocess.Popen(  # type: ignore[arg-type]
+            [sys.executable, "-c", child], **kwargs
+        ),
+    )
+    job = manager.start(
+        TranscriptionOptions(
+            input_path="in.wav",
+            output_dir="out",
+            profile="cuda",
+            asr_backend="faster-whisper",
+            asr_model="large-v3-turbo",
+            asr_device="cuda:0",
+            diarization_enabled=False,
+        )
+    )
+    job_id = str(job["id"])
+    try:
+        deadline = time.monotonic() + 20
+        while manager.snapshot(job_id)["status"] not in TERMINAL_STATUSES:
+            assert time.monotonic() < deadline, "descendant held the legacy queue slot"
+            time.sleep(0.05)
+        final = manager.snapshot(job_id)
+        assert final["status"] == queue.snapshot(job_id)["status"] == "failed"
+        errors = [event.get("error_type") for event in final["events"]]
+        assert "stdout_eof_unconfirmed" in errors
+        assert "descendant_stop_unavailable" not in errors
+    finally:
+        if marker.exists():
+            with suppress(OSError):
+                os.kill(int(marker.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("failed_stage", ["stdout", "stderr", "wait"])
+def test_legacy_supervision_fault_retains_queue_until_child_exit(
+    tmp_path: Path, failed_stage: str
+) -> None:
+    from utteran_gui.operation_queue import OperationQueue
+
+    _create_profile(tmp_path, "cuda")
+    process = FakeProcess()
+    stop_requested = threading.Event()
+    following_started = threading.Event()
+    queue = OperationQueue()
+    synthetic_secret = "hf_" + "S" * 34
+
+    def broken_stream():
+        yield from ()
+        raise OSError(synthetic_secret)
+
+    class WaitFaultProcess(FakeProcess):
+        def wait(self, timeout: float | None = None) -> int:
+            if timeout is None:
+                raise OSError(synthetic_secret)
+            return super().wait(timeout)
+
+    if failed_stage == "stdout":
+        process.stdout = broken_stream()  # type: ignore[assignment]
+    elif failed_stage == "stderr":
+        process.stderr = broken_stream()
+    else:
+        process = WaitFaultProcess()
+
+    def following() -> Literal["completed"]:
+        following_started.set()
+        return "completed"
+
+    manager = JobManager(
+        CliAdapter(tmp_path),
+        operation_queue=queue,
+        popen_factory=lambda *args, **kwargs: process,  # type: ignore[arg-type]
+        tree_killer=lambda _: stop_requested.set(),
+    )
+    job = manager.start(
+        TranscriptionOptions(
+            input_path="in.wav",
+            output_dir="out",
+            profile="cuda",
+            asr_backend="faster-whisper",
+            asr_model="large-v3-turbo",
+            asr_device="cuda:0",
+            diarization_enabled=False,
+        )
+    )
+    job_id = str(job["id"])
+    queue.submit("following", kind="test", label="test", runner=following, canceller=lambda: None)
+    try:
+        assert stop_requested.wait(3)
+        assert manager.snapshot(job_id)["status"] == queue.snapshot(job_id)["status"] == "running"
+        assert queue.snapshot("following")["status"] == "waiting"
+    finally:
+        process.returncode = 0
+        process.finished.set()
+    assert following_started.wait(3)
+    final = manager.snapshot(job_id)
+    assert final["status"] == queue.snapshot(job_id)["status"] == "failed"
+    assert any(event.get("error_type") == f"{failed_stage}_failed" for event in final["events"])
+    assert synthetic_secret not in json.dumps(final)
 
 
 class FakeWizardProcess:

@@ -4,6 +4,8 @@ Short rules only. Long specifications live in the linked documents; do not dupli
 
 ## Read first
 
+0. [Roadmap #17](https://github.com/zawa356/Utteran/issues/17) and [Stabilization #105](https://github.com/zawa356/Utteran/issues/105) — current order, scope, and next task. Check the target SHA and open PRs before work. GitHub Issues are the durable task/decision ledger; keep the issue body current, record PR/CI/real-hardware evidence, and do not leave decisions only in chat. Code/schema describe observed behavior, not necessarily the approved target specification. Older phase documents and AISTATE entries are historical unless confirmed current. Do not publish private evidence.
+
 1. [docs/architecture/README.md](docs/architecture/README.md) — which documents are current vs. historical.
 2. [docs/architecture/backend/README.md](docs/architecture/backend/README.md) — current backend state and limits.
 3. [AISTATE.md](AISTATE.md) top section — latest work state. [docs/リリース手順.md](docs/リリース手順.md) — versioning.
@@ -57,3 +59,13 @@ An audit exception exists only as an owner-approved, ≤31-day, single-advisory 
 - Bump the patch version per work unit (`pyproject.toml`, `uv.lock`, `変更履歴.md`); no tags or releases.
 - Do not push to `main`, force-push, rebase shared branches, merge, or mark PRs ready unless the owner asks.
 - Record real numbers (CI run URL, HEAD SHA, pass/fail/skip) and say plainly what was not verified on real hardware.
+- UI changes: capture representative before/after PNGs of the real bundle with Playwright (synthetic data only), push them to a
+  separate review branch (never the product PR), and link them in the PR at a fixed commit with the code SHA they show.
+- Avoid over-engineering ([#17](https://github.com/zawa356/Utteran/issues/17)): fix concrete safety/function problems (P0/P1) and approved UX;
+  take other P2 only when cheap; defer P3 and unproven ideas with a one-line reason. No full audits, abstraction for its own sake,
+  endless visual polish, or new coverage targets. Stop when no concrete serious issue remains and the existing CI passes; zero
+  findings is not the exit condition. Unverified is never PASS.
+- Agents: give subagents an explicit model — `sonnet` for normal implementation/review, `haiku` for lookup, extraction and routine
+  edits; keep `opus` for overall design, shared contracts/safety boundaries, hard debugging and final integration. Escalate only
+  when the cheaper model is not enough. Start only the agents a task needs (about 2–3 at a time), scope their context, and avoid
+  duplicate investigation or reviews. Model choice never relaxes a quality gate.

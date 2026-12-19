@@ -36,8 +36,14 @@ export interface SettingOverrides {
   language?: JobLanguage;
   formats?: readonly OutputFormat[];
   glossary?: readonly string[];
+  /** #96 (v1): further registered B5 leaves this row changes (path → value; absent = inherit). */
+  leaves?: Readonly<Record<string, string | number | boolean | null | readonly string[]>>;
 }
-export type OverrideField = Exclude<keyof SettingOverrides, "glossary">;
+export type OverrideField = Exclude<keyof SettingOverrides, "glossary" | "leaves">;
+type LeafWrite = string | number | boolean | null | readonly string[];
+const ROW_FIELDS: Readonly<Record<string, "asrBackend" | "asrModel" | "language" | "formats">> = {
+  "/asr/backend": "asrBackend", "/asr/model": "asrModel", "/asr/language": "language", "/output/formats": "formats",
+};
 export const OVERRIDE_FIELDS: readonly OverrideField[] = ["asrBackend", "asrModel", "asrDevice", "language", "formats"];
 
 export interface InputRow {
@@ -368,6 +374,19 @@ export class InputCollectionController {
     }
   }
 
+  /** #96 (v1): choose a folder with the host picker and use it for these unlocked rows. */
+  async pickRowOutput(rowIds: readonly string[], host: HostBridge): Promise<void> {
+    if (this.store.get().picking) return;
+    this.store.patch({ picking: true, pickError: null });
+    try {
+      const path = await host.pickPath("output_folder");
+      this.store.patch({ picking: false });
+      if (path !== null) this.setRowOutput(rowIds, { kind: "custom", path });
+    } catch (error) {
+      this.store.patch({ picking: false, pickError: error instanceof HostUnavailableError ? "host_unavailable" : "failed" });
+    }
+  }
+
   /** Stage one format for the whole selection (on = add to every row, off = remove from every row). */
   stageFormat(format: OutputFormat, on: boolean): void {
     const staged = this.store.get().staged;
@@ -463,6 +482,65 @@ export class InputCollectionController {
       return { ...row, overrides };
     });
     return true;
+  }
+
+  /**
+   * #96 (v1): set one B5 leaf on these rows (or, with `undefined`, follow the common value again).
+   * Only unlocked rows change; dedicated leaves keep their own fields; the glossary has its own call.
+   */
+  setRowLeaf(rowIds: readonly string[], path: string, value: LeafWrite | undefined): number {
+    if (path === "/asr/glossary") return 0;
+    const editable = new Set(this.store.get().rows.filter((r) => !isLocked(this.statusOf(r))).map((r) => r.clientFileId));
+    const ids = rowIds.filter((id) => editable.has(id));
+    this.updateRows(ids, (row) => {
+      const overrides: SettingOverrides = { ...row.overrides };
+      const field = ROW_FIELDS[path];
+      if (field === "formats") {
+        if (value === undefined) delete overrides.formats;
+        else overrides.formats = Object.freeze([...(value as readonly OutputFormat[])]);
+      } else if (field) {
+        if (value === undefined) delete overrides[field];
+        else (overrides as Record<string, unknown>)[field] = String(value);
+      } else {
+        const leaves = { ...(overrides.leaves ?? {}) };
+        if (value === undefined) delete leaves[path];
+        else leaves[path] = Array.isArray(value) ? Object.freeze([...value]) : value;
+        if (Object.keys(leaves).length === 0) delete overrides.leaves;
+        else overrides.leaves = Object.freeze(leaves);
+      }
+      return { ...row, overrides: Object.freeze(overrides) };
+    });
+    return ids.length;
+  }
+
+  /**
+   * #96 (v1, Normal): a newly added file takes over the settings of the file shown before it
+   * (Design Freeze iteration 4 #14). Only rows without own settings yet are filled; the common
+   * values, other rows and submitted snapshots are untouched.
+   */
+  inheritSettings(fromId: string, toIds: readonly string[]): number {
+    const from = this.row(fromId);
+    if (!from) return 0;
+    const targets = this.editableRows(toIds).filter((id) => {
+      const row = this.row(id);
+      return row !== null && id !== fromId && Object.keys(row.overrides).length === 0 && row.output.kind === "inherit";
+    });
+    this.updateRows(targets, (row) => ({ ...row, overrides: Object.freeze({ ...from.overrides }), output: from.output.kind === "custom" ? { kind: "custom", path: from.output.path } : { kind: "inherit" } }));
+    return targets.length;
+  }
+
+  /** #96 (v1): the rows of `ids` that may still change (accepted/unknown/sending rows are frozen). */
+  editableRows(ids: readonly string[]): string[] {
+    const want = new Set(ids);
+    return this.store.get().rows.filter((r) => want.has(r.clientFileId) && !isLocked(this.statusOf(r))).map((r) => r.clientFileId);
+  }
+
+  /** #96 (v1): the output folder of these unlocked rows (custom path, or follow the common one). */
+  setRowOutput(rowIds: readonly string[], output: OutputChoice): number {
+    const editable = new Set(this.store.get().rows.filter((r) => !isLocked(this.statusOf(r))).map((r) => r.clientFileId));
+    const ids = rowIds.filter((id) => editable.has(id));
+    this.updateRows(ids, (row) => ({ ...row, output: output.kind === "custom" ? { kind: "custom", path: output.path } : { kind: "inherit" } }));
+    return ids.length;
   }
 
   /** Follow the common value again for these fields (the selection's editable rows). */

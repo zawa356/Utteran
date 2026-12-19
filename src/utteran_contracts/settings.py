@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Annotated, ClassVar, Literal
@@ -60,6 +61,7 @@ class FasterWhisperSettings(Contract):
 class WhisperCppSettings(Contract):
     nonnullable_optional: ClassVar[frozenset[str]] = frozenset(
         [
+            "variant",
             "temperature",
             "temperature_increment",
             "no_context",
@@ -74,6 +76,7 @@ class WhisperCppSettings(Contract):
             "max_word_duration_seconds",
         ]
     )
+    variant: Literal["vulkan", "openvino", "openvino_vulkan"] | None = None
     temperature: Annotated[float, Field(ge=0, le=1, strict=True)] | None = None
     temperature_increment: Annotated[float, Field(ge=0, le=1, strict=True)] | None = None
     no_context: StrictBool | None = None
@@ -244,7 +247,36 @@ class Preset(VersionedContract):
     settings: ProcessingSettings
 
 
+# 0.1.78 (#126): opaque reference of one physical NVIDIA GPU chosen by the person on a host
+# with several. Derived one-way from the private ``utteran.devices.cuda_identity_digest`` of
+# the GPU UUID under its own domain, so neither the UUID nor that digest is ever stored in,
+# or recoverable from, a Policy, plan or job snapshot. Profile processes re-derive it from
+# the GPUs they enumerate; the GUI derives it from the attested probe digests.
+CUDA_DEVICE_REF_PATTERN = r"^gpu-[0-9a-f]{24}$"
+_CUDA_DEVICE_REF_DOMAIN = b"utteran-v1-cuda-device-ref/1:"
+
+
+def cuda_device_ref(identity_digest: str) -> str:
+    material = _CUDA_DEVICE_REF_DOMAIN + identity_digest.strip().lower().encode("ascii")
+    return "gpu-" + hashlib.sha256(material).hexdigest()[:24]
+
+
+class CudaDeviceSelection(Contract):
+    """One explicitly chosen CUDA GPU: opaque reference plus its attested display facts.
+
+    ``name``/``memory_bytes`` are what the person saw; the B4 smoke re-checks both against
+    NVML for the referenced GPU, so a label can never name another device. Unknown total
+    memory stays ``null`` (never guessed).
+    """
+
+    ref: Annotated[StrictStr, Field(pattern=CUDA_DEVICE_REF_PATTERN)]
+    name: Annotated[StrictStr, Field(min_length=1, max_length=120)]
+    memory_bytes: Annotated[StrictInt, Field(ge=1)] | None
+
+
 class PolicyWrite(VersionedContract):
+    # Absent on every policy written before 0.1.78: hashes and digests stay unchanged.
+    nonnullable_optional: ClassVar[frozenset[str]] = frozenset(["cuda_device"])
     name: Annotated[StrictStr, Field(min_length=1, max_length=120)]
     mode: Literal["auto", "fixed"]
     fixed_candidate_id: Annotated[StrictStr, Field(min_length=1, max_length=200)] | None
@@ -253,9 +285,18 @@ class PolicyWrite(VersionedContract):
     max_memory_bytes: Annotated[StrictInt, Field(ge=1)] | None
     fallback: Literal["none", "preapproved"]
     execution_deadline_seconds: Annotated[float, Field(ge=1, strict=True)] | None
+    # 0.1.78 (#126): the one CUDA GPU this policy runs on. Without it a host with several
+    # NVIDIA GPUs has no runnable CUDA candidate (an explicit choice is required).
+    cuda_device: CudaDeviceSelection | None = None
 
     @model_validator(mode="after")
     def policy_shape(self) -> PolicyWrite:
+        if (
+            self.cuda_device is not None
+            and self.allowed_profile_ids
+            and "cuda" not in self.allowed_profile_ids
+        ):
+            raise ValueError("a CUDA device selection requires the cuda profile")
         if self.mode == "fixed" and (self.fixed_candidate_id is None or self.fallback != "none"):
             raise ValueError("fixed policy requires a candidate and forbids fallback")
         if self.mode == "auto" and self.fixed_candidate_id is not None:

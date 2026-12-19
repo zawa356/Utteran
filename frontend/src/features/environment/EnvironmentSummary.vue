@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { LegacyEnvironment } from "../../api/legacy";
-import { useI18n } from "../../composables/core";
+import { useCore, useI18n } from "../../composables/core";
 import { summarize } from "../../domain/environmentSummary";
 
 /** The legacy environment strip's four items. Text bindings only (no v-html). */
 const props = defineProps<{ data: LegacyEnvironment | null }>();
 const { t } = useI18n();
+const v1Shape = useCore().apiMode === "v1-dev";
 const summary = computed(() => summarize(props.data));
 
 const items = computed(() => {
@@ -22,7 +23,7 @@ const items = computed(() => {
         : missing(s.hardware.kind);
   return [
     { id: "hardware", label: t("env.sum.hardware"), value: hardware, absent: s.hardware.kind === "not_obtained" },
-    { id: "profile", label: t("env.sum.profile"), value: s.profile.kind === "value" ? s.profile.name : missing(s.profile.kind), absent: s.profile.kind !== "value" },
+    { id: "profile", label: t(v1Shape ? "env.sum.profileV1" : "env.sum.profile"), value: s.profile.kind === "value" ? s.profile.name : missing(s.profile.kind), absent: s.profile.kind !== "value" },
     { id: "models", label: t("env.sum.models"), value: s.models.kind === "count" ? t("env.sum.count", { count: s.models.count }) : missing(s.models.kind), absent: s.models.kind !== "count" },
     { id: "native", label: t("env.sum.native"), value: s.native.kind === "variants" ? s.native.names.join(", ") : missing(s.native.kind), absent: s.native.kind !== "variants" },
   ];

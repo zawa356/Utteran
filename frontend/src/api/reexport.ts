@@ -13,7 +13,7 @@ import { ApiError } from "./errors";
 import { bool, int, list, oneOf, optStr, record, ShapeError, str } from "./guards";
 import type { HttpClient } from "./http";
 import { IDEMPOTENCY_KEY_PATTERN, type MutationIntent } from "./idempotency";
-import { ifMatch } from "./v1";
+import { ifMatch } from "./ifMatch";
 import { OUTPUT_FORMATS_V1, type OutputFormatV1 } from "./v1Resources";
 
 export const REEXPORT_TIMEOUT_MS = 120_000;

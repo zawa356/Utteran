@@ -30,7 +30,6 @@ from utteran_contracts.control import OperationStatus, ProcessIdentity, ReasonCo
 from utteran_contracts.setup import (
     APPROVAL_TTL_SECONDS,
     PLAN_TTL_SECONDS,
-    SETUP_MODELS,
     Approval,
     ApprovalRequest,
     EvidenceKind,
@@ -162,11 +161,6 @@ def plan_hash(content: PlanContent) -> str:
     return hashlib.sha256(canonical(content.to_wire()).encode()).hexdigest()
 
 
-def required_credentials(model_refs: Collection[str]) -> frozenset[str]:
-    gated = any(SETUP_MODELS[ref].gated for ref in model_refs if ref in SETUP_MODELS)
-    return frozenset({"hf_token"}) if gated else frozenset()
-
-
 class SetupControlStore(JobControlStore):
     """B7 store opened at layout v4 (setup plans / approvals / operations)."""
 
@@ -288,6 +282,18 @@ class SetupControlStore(JobControlStore):
             state = "expired"  # computed; a GET never writes
         wire = content.to_wire()
         wire.pop("schema_version")
+        if content.verification is not None:
+            # The stored settings may hold a prompt: the public view carries a digest only.
+            wire["verification"] = {
+                "recipe_id": content.verification.recipe_id,
+                "model_ref": content.verification.model_ref,
+                # Keyed (installation secret): a plain hash of a mostly known template
+                # would let a short prompt be confirmed by guessing.
+                "settings_sha256": self._digest(content.verification.settings.to_wire()),
+            }
+            if content.verification.cuda_device is not None:
+                # Opaque reference + display facts only (#126); shown on the review step.
+                wire["verification"]["cuda_device"] = content.verification.cuda_device.to_wire()
         try:
             return SetupPlan.model_validate(
                 {
@@ -411,7 +417,7 @@ class SetupControlStore(JobControlStore):
                 raise ControlError(E.AGREEMENT_UNKNOWN)
             if required - accepted:
                 raise ControlError(E.AGREEMENT_REQUIRED)  # never assumed on the user's behalf
-            if required_credentials(content.model_refs) - set(credentials):
+            if content.required_agreements and "hf_token" not in credentials:
                 raise ControlError(E.CREDENTIAL_REQUIRED)
             now = self._clock()
             plan_expiry = datetime.fromisoformat(row[7].replace("Z", "+00:00"))
@@ -644,9 +650,61 @@ class SetupControlStore(JobControlStore):
                 (now, row[0]),
             )
             self._queue_changed(db, R.SUBMITTED)
+            if start.first_run_dispatch and self._first_run_dispatch_allowed(db, operation_id):
+                db.execute("UPDATE queue SET dispatch = 'running'")
+                self._queue_changed(db, R.QUEUE_RESUMED)
             if self._fault is not None:
                 self._fault("setup_before_replay")
             return self._remember_operation(db, scope, digest, 202, operation_id, location=True)
+
+    def _first_run_dispatch_allowed(self, db: sqlite3.Connection, operation_id: str) -> bool:
+        """UX-021: may the first-run Start also resume dispatch? Fail closed on any doubt.
+
+        Only when dispatch is paused, no lease is held, the new setup is the only queue item,
+        no other operation is unfinished or awaiting recovery, no job and no successful
+        operation ever existed in this store, and the pause in effect was made by startup
+        recovery (a pause by the person, or a compacted history, keeps the queue paused).
+        """
+        if db.execute("SELECT dispatch FROM queue").fetchone()[0] != "paused":
+            return False
+        if db.execute("SELECT 1 FROM leases LIMIT 1").fetchone() is not None:
+            return False
+        other_item = db.execute(
+            "SELECT 1 FROM queue_items WHERE operation_id != ? LIMIT 1", (operation_id,)
+        ).fetchone()
+        if other_item is not None:
+            return False
+        other_operation = db.execute(
+            "SELECT 1 FROM operations WHERE id != ? AND (kind = 'job' "
+            "OR recovery_required IS NOT NULL "
+            "OR status NOT IN ('failed', 'cancelled')) LIMIT 1",
+            (operation_id,),
+        ).fetchone()
+        if other_operation is not None:
+            return False
+        return self._pause_origin(db) == R.RECOVERY_PAUSED.value
+
+    def _pause_origin(self, db: sqlite3.Connection) -> str | None:
+        """Reason of the queue event that actually switched dispatch from running to paused.
+
+        Every queue event records the dispatch state after it, and recovery also emits
+        ``recovery_paused`` when it only holds waiting items under an existing pause, so the
+        newest such reason is not the origin (owner review P1). The origin is the oldest
+        event of the newest unbroken run of ``paused`` events; it is known only when the
+        event before it says ``running`` or, with no compaction ever, when it is the first
+        queue event (a fresh store starts running). Anything else is unknown (None).
+        """
+        origin: str | None = None
+        rows = db.execute(
+            "SELECT status, reason_code FROM outbox WHERE type = 'queue_changed' ORDER BY seq DESC"
+        )
+        for status, reason in rows:
+            if status == "running":
+                return origin
+            if status != "paused":
+                return None
+            origin = reason
+        return origin if self._epoch(db)[1] == 0 else None
 
     def _cas_setup(self, db: sqlite3.Connection, operation_id: str, expected: int) -> S:
         kind, status, revision, _ = self._row(db, operation_id)
@@ -737,7 +795,7 @@ class SetupControlStore(JobControlStore):
         known = {content.inventory_fingerprint, *(v for v in (last[0] if last else None,) if v)}
         if fingerprint not in known:
             raise ControlError(E.REAPPROVAL_REQUIRED)
-        if required_credentials(content.model_refs) - set(credentials):
+        if content.required_agreements and "hf_token" not in credentials:
             raise ControlError(E.CREDENTIAL_REQUIRED)
         return (*link, content)
 
@@ -1183,18 +1241,25 @@ class SetupControlStore(JobControlStore):
             self._finish_common(db, operation_id, target, reason, last_fingerprint)
             return self._setup_view(db, operation_id)
 
-    def flag_setup_unconfirmed(self, operation_id: str, fencing_token: int) -> None:
+    def flag_setup_unconfirmed(
+        self, operation_id: str, fencing_token: int, *, descendants_unverified: bool = False
+    ) -> None:
         """Child exit could not be confirmed: keep the slot, mark recovery_required."""
         with self._transaction() as db:
             attempt_id = self._fenced(db, operation_id, fencing_token)
             _, status, _, flagged = self._row(db, operation_id)
-            if flagged != R.TERMINATION_FAILED.value:
+            reason = (
+                R.RECOVERY_LAUNCH_UNCONFIRMED
+                if descendants_unverified or flagged == R.RECOVERY_LAUNCH_UNCONFIRMED.value
+                else R.TERMINATION_FAILED
+            )
+            if flagged != reason.value:
                 self._record(
                     db,
                     operation_id,
                     status,
-                    R.TERMINATION_FAILED,
-                    recovery_required=R.TERMINATION_FAILED,
+                    reason,
+                    recovery_required=reason,
                     attempt_id=attempt_id,
                 )
 
@@ -1215,6 +1280,22 @@ class SetupControlStore(JobControlStore):
                 for row in db.execute(
                     "SELECT step_id, event, child_pid, exit_code, attempt_id "
                     "FROM setup_step_journal WHERE operation_id = ? ORDER BY seq",
+                    (operation_id,),
+                )
+            ]
+
+    def attempt_journal(self, operation_id: str) -> list[tuple[Any, ...]]:
+        """#101 private read for the local failure report (never B9/SSE/sync).
+
+        ``(attempt_id, step_id, event, exit_code, detail, recorded_at)`` in journal order.
+        Child PID / start identity are not returned.
+        """
+        with self._transaction(write=False) as db:
+            return [
+                tuple(row)
+                for row in db.execute(
+                    "SELECT attempt_id, step_id, event, exit_code, detail, recorded_at "
+                    "FROM setup_step_journal WHERE operation_id = ? ORDER BY seq LIMIT 20000",
                     (operation_id,),
                 )
             ]

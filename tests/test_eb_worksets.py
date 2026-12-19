@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from utteran_gui.api import SESSION_HEADER, create_app
 from utteran_gui.worksets_api import input_status
@@ -26,9 +27,11 @@ from utteran_gui.worksets_model import (
     MAX_STATE_BYTES,
     MAX_WORKSETS,
     RECOVERY_GENERATIONS,
+    WorksetState,
     canonical,
     empty_state,
     state_schema,
+    wire_state,
 )
 from utteran_gui.worksets_store import WorksetError, WorksetStore
 from utteran_paths import resolve_data_paths
@@ -144,6 +147,49 @@ def test_reads_never_create_the_store(client, tmp_path):
         "max_store_state_bytes": 64 * 1024 * 1024,
         "recovery_generations": 2,
     }
+
+
+@pytest.mark.parametrize("sqlite_header", [False, True])
+def test_interrupted_bootstrap_is_classified_without_touching_store(
+    client, tmp_path, sqlite_header
+):
+    path = tmp_path / "ws" / "worksets.sqlite3"
+    path.parent.mkdir()
+    path.touch()
+    if sqlite_header:
+        with sqlite3.connect(path) as db:
+            db.execute("PRAGMA auto_vacuum=INCREMENTAL")
+    before = path.read_bytes()
+    response = client.get("/api/v1/worksets")
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert (error["code"], error["retryable"]) == ("store_initializing", True)
+    assert path.read_bytes() == before
+
+    with pytest.raises(WorksetError) as exc:
+        WorksetStore(path, timeout=0).bootstrap("Synthetic")
+    assert (exc.value.code, exc.value.status, exc.value.retryable) == (
+        "store_incomplete",
+        409,
+        False,
+    )
+    assert path.read_bytes() == before
+
+
+def test_version_zero_database_with_existing_data_is_not_treated_as_creator_pending(
+    client, tmp_path
+):
+    path = tmp_path / "ws" / "worksets.sqlite3"
+    path.parent.mkdir()
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE retained (value TEXT)")
+        db.execute("INSERT INTO retained VALUES ('synthetic')")
+    before = path.read_bytes()
+    response = client.get("/api/v1/worksets")
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert (error["code"], error["retryable"]) == ("store_schema_unsupported", False)
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -987,10 +1033,33 @@ def test_worksets_modules_do_not_log_or_add_handlers():
         assert "logging" not in text and "print(" not in text and "FileHandler" not in text
 
 
-def test_gui_log_rotation_limits_are_unchanged():
-    text = (ROOT / "src/utteran_gui/logging_runtime.py").read_text(encoding="utf-8")
-    assert "RotatingFileHandler" in text and "backupCount=5" in text
-    assert "10 * 1024 * 1024" in text
+def test_gui_log_rotation_limits_are_unchanged(tmp_path, monkeypatch):
+    from logging.handlers import RotatingFileHandler
+
+    from utteran_gui import logging_runtime
+
+    root = logging.getLogger()
+    level = root.level
+    handlers = list(root.handlers)
+    monkeypatch.setattr(logging_runtime, "_STATUS", None)
+    monkeypatch.setattr(
+        logging_runtime,
+        "load_logging_settings",
+        lambda: logging_runtime.GuiLoggingSettings(tmp_path, False, 30, 100 * 1024**2, 1024**3),
+    )
+    try:
+        logging_runtime.configure_gui_logging(install_dir=tmp_path)
+        added = [handler for handler in root.handlers if handler not in handlers]
+        assert len(added) == 1
+        handler = added[0]
+        assert isinstance(handler, RotatingFileHandler)
+        assert handler.backupCount == 5 and handler.maxBytes == 10 * 1024 * 1024
+    finally:
+        root.setLevel(level)
+        for handler in root.handlers[:]:
+            if handler not in handlers:
+                root.removeHandler(handler)
+                handler.close()
 
 
 # ---- schema document -----------------------------------------------------------------------
@@ -999,3 +1068,59 @@ def test_gui_log_rotation_limits_are_unchanged():
 def test_published_state_schema_is_current():
     generated = json.dumps(state_schema(), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
     assert SCHEMA.read_text(encoding="utf-8") == generated
+
+
+def test_settings_leaves_are_validated_like_b5_overrides_and_round_trip():
+    """#96: further common/row leaves are optional, canonical and validated like B5 overrides."""
+    state = empty_state()
+    state["common"]["settings"] = [
+        {"path": "/asr/initial_prompt", "value": "議事録"},
+        {"path": "/asr/model", "value": "large-v3"},
+        {"path": "/diarization/enabled", "value": True},
+    ]
+    state["inputs"] = [
+        {
+            "input_path": "/synthetic/in/a.wav",
+            "source": "typed",
+            "selected": True,
+            "output": {"kind": "inherit"},
+            "overrides": {
+                "asr_model": "kotoba-whisper-v2.0",
+                "settings": [{"path": "/diarization/num_speakers", "value": 3}],
+            },
+        }
+    ]
+    state["primary_index"] = 0
+    parsed = WorksetState.model_validate(state)
+    wire = wire_state(parsed)
+    assert wire["common"]["settings"] == state["common"]["settings"]
+    assert wire["inputs"][0]["overrides"]["settings"] == [
+        {"path": "/diarization/num_speakers", "value": 3}
+    ]
+    # An older state without settings still reads, and an empty common list stays absent.
+    old = empty_state()
+    assert "settings" not in wire_state(WorksetState.model_validate(old))["common"]
+    bad_common = [
+        [{"path": "/asr/language", "value": "ja"}],  # dedicated field
+        [{"path": "/asr/glossary", "value": []}],  # the Preset's glossary (E-A)
+        [{"path": "/asr/not_a_leaf", "value": 1}],
+        [{"path": "/diarization/enabled", "value": "yes"}],
+        [{"path": "/diarization/num_speakers", "value": 0}],
+        [
+            {"path": "/diarization/enabled", "value": True},
+            {"path": "/asr/initial_prompt", "value": "x"},
+        ],  # not sorted
+    ]
+    for settings in bad_common:
+        candidate = empty_state()
+        candidate["common"]["settings"] = settings
+        with pytest.raises(ValidationError):
+            WorksetState.model_validate(candidate)
+    for row_settings in (
+        [{"path": "/asr/model", "value": "x"}],  # rows keep model in asr_model
+        [],  # an empty list is written as absent
+    ):
+        candidate = json.loads(json.dumps(state))
+        candidate["inputs"][0]["overrides"]["settings"] = row_settings
+        with pytest.raises(ValidationError):
+            WorksetState.model_validate(candidate)

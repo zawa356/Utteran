@@ -219,6 +219,11 @@ export interface TranscriptionRequest {
   asrBackend: string;
   asrModel: string;
   asrDevice: string;
+  /**
+   * P1-2: identity of the device choice the form showed (absent: an ordinal-only choice). The
+   * server refuses the job when the GPU behind `asrDevice` is no longer that physical GPU.
+   */
+  asrDeviceIdentity?: string;
   language: JobLanguage;
   formats: OutputFormat[];
 }
@@ -236,6 +241,7 @@ export function transcriptionBody(request: TranscriptionRequest): Record<string,
     asr_backend: request.asrBackend,
     asr_model: request.asrModel,
     asr_device: request.asrDevice,
+    ...(request.asrDeviceIdentity !== undefined ? { asr_device_identity: request.asrDeviceIdentity } : {}),
     diarization_enabled: false,
     language: request.language,
     formats: [...request.formats],

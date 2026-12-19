@@ -47,7 +47,8 @@ const notice = computed(() => {
   if (!n) return null;
   switch (n.kind) {
     case "added":
-      return { type: "success" as const, text: t("tx.list.notice.added", { count: n.count }) };
+      // v1 (#96): the new row in the list is the confirmation; legacy keeps its notice.
+      return v1 ? null : { type: "success" as const, text: t("tx.list.notice.added", { count: n.count }) };
     case "duplicate":
       return { type: "info" as const, text: t("tx.list.notice.duplicate") };
     case "invalid":
@@ -85,8 +86,9 @@ function add(event?: KeyboardEvent) {
       <v-text-field
         :label="t('tx.input.pathLabel')"
         :model-value="list.typed"
-        :hint="t(v1 ? 'tx.input.pathHintV1' : 'tx.input.pathHint')"
-        persistent-hint
+        :hint="v1 ? undefined : t('tx.input.pathHint')"
+        :persistent-hint="!v1"
+        :hide-details="v1 ? 'auto' : undefined"
         :maxlength="MAX_JOB_PATH_LENGTH + 1"
         :error-messages="typedProblem"
         autocomplete="off"
@@ -98,7 +100,7 @@ function add(event?: KeyboardEvent) {
       <v-btn variant="tonal" :disabled="list.typed === '' || typedProblem.length > 0 || full" data-testid="tx-input-add-typed" @click="add()">{{ t("tx.input.add") }}</v-btn>
     </div>
     <p v-if="list.picking" role="status" class="text-body-2">{{ t("tx.input.picking") }}</p>
-    <p class="text-caption" data-testid="tx-drop-hint">{{ t(v1 ? "tx.input.dropHintV1" : "tx.input.dropHint") }}</p>
+    <p v-if="!v1 || list.rows.length === 0" class="text-caption" data-testid="tx-drop-hint">{{ t(v1 ? "tx.input.dropHintV1" : "tx.input.dropHint") }}</p>
     <p v-if="!v1 || full" class="text-caption" data-testid="tx-input-limit">{{ t("tx.input.limit", { max: MAX_INPUTS }) }}</p>
     <v-alert v-if="notice" :type="notice.type" density="compact" role="status" data-testid="tx-list-notice">{{ notice.text }}</v-alert>
     <v-alert v-if="list.pickError" type="info" role="status" data-testid="tx-input-pick-error">

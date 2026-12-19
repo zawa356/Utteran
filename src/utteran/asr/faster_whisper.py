@@ -9,16 +9,22 @@ import time
 from pathlib import Path
 from typing import Any, ClassVar
 
+from pydantic import ValidationError
+
 from utteran.asr.base import ASRBackend
+from utteran.ctranslate2_compute import compute_type_accepted
 from utteran.devices import (
+    attest_cuda_identities,
     preload_ctranslate2_cuda_libraries,
     register_cuda_dll_directories,
     select_faster_whisper_device,
     suppress_torch_import,
 )
+from utteran.diagnostics import record_diagnostic
 from utteran.errors import (
     BackendUnavailableError,
     CancelledError,
+    ComputeTypeMismatchError,
     ModelNotFoundError,
     VramExhaustedError,
 )
@@ -34,6 +40,11 @@ from utteran.types import (
     TranscriptionResult,
     Word,
 )
+from utteran_contracts.diagnostics import (
+    AsrRuntimeDiagnostic,
+    compute_type_class,
+    device_kind_class,
+)
 
 
 class FasterWhisperBackend(ASRBackend):
@@ -41,10 +52,14 @@ class FasterWhisperBackend(ASRBackend):
 
     name: ClassVar[str] = "faster-whisper"
 
-    def __init__(self) -> None:
+    def __init__(self, *, local_only: bool = False) -> None:
+        self._local_only = local_only
         self._model: Any | None = None
         self._model_id = ""
         self._device = ""
+        # #128: the replica's own compute type and the runtime's supported types (last load).
+        self.effective_compute_type: str | None = None
+        self.supported_compute_types: tuple[str, ...] | None = None
 
     @classmethod
     def is_available(cls) -> bool:
@@ -62,10 +77,12 @@ class FasterWhisperBackend(ASRBackend):
             with suppress_torch_import():
                 import ctranslate2
 
-            for index in range(ctranslate2.get_cuda_device_count()):
-                devices.append(
-                    DeviceInfo(id=f"cuda:{index}", kind="cuda", name=f"NVIDIA CUDA {index}")
-                )
+            count = int(ctranslate2.get_cuda_device_count())
+            # Names only when every ordinal is attested by UUID in this process (H2C-ADD-02).
+            attested = attest_cuda_identities(count)
+            for index in range(count):
+                name = attested[index][0] if attested is not None else f"NVIDIA CUDA {index}"
+                devices.append(DeviceInfo(id=f"cuda:{index}", kind="cuda", name=name))
         except Exception:
             pass
         return devices
@@ -89,11 +106,27 @@ class FasterWhisperBackend(ASRBackend):
         )
 
         selection = select_faster_whisper_device(device, compute_type)
-        runtime_model = find_runtime_model(self.name, model_id)
+        runtime_model: Path | None
+        if self._local_only:
+            directory = Path(model_id)
+            if not directory.is_absolute() or not all(
+                (directory / part).is_file()
+                for part in (
+                    "model.bin",
+                    "tokenizer.json",
+                    "config.json",
+                    "preprocessor_config.json",
+                )
+            ):
+                raise ModelNotFoundError("managed faster-whisper model incomplete")
+            runtime_model = directory
+        else:
+            runtime_model = find_runtime_model(self.name, model_id)
         model_source = str(runtime_model) if runtime_model is not None else model_id
         selected_device = selection.device
         device_index = selection.device_index
         selected_compute_type = selection.compute_type
+        supported_compute = selection.supported_compute_types
         cpu_threads = 0
         num_workers = 1
         if selection.note:
@@ -112,7 +145,7 @@ class FasterWhisperBackend(ASRBackend):
                 compute_type=selected_compute_type,
                 cpu_threads=cpu_threads,
                 num_workers=num_workers,
-                local_files_only=not Path(model_source).exists(),
+                local_files_only=self._local_only or not Path(model_source).exists(),
             )
         except Exception as exc:
             if device == "auto" and selected_device == "cuda" and not _is_model_error(exc):
@@ -127,6 +160,7 @@ class FasterWhisperBackend(ASRBackend):
                 selected_device = fallback.device
                 device_index = fallback.device_index
                 selected_compute_type = fallback.compute_type
+                supported_compute = fallback.supported_compute_types
                 try:
                     self._model = WhisperModel(
                         model_source,
@@ -151,15 +185,57 @@ class FasterWhisperBackend(ASRBackend):
                     exc,
                     record_backend_failure(self.name, "モデル読み込み", exc),
                 )
+        # #128: what the replica reports, never the request copied over (None: not readable).
+        replica = getattr(self._model, "model", None)
+        observed_compute = getattr(replica, "compute_type", None)
+        effective_compute = observed_compute if isinstance(observed_compute, str) else None
+        if self._local_only:
+            if self._model is None or replica is None:
+                raise BackendUnavailableError("CTranslate2 model did not load")
+            if replica.device != selected_device or (
+                selected_device == "cuda" and tuple(replica.device_index) != (device_index,)
+            ):
+                self.unload()
+                raise BackendUnavailableError("CTranslate2 runtime route mismatch")
+            if not compute_type_accepted(
+                selected_device, selected_compute_type, effective_compute, supported_compute
+            ):
+                structured_event(
+                    "asr_compute_type_rejected",
+                    level=logging.WARNING,
+                    backend=self.name,
+                    device=selected_device,
+                    requested_compute_type=selected_compute_type,
+                    effective_compute_type=effective_compute,
+                )
+                _record_runtime(
+                    selected_device,
+                    device_index,
+                    selected_compute_type,
+                    effective_compute,
+                    accepted=False,
+                )
+                self.unload()
+                raise ComputeTypeMismatchError(
+                    "CTranslate2 compute type mismatch: requested "
+                    f"{selected_compute_type}, loaded {effective_compute or 'unknown'}"
+                )
         load_duration = time.perf_counter() - load_started
         self._model_id = model_id
         self._device = f"cuda:{device_index}" if selected_device == "cuda" else selected_device
+        self.effective_compute_type = effective_compute
+        self.supported_compute_types = supported_compute
+        _record_runtime(
+            selected_device, device_index, selected_compute_type, effective_compute, accepted=True
+        )
         structured_event(
             "asr_backend_resolved",
             backend=self.name,
             model=model_id,
             device=self._device,
             compute_type=selected_compute_type,
+            requested_compute_type=compute_type,
+            effective_compute_type=effective_compute,
             cpu_threads=cpu_threads,
             num_workers=num_workers,
             load_duration_seconds=round(load_duration, 3),
@@ -325,3 +401,21 @@ def _raise_inference_error(error: Exception, record: BackendFailureRecord) -> No
         "faster-whisper の推論に失敗しました。入力音声、モデル、実行デバイスを確認してください。"
         f"{hint}"
     ) from error
+
+
+def _record_runtime(
+    device: str, index: int | None, requested: object, effective: object, *, accepted: bool
+) -> None:
+    """Typed attempt observation of the #128 precision decision (worker revision 3)."""
+    kind = device_kind_class(device)
+    try:
+        observation = AsrRuntimeDiagnostic(
+            device_kind=kind,
+            device_index=index if kind == "cuda" and isinstance(index, int) else None,
+            requested_compute_type=compute_type_class(requested),
+            effective_compute_type=compute_type_class(effective),
+            compute_check="accepted" if accepted else "rejected",
+        )
+    except ValidationError:  # a diagnostic never fails the load it describes
+        return
+    record_diagnostic(observation)

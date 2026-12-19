@@ -54,6 +54,7 @@ _COMPATIBLE: dict[str, tuple[bool | None, str | None]] = {
 
 
 def _gpu(index: int, name: str, usable: bool = True) -> dict[str, Any]:
+    # P1-2: a UUID-attested synthetic GPU; the digest is an all-filler synthetic value.
     return {
         "index": index,
         "name": name,
@@ -61,6 +62,8 @@ def _gpu(index: int, name: str, usable: bool = True) -> dict[str, Any]:
         "compute_types": [],
         "usable": usable,
         "error": None,
+        "identity_verified": True,
+        "identity_digest": f"{index:x}" * 16,
     }
 
 

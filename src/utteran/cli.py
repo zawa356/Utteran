@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -66,6 +67,7 @@ from utteran.devices import (
     DeviceReport,
     ProbeProgress,
     detect_devices,
+    expect_cuda_identities,
 )
 from utteran.diarization.registry import preflight_diarization_backend
 from utteran.diarization_quality import (
@@ -75,6 +77,7 @@ from utteran.diarization_quality import (
 )
 from utteran.errors import (
     CancelledError,
+    CommunityAssetsMismatchError,
     ConfigurationError,
     HuggingFaceAuthenticationError,
     HuggingFaceTokenMissingError,
@@ -106,6 +109,8 @@ from utteran.memory import (
     CALIBRATION_MIN_SPAN_MINUTES,
     DEFAULT_MODELS,
     CalibrationStore,
+    MemoryMetric,
+    MemoryStage,
 )
 from utteran.models.catalog import ModelEntry, get_model
 from utteran.models.manager import ModelManager, ModelStatus
@@ -182,22 +187,33 @@ def logs_clean_command(
 
 @memory_app.command("show")
 def memory_show_command() -> None:
-    """Show bundled/local peak models without exposing media identifiers."""
+    """Show bundled/local peak estimates without exposing media or device identifiers."""
     store = CalibrationStore()
     points = store.load()
-    table = Table("stage", "backend/device", "base", "slope", "source", "saved/model points")
-    keys = set(DEFAULT_MODELS) | {(p.stage, p.backend, p.device_kind) for p in points}
-    for stage, backend, kind in sorted(keys):
-        model = store.model(stage, backend, kind)
+    table = Table("stage", "backend/device", "metric", "scope", "base", "slope", "source", "points")
+    scopes: dict[str, int] = {}
+    for point in points:
+        if point.scope is not None:
+            scopes.setdefault(point.scope, len(scopes) + 1)
+    keys: set[tuple[MemoryStage, str, str, MemoryMetric, str | None]] = {
+        (*key, "process_working_set", None) for key in DEFAULT_MODELS
+    } | {(p.stage, p.backend, p.device_kind, p.metric, p.scope) for p in points}
+    for stage, backend, kind, metric, scope in sorted(
+        keys, key=lambda key: (*key[:4], scopes.get(key[4] or "", 0))
+    ):
+        model = store.model(stage, backend, kind, metric=metric, scope=scope)
         if model is None:
             continue
         saved = sum(
-            (point.stage, point.backend, point.device_kind) == (stage, backend, kind)
+            (point.stage, point.backend, point.device_kind, point.metric, point.scope)
+            == (stage, backend, kind, metric, scope)
             for point in points
         )
         table.add_row(
             stage,
             f"{backend}/{kind}",
+            model.metric,
+            "-" if scope is None else f"#{scopes[scope]}",
             f"{model.base_gib:.3f} GiB",
             f"{model.gib_per_minute:.6f} GiB/min",
             model.source,
@@ -205,15 +221,16 @@ def memory_show_command() -> None:
         )
     console.print(table)
     console.print(
-        f"保存点: {len(points)} / ローカル式への切替: 同一構成{CALIBRATION_MIN_POINTS}点以上・"
-        f"長さspan {CALIBRATION_MIN_SPAN_MINUTES:g}分以上 / "
-        f"保存先: {store.path}"
+        "推定値は警告にのみ使い、実行を拒否しません。"
+        f"ローカル式: 同一GPU個体・モデル(scope)で{CALIBRATION_MIN_POINTS}点以上・"
+        f"長さspan {CALIBRATION_MIN_SPAN_MINUTES:g}分以上 / 保存点: {len(points)} / "
+        f"旧形式ファイルの参考点(未使用): {store.legacy_point_count()} / 保存先: {store.path}"
     )
 
 
 @memory_app.command("reset")
 def memory_reset_command() -> None:
-    """Delete all profile-independent memory calibration points."""
+    """Delete this version's calibration points; the legacy file is left untouched."""
     removed = CalibrationStore().reset()
     console.print("キャリブレーションを削除しました。" if removed else "保存データはありません。")
 
@@ -644,11 +661,32 @@ def transcribe(
         typer.Option("--device", help="ASRと話者分離に共通の実行デバイス (互換用)"),
     ] = None,
     asr_device: Annotated[
-        str | None, typer.Option("--asr-device", help="ASRの実行デバイス/構成")
+        str | None,
+        typer.Option(
+            "--asr-device",
+            help="ASRの実行デバイス/構成。cuda:N は CUDA 序数で、GPU の名称・個体は保証しない",
+        ),
     ] = None,
     diarization_device: Annotated[
         str | None,
-        typer.Option("--diarization-device", help="話者分離の実行デバイス"),
+        typer.Option(
+            "--diarization-device",
+            help="話者分離の実行デバイス。cuda:N は CUDA 序数で、GPU の名称・個体は保証しない",
+        ),
+    ] = None,
+    asr_device_identity: Annotated[
+        str | None,
+        typer.Option(
+            "--asr-device-identity",
+            help="GUI内部用: --asr-device cuda:N が同じ物理GPUであることをロード前に検証する識別子",
+        ),
+    ] = None,
+    diarization_device_identity: Annotated[
+        str | None,
+        typer.Option(
+            "--diarization-device-identity",
+            help="GUI内部用: --diarization-device cuda:N の物理GPU識別子 (不一致なら中止)",
+        ),
     ] = None,
     language: Annotated[
         str | None, typer.Option("--language", help="言語コードまたは auto (自動判定)")
@@ -695,6 +733,7 @@ def transcribe(
     """Transcribe one file or a stable sequential folder batch."""
     _restore_windows_ctrl_c()
     json_progress = JsonProgressReporter() if progress_json else None
+    identity_scope = ExitStack()
     try:
         if verbose and quiet:
             raise ConfigurationError("--verbose と --quiet は同時に指定できません。")
@@ -718,6 +757,18 @@ def transcribe(
         )
         config = Config.load(config_path=config_path, cli_overrides=overrides)
         validate_asr_configuration(config)
+        # P1-2: without an identity, cuda:N stays an ordinal; with one, a different or
+        # unknown physical GPU at load time aborts the run (no switch to another device).
+        identity_scope.enter_context(
+            expect_cuda_identities(
+                asr=None
+                if asr_device_identity is None
+                else (config.asr.device, asr_device_identity),
+                diarization=None
+                if diarization_device_identity is None or not config.diarization.enabled
+                else (config.diarization.device, diarization_device_identity),
+            )
+        )
         configure_runtime_logging(
             level=config.general.log_level,
             log_dir=config.general.log_dir,
@@ -811,6 +862,8 @@ def transcribe(
             json_progress.error(exc, 1)
             json_progress.done(1)
         raise typer.Exit(code=1) from None
+    finally:
+        identity_scope.close()
 
     runtime_summary = _outcome_summary(outcome)
     console.print(f"ジョブ: {outcome.job_id}")
@@ -872,7 +925,7 @@ def devices_command(
             ),
             progress=_print_probe_progress,
         )
-        write_diagnostic_snapshot("devices", report.to_dict())
+        write_diagnostic_snapshot("devices", report.to_dict(include_identity=False))
     except UtteranError as exc:
         _exit_expected(exc)
     if json_output:
@@ -941,6 +994,7 @@ def models_download(
     progress_json: Annotated[
         bool, typer.Option("--progress-json", help="進捗をJSON Linesで出力")
     ] = False,
+    managed_only: Annotated[bool, typer.Option("--managed-only", hidden=True)] = False,
 ) -> None:
     """モデルIDを指定するか、対話一覧から選択して取得します。"""
     try:
@@ -950,21 +1004,25 @@ def models_download(
             console.print("モデルは選択されませんでした。")
             return
         for entry in entries:
-            existing = manager.status(entry)
-            if existing.installed:
+            existing = None if managed_only else manager.status(entry)
+            if existing is not None and existing.installed:
                 console.print(f"導入済み: {entry.display_name}  {existing.path}")
                 continue
-            if existing.path is not None:
+            if existing is not None and existing.path is not None:
                 console.print(f"不完全なモデルを再取得: {entry.display_name}  {existing.path}")
             console.print(
                 f"取得: {entry.display_name} ({entry.key}, "
                 f"概算 {_format_size(entry.approximate_size_bytes)})"
             )
             if progress_json:
-                path = manager.download(entry, progress=JsonProgressReporter())
+                path = manager.download(
+                    entry, progress=JsonProgressReporter(), managed_only=managed_only
+                )
             else:
                 with Progress(console=console) as progress:
-                    path = manager.download(entry, progress=RichProgressReporter(progress))
+                    path = manager.download(
+                        entry, progress=RichProgressReporter(progress), managed_only=managed_only
+                    )
             console.print(f"取得完了: {path}")
     except KeyboardInterrupt:
         _exit_expected(CancelledError())
@@ -1001,16 +1059,17 @@ def models_remove(
 @models_app.command("verify")
 def models_verify(
     identifier: Annotated[str | None, typer.Argument(help="省略時は導入済みモデルすべて")] = None,
+    managed_only: Annotated[bool, typer.Option("--managed-only", hidden=True)] = False,
 ) -> None:
     """Verify required files and sizes for installed models."""
     try:
-        manager = _model_manager()
+        manager = ModelManager() if managed_only and identifier else _model_manager()
         entries = (
             [get_model(identifier)]
             if identifier is not None
             else [status.entry for status in manager.list_status()]
         )
-        results = [manager.verify(entry) for entry in entries]
+        results = [manager.verify(entry, managed_only=managed_only) for entry in entries]
     except UtteranError as exc:
         _exit_expected(exc)
     table = Table("ID", "結果", "サイズ", "詳細")
@@ -1024,6 +1083,8 @@ def models_verify(
     console.print(table)
     if not results:
         console.print("検証対象の導入済みモデルはありません。")
+    if any(result.community_assets_mismatch for result in results):
+        _exit_expected(CommunityAssetsMismatchError())
     if any(not result.ok for result in results):
         raise typer.Exit(code=1)
 
@@ -1062,6 +1123,7 @@ def models_prepare_openvino(
     device: Annotated[str, typer.Option("--device", help="実行時OpenVINO device")] = "GPU",
     purge_cache: Annotated[bool, typer.Option("--purge-cache")] = False,
     yes: Annotated[bool, typer.Option("--yes", help="大容量重み取得の確認を省略")] = False,
+    reuse: Annotated[bool, typer.Option("--reuse", hidden=True)] = False,
 ) -> None:
     """OpenAI重みからwhisper.cpp用OpenVINO encoder IRを生成します。"""
     try:
@@ -1075,7 +1137,9 @@ def models_prepare_openvino(
             return
         from utteran.models.openvino import OpenVINOManager
 
-        status = OpenVINOManager(_model_manager()).prepare(identifier, purge_cache=purge_cache)
+        status = OpenVINOManager(_model_manager()).prepare(
+            identifier, purge_cache=purge_cache, reuse=reuse
+        )
         console.print(f"OpenVINO IRを生成しました: {status.xml_path}")
     except UtteranError as exc:
         _exit_expected(exc)
@@ -1508,11 +1572,21 @@ def native_build_command(
         bool, typer.Option("--force", help="同一設定でも既存ビルドを再構築する")
     ] = False,
     config_path: Annotated[Path | None, typer.Option("--config")] = None,
+    managed_root: Annotated[bool, typer.Option("--managed-root", hidden=True)] = False,
+    distribution: Annotated[
+        bool,
+        typer.Option(
+            "--distribution",
+            hidden=True,
+            help="開発/CI用: GPU probeなしのcompile-only・可搬CPU命令セットで配布用にビルド",
+        ),
+    ] = False,
 ) -> None:
     """Build whisper.cpp variants whose prerequisites are currently satisfied."""
     try:
-        config = Config.load(config_path=config_path)
-        native_dir = resolve_native_dir(config.general.native_dir)
+        native_dir = resolve_native_dir(
+            None if managed_root else Config.load(config_path=config_path).general.native_dir
+        )
         variants = _parse_variant_selection(variant)
         console.print(f"ネイティブビルド先: {native_dir}")
         console.print(
@@ -1520,7 +1594,7 @@ def native_build_command(
             "処理中は終了せず、そのままお待ちください。"
         )
         builder = NativeBuilder(native_dir)
-        manifest = builder.build_all(variants=variants, force=force)
+        manifest = builder.build_all(variants=variants, force=force, distribution=distribution)
     except UtteranError as exc:
         _exit_expected(exc)
     errors = cast(dict[str, str], manifest.get("errors", {}))
@@ -1537,6 +1611,46 @@ def native_build_command(
             "上記の不足項目と導入方法を確認してください。"
         )
         raise typer.Exit(code=3)
+
+
+@native_app.command("install")
+def native_install_command(
+    variant: Annotated[str, typer.Option("--variant", help="配布版を導入する構成名")],
+    config_path: Annotated[Path | None, typer.Option("--config")] = None,
+    managed_root: Annotated[bool, typer.Option("--managed-root", hidden=True)] = False,
+    catalog_file: Annotated[
+        Path | None,
+        typer.Option("--catalog-file", hidden=True, help="開発/CI用: 固定カタログの差し替え"),
+    ] = None,
+) -> None:
+    """Install the pinned prebuilt whisper.cpp variant (no local build, no fallback)."""
+    from utteran import native_dist
+    from utteran_contracts.native_catalog import native_asset
+
+    try:
+        if variant not in VARIANT_NAMES:
+            raise ConfigurationError(f"未知の構成です: {variant}")
+        native_dir = resolve_native_dir(
+            None if managed_root else Config.load(config_path=config_path).general.native_dir
+        )
+        builder = NativeBuilder(native_dir)
+        if catalog_file is None:
+            asset = native_asset(builder.platform, variant)
+            opener = native_dist._default_opener
+        else:
+            asset = native_dist.load_catalog_file(catalog_file, builder.platform, variant)
+            opener = native_dist.fixture_opener
+        if asset is None:
+            raise native_dist.DistError(
+                f"{builder.platform} の {variant} は配布版が未登録です。"
+                "開発者は `utteran native build` で明示的にビルドできます。"
+            )
+        outcome = native_dist.install_prebuilt(
+            builder, variant, asset, opener=opener, report=console.print
+        )
+    except UtteranError as exc:
+        _exit_expected(exc)
+    console.print(f"[green]配布版whisper.cpp:[/green] {variant} ({outcome})")
 
 
 @native_app.command("status")

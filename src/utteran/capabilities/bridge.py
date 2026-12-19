@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 
 from pydantic import ValidationError
 
+from utteran.audio import ffmpeg_startup_issue
+from utteran.capabilities import fingerprints
 from utteran.capabilities.collector import refresh_inventory
 from utteran.capabilities.recipes import recipe_catalog
 from utteran.capabilities.resolver import resolve
@@ -25,6 +27,7 @@ from utteran_contracts.capabilities import (
     InventoryRefreshResult,
     ResolvedSelection,
 )
+from utteran_contracts.engines import engine_for_family
 from utteran_paths import resolve_data_paths
 
 REQUEST_LIMIT = 1024 * 1024
@@ -36,16 +39,15 @@ def worker_model_dirs(candidates: tuple[CapabilityCandidate, ...]) -> dict[str, 
     Only complete managed copies are reported; no Hub ID, cache lookup or download.
     """
     root = ModelManager(resolve_data_paths().models)
-    entries = {entry.model_id: entry for entry in list_models(backend="faster-whisper")}
+    entries = {(entry.backend, entry.model_id): entry for entry in list_models()}
     result: dict[str, str] = {}
     for candidate in candidates:
         identity = candidate.deployment.identity
-        entry = entries.get(identity.model_id)
+        entry = entries.get((engine_for_family(identity.model_family).engine, identity.model_id))
         if (
             entry is None
             or identity.execution_path != "worker"
             or not identity.local_complete_model
-            or identity.model_family != "ctranslate2"
         ):
             continue
         path = root.managed_path(entry)
@@ -65,7 +67,37 @@ def resolve_payload(raw: bytes) -> dict[str, object]:
         request = InventoryRefreshRequest.model_validate(data["refresh"])
         policy = Policy.model_validate(data["policy"])
         now = datetime.now(UTC)
-        selection: ResolvedSelection = resolve(refresh_inventory(request, now=now), policy, now=now)
+        ref = None if policy.cuda_device is None else policy.cuda_device.ref
+        # #126: the policy's chosen GPU scopes every CUDA fingerprint/memory read here.
+        with fingerprints.cuda_selection(ref):
+            selection: ResolvedSelection = resolve(
+                refresh_inventory(request, now=now), policy, now=now
+            )
+            gpu = fingerprints.cuda_selection_state() if request.profile_id == "cuda" else None
+        if selection.selected is None and (
+            gpu == "required" or (gpu == "unavailable" and ref is not None)
+        ):
+            # Say why nothing on CUDA is runnable: several GPUs and no choice, or the chosen
+            # GPU cannot be identified now. Fixed codes only; never which GPU.
+            return {
+                "schema_version": 1,
+                "reason_code": "cuda_selection_required"
+                if gpu == "required"
+                else "cuda_selection_unavailable",
+                "selection": None,
+                "worker_models": {},
+            }
+        if (
+            request.execution_path == "worker"
+            and selection.selected is not None
+            and (issue := ffmpeg_startup_issue()) is not None
+        ):
+            return {
+                "schema_version": 1,
+                "reason_code": issue,
+                "selection": None,
+                "worker_models": {},
+            }
         # Every eligible candidate, so a later re-check can confirm an unselected one too.
         chosen = tuple(a.candidate for a in selection.alternatives if a.eligible)
         return {

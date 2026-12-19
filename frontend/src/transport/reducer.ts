@@ -10,6 +10,9 @@
  * writing transaction (utteran_control/store.py) and reads `seq > after` without filter,
  * so a gap there means a missed frame and the client re-reads `/sync`. A resource-filtered
  * stream legitimately skips rows (B9 events-sse.md) and must use "tolerate".
+ *
+ * Status: UI-2/B9 test asset, used by `sync.ts` and the parity tests only; not by the product
+ * (which polls via `domain/v1/jobBoard.ts`).
  */
 import { CURSOR_PATTERN, type EventEnvelope, type SyncSnapshot } from "../api/v1";
 
