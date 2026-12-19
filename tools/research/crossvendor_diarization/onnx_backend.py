@@ -42,9 +42,11 @@ from typing import Any
 import numpy as np
 
 from tools.research.crossvendor_diarization.onnx_providers import (
+    GuardedSession,
     ProviderEvidence,
     ProviderRequest,
     create_session,
+    probe_provider,
 )
 from tools.research.crossvendor_diarization.sherpa_backend import (
     exclusive_from_turns,
@@ -525,12 +527,19 @@ class OnnxDiarizationBackend:
         self._seg_provider, self._emb_provider = segmentation_provider, embedding_provider
         self._config = config or PipelineConfig()
         self._ort = ort_module
-        self._sessions: tuple[Any, Any] | None = None
+        self._probe_feeds: tuple[dict[str, Any], dict[str, Any]] | None = None
+        self.preflight: dict[str, ProviderEvidence] = {}
         self.evidence: dict[str, ProviderEvidence] = {}
         self.model_summary: dict[str, Any] = {}
         self.last_metrics: dict[str, Any] = {}
 
     def load(self) -> None:
+        """Validate both models and preflight both EPs (probe-only sessions, then discarded).
+
+        The preflight refuses an unusable EP early. It is not the evidence for a result: every
+        ``diarize`` call creates its own guarded sessions and :attr:`evidence` comes from the
+        profile of exactly those sessions after the data runs.
+        """
         start = time.perf_counter()
         self.model_summary = {
             "segmentation": validate_model(self._seg_pin, self._seg, self._seg_provider),
@@ -543,18 +552,20 @@ class OnnxDiarizationBackend:
         emb_probe = {
             self._emb.input_name: (rng.standard_normal((1, emb_samples)) * 0.1).astype(np.float32)
         }
-        seg_session, seg_evidence = create_session(
-            self._seg_pin.path, self._seg_provider, seg_probe, self._ort
-        )
-        emb_session, emb_evidence = create_session(
-            self._emb_pin.path, self._emb_provider, emb_probe, self._ort
-        )
-        self._sessions = (seg_session, emb_session)
-        self.evidence = {"segmentation": seg_evidence, "embedding": emb_evidence}
+        self.preflight = {
+            "segmentation": probe_provider(
+                self._seg_pin.path, self._seg_provider, seg_probe, self._ort
+            ),
+            "embedding": probe_provider(
+                self._emb_pin.path, self._emb_provider, emb_probe, self._ort
+            ),
+        }
+        self._probe_feeds = (seg_probe, emb_probe)
+        self.evidence = {}
         self.last_metrics = {"load_seconds": round(time.perf_counter() - start, 3)}
 
     def unload(self) -> None:
-        self._sessions = None
+        self._probe_feeds = None
 
     def diarize(
         self,
@@ -562,7 +573,7 @@ class OnnxDiarizationBackend:
         options: DiarizationOptions,
         cancel: Callable[[], bool] | None = None,
     ) -> DiarizationResult:
-        if self._sessions is None:
+        if self._probe_feeds is None:
             raise OnnxDiarizationError("not_loaded")
         validate_options(options)
         if isinstance(audio, Path):
@@ -571,17 +582,35 @@ class OnnxDiarizationBackend:
         else:
             samples, rate = np.asarray(audio[0], dtype=np.float32), int(audio[1])
         validate_audio(samples, rate, self._seg.sample_rate)
-        seg_session, emb_session = self._sessions
+        self.evidence = {}
+        seg_session: GuardedSession | None = None
+        emb_session: GuardedSession | None = None
         timings: dict[str, float] = {}
-
-        mark = time.perf_counter()
-        starts, activity = run_segmentation(seg_session, samples, self._seg, cancel)
-        timings["segmentation_seconds"] = time.perf_counter() - mark
-        mark = time.perf_counter()
-        embeddings, skipped = extract_embeddings(
-            emb_session, samples, starts, activity, self._seg, self._emb, cancel
-        )
-        timings["embedding_seconds"] = time.perf_counter() - mark
+        try:
+            mark = time.perf_counter()
+            seg_session = create_session(
+                self._seg_pin.path, self._seg_provider, self._probe_feeds[0], self._ort
+            )
+            emb_session = create_session(
+                self._emb_pin.path, self._emb_provider, self._probe_feeds[1], self._ort
+            )
+            timings["session_seconds"] = time.perf_counter() - mark
+            mark = time.perf_counter()
+            starts, activity = run_segmentation(seg_session, samples, self._seg, cancel)
+            timings["segmentation_seconds"] = time.perf_counter() - mark
+            mark = time.perf_counter()
+            embeddings, skipped = extract_embeddings(
+                emb_session, samples, starts, activity, self._seg, self._emb, cancel
+            )
+            timings["embedding_seconds"] = time.perf_counter() - mark
+            # No result leaves this method unless the profile of the very sessions that ran the
+            # data shows every kernel of every data run on the requested EP.
+            evidence = {"segmentation": seg_session.finish(), "embedding": emb_session.finish()}
+        finally:
+            for session in (seg_session, emb_session):
+                if session is not None:
+                    session.close()
+        self.evidence = evidence
         mark = time.perf_counter()
         labels = cluster_embeddings(embeddings, options, self._config)
         timings["clustering_seconds"] = time.perf_counter() - mark
@@ -593,7 +622,8 @@ class OnnxDiarizationBackend:
         timings["aggregation_seconds"] = time.perf_counter() - mark
 
         audio_seconds = samples.size / rate
-        compute = sum(timings.values())
+        # RTF covers the pipeline stages; per-call session creation is reported on its own.
+        compute = sum(v for k, v in timings.items() if k != "session_seconds")
         found = len({turn.speaker for turn in turns})
         self.last_metrics.update(
             {key: round(value, 4) for key, value in timings.items()}

@@ -40,8 +40,8 @@ from tools.research.crossvendor_diarization.onnx_providers import (
     PROVIDERS,
     ProviderRefused,
     ProviderRequest,
-    create_session,
     node_placement,
+    probe_provider,
 )
 from tools.research.crossvendor_diarization.run_poc import evaluate, normalize_truth
 from tools.research.crossvendor_diarization.sherpa_backend import _peak_rss_mib
@@ -135,6 +135,7 @@ def run_pipeline(out: Path, threads: int, cases: list[str]) -> dict[str, Any]:
             backend.unload()
             metrics = backend.last_metrics | {"peak_rss_mib": _peak_rss_mib()}
             entry = evaluate(result, truth, metrics)
+            entry["preflight"] = {k: v.to_dict() for k, v in backend.preflight.items()}
             entry["evidence"] = {k: v.to_dict() for k, v in backend.evidence.items()}
             entry["fragmentation"] = {
                 "hypothesis_turns": len(result.turns),
@@ -190,7 +191,7 @@ def run_probe(out: Path) -> dict[str, Any]:
         ):
             request = ProviderRequest(name, options)
             try:
-                _, evidence = create_session(model, request, feeds)
+                evidence = probe_provider(model, request, feeds)
                 outcome: dict[str, Any] = {"status": "OK"} | evidence.to_dict()
             except ProviderRefused as error:
                 outcome = {"status": "REFUSED", "code": error.code}
@@ -209,7 +210,8 @@ def run_probe(out: Path) -> dict[str, Any]:
         events = json.loads(Path(session.end_profiling()).read_text(encoding="utf-8"))
         report["control_without_fallback_disable"] = {
             "session_providers": list(session.get_providers()),
-            "node_placement": node_placement(events),
+            "node_placement": node_placement(events).counts,
+            "unattributed_kernels": node_placement(events).unattributed,
         }
     (out / "probe.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

@@ -13,10 +13,19 @@ Rules this module enforces (fail closed):
 * For every non-CPU provider the session config ``session.disable_cpu_ep_fallback = "1"`` is
   set, so ORT fails session creation instead of silently assigning unsupported nodes to the
   CPU EP (documented in ``onnxruntime_session_options_config_keys.h``, ORT v1.32.0).
-* After creation, a probe run with ORT profiling enabled attributes every executed node to an
-  EP. Any node outside the requested EP, or no attributable node at all, is refused. This is
-  EP-level operator placement; it does not identify the physical device, so
-  :attr:`ProviderEvidence.device_identity` stays ``"unverified"`` for non-CPU providers.
+* The Python wrapper's own CPU retry is switched off twice: ``enable_fallback=0`` at
+  construction (otherwise a failed GPU EP session is silently rebuilt on CPU) and
+  ``disable_fallback()`` on the created session (otherwise an ``EPFail`` during ``run`` makes
+  the wrapper switch to CPU and retry). ``session.disable_cpu_ep_fallback`` only governs graph
+  partitioning, not these Python-side retries. A runtime error is refused, never retried.
+* One profiled session is created and returned (:class:`GuardedSession`). A probe run proves
+  placement before real data, and :meth:`GuardedSession.finish` reads the profile of the same
+  session after the real runs. Kernel events are split per ``model_run``; the probe run and the
+  data runs are reported separately. A kernel event without a provider, or outside any run, or
+  a run count that does not match, is refused (``placement_incomplete``); any node outside the
+  requested EP is refused (``placement_mismatch``). This is EP-level operator placement; it
+  does not identify the physical device, so :attr:`ProviderEvidence.device_identity` stays
+  ``"unverified"`` for non-CPU providers.
 
 ``onnxruntime`` is imported lazily (or injected for tests) so mocks never count as evidence:
 :attr:`ProviderEvidence.runtime_module` records where the session came from.
@@ -78,11 +87,15 @@ class ProviderEvidence:
     requested_options: dict[str, str]
     available: list[str]
     session_providers: list[str]
-    node_placement: dict[str, int]
+    probe_placement: dict[str, int]
     cpu_fallback_disabled: bool
+    python_fallback_disabled: bool
     device_identity: str
     runtime_module: str
     runtime_version: str
+    # Filled by GuardedSession.finish() from the data runs of the same session; None until then.
+    execution_placement: dict[str, int] | None = None
+    execution_runs: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -90,8 +103,13 @@ class ProviderEvidence:
             "requested_options": dict(self.requested_options),
             "available": list(self.available),
             "session_providers": list(self.session_providers),
-            "node_placement": dict(self.node_placement),
+            "probe_placement": dict(self.probe_placement),
+            "execution_placement": (
+                None if self.execution_placement is None else dict(self.execution_placement)
+            ),
+            "execution_runs": self.execution_runs,
             "cpu_fallback_disabled": self.cpu_fallback_disabled,
+            "python_fallback_disabled": self.python_fallback_disabled,
             "device_identity": self.device_identity,
             "runtime_module": self.runtime_module,
             "runtime_version": self.runtime_version,
@@ -106,7 +124,7 @@ def _ort(module: Any | None) -> Any:
     return onnxruntime
 
 
-def _session_options(ort: Any, request: ProviderRequest, profile_prefix: str | None) -> Any:
+def _session_options(ort: Any, request: ProviderRequest, profile_prefix: str) -> Any:
     options = ort.SessionOptions()
     options.intra_op_num_threads = request.threads
     options.inter_op_num_threads = 1
@@ -117,42 +135,221 @@ def _session_options(ort: Any, request: ProviderRequest, profile_prefix: str | N
         # DirectML EP does not support memory patterns or parallel execution (ORT docs).
         options.enable_mem_pattern = False
         options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    if profile_prefix is not None:
-        options.enable_profiling = True
-        options.profile_file_prefix = profile_prefix
+    options.enable_profiling = True
+    options.profile_file_prefix = profile_prefix
     return options
 
 
-def _create(ort: Any, model: Path, request: ProviderRequest, profile_prefix: str | None) -> Any:
+def _create(ort: Any, model: Path, request: ProviderRequest, profile_prefix: str) -> Any:
     providers = [(request.ort_name, dict(request.options))]
     try:
-        return ort.InferenceSession(
+        session = ort.InferenceSession(
             str(model),
             sess_options=_session_options(ort, request, profile_prefix),
             providers=providers,
+            enable_fallback=0,
         )
     except Exception as error:  # ORT raises several runtime/fail types; keep only the class
         raise ProviderRefused("provider_init_failed", type(error).__name__) from error
+    disable = getattr(session, "disable_fallback", None)
+    if not callable(disable):
+        raise ProviderRefused("fallback_control_unavailable", "disable_fallback missing")
+    disable()
+    # The wrapper keeps the switch in a private attribute; if it exists it must now be off.
+    if getattr(session, "_enable_fallback", False) is not False:
+        raise ProviderRefused("fallback_control_unavailable", "fallback still enabled")
+    return session
 
 
-def node_placement(profile_events: list[dict[str, Any]]) -> dict[str, int]:
-    """Count executed graph nodes per EP from an ORT profile (``cat == "Node"`` events)."""
+@dataclass(frozen=True)
+class Placement:
+    """Kernel events of one or more runs: count per EP plus events that cannot be attributed."""
+
+    counts: dict[str, int]
+    unattributed: int = 0
+
+
+def _is_kernel(event: Mapping[str, Any]) -> bool:
+    return event.get("cat") == "Node" and str(event.get("name", "")).endswith("_kernel_time")
+
+
+def _provider(event: Mapping[str, Any]) -> str:
+    args = event.get("args")
+    provider = args.get("provider") if isinstance(args, Mapping) else None
+    return str(provider) if provider else ""
+
+
+def node_placement(profile_events: list[dict[str, Any]]) -> Placement:
+    """Count executed kernels per EP; a kernel event without a provider counts as unattributed."""
     counts: Counter[str] = Counter()
+    unattributed = 0
     for event in profile_events:
-        if event.get("cat") != "Node":
+        if not _is_kernel(event):
             continue
-        provider = (event.get("args") or {}).get("provider")
-        if provider and str(event.get("name", "")).endswith("_kernel_time"):
-            counts[str(provider)] += 1
-    return dict(sorted(counts.items()))
+        provider = _provider(event)
+        if provider:
+            counts[provider] += 1
+        else:
+            unattributed += 1
+    return Placement(dict(sorted(counts.items())), unattributed)
 
 
-def check_placement(request: ProviderRequest, placement: Mapping[str, int]) -> None:
-    if not placement:
+def placement_per_run(profile_events: list[dict[str, Any]]) -> tuple[list[Placement], int]:
+    """Split kernel events by the ``model_run`` session event that contains them.
+
+    Returns one :class:`Placement` per run in time order, plus the number of kernel events that
+    fall inside no run (those cannot be credited to either the probe or the data runs).
+    """
+    runs = sorted(
+        (
+            (float(event.get("ts", 0)), float(event.get("ts", 0)) + float(event.get("dur", 0)))
+            for event in profile_events
+            if event.get("cat") == "Session" and event.get("name") == "model_run"
+        ),
+        key=lambda span: span[0],
+    )
+    buckets: list[list[dict[str, Any]]] = [[] for _ in runs]
+    outside = 0
+    for event in profile_events:
+        if not _is_kernel(event):
+            continue
+        ts = float(event.get("ts", -1))
+        index = next((i for i, (lo, hi) in enumerate(runs) if lo <= ts <= hi), None)
+        if index is None:
+            outside += 1
+        else:
+            buckets[index].append(event)
+    return [node_placement(bucket) for bucket in buckets], outside
+
+
+def merge_placements(placements: list[Placement]) -> Placement:
+    counts: Counter[str] = Counter()
+    for placement in placements:
+        counts.update(placement.counts)
+    return Placement(
+        dict(sorted(counts.items())), sum(placement.unattributed for placement in placements)
+    )
+
+
+def check_placement(request: ProviderRequest, placement: Placement) -> None:
+    if placement.unattributed:
+        raise ProviderRefused("placement_incomplete", f"{placement.unattributed} kernel(s)")
+    if not placement.counts:
         raise ProviderRefused("placement_unknown", "no node attributable to an EP")
-    others = sorted(name for name in placement if name != request.ort_name)
+    others = sorted(name for name in placement.counts if name != request.ort_name)
     if others:
         raise ProviderRefused("placement_mismatch", ",".join(others))
+
+
+def _read_profile(path: str) -> list[dict[str, Any]]:
+    try:
+        events = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ProviderRefused("placement_unknown", "profile unreadable") from error
+    if not isinstance(events, list):
+        raise ProviderRefused("placement_unknown", "profile is not an event list")
+    return [event for event in events if isinstance(event, dict)]
+
+
+class GuardedSession:
+    """One profiled ORT session on exactly one EP; its own profile is the placement evidence.
+
+    Created by :func:`create_session`, which also runs the probe. ``run`` has the
+    ``InferenceSession.run(output_names, feeds)`` shape; a failing run is refused
+    (``run_failed``) and never retried, and the registered providers are re-checked after every
+    run (``provider_changed``). :meth:`finish` ends profiling (ORT allows that once per session)
+    and returns the evidence for the probe run and the data runs separately, so one
+    ``GuardedSession`` backs exactly one batch of data runs and cannot run afterwards.
+    """
+
+    def __init__(self, ort: Any, model: Path, request: ProviderRequest, available: list[str]):
+        self.request = request
+        self._available = available
+        self._runtime = (
+            str(getattr(ort, "__name__", type(ort).__name__)),
+            str(getattr(ort, "__version__", "unknown")),
+        )
+        self.data_runs = 0
+        self._probed = False
+        self._finished = False
+        self._tmp: tempfile.TemporaryDirectory[str] | None = tempfile.TemporaryDirectory(
+            prefix="onnx-ep-profile-"
+        )
+        try:
+            self._session = _create(ort, model, request, os.path.join(self._tmp.name, "run"))
+            self.providers = list(self._session.get_providers())
+            _check_session_providers(request, self.providers)
+        except BaseException:
+            self.close()
+            raise
+
+    def probe(self, feeds: Mapping[str, Any]) -> None:
+        if self._probed or self.data_runs:
+            raise ProviderRefused("probe_out_of_order")
+        self._invoke(None, feeds, "probe_run_failed")
+        self._probed = True
+
+    def run(self, output_names: list[str] | None, feeds: Mapping[str, Any]) -> Any:
+        if not self._probed:
+            raise ProviderRefused("probe_missing")
+        result = self._invoke(output_names, feeds, "run_failed")
+        self.data_runs += 1
+        return result
+
+    def _invoke(self, output_names: list[str] | None, feeds: Mapping[str, Any], code: str) -> Any:
+        if self._finished:
+            raise ProviderRefused("session_finished")
+        try:
+            result = self._session.run(output_names, dict(feeds))
+        except Exception as error:
+            raise ProviderRefused(code, type(error).__name__) from error
+        providers = list(self._session.get_providers())
+        if providers != self.providers:
+            raise ProviderRefused("provider_changed", ",".join(providers))
+        return result
+
+    def finish(self) -> ProviderEvidence:
+        """End profiling, check the probe run and every data run, clean up, return evidence."""
+        if self._finished or not self._probed:
+            self.close()
+            raise ProviderRefused("session_finished" if self._finished else "probe_missing")
+        self._finished = True
+        try:
+            events = _read_profile(self._session.end_profiling())
+            per_run, outside = placement_per_run(events)
+            if outside:
+                raise ProviderRefused("placement_incomplete", f"{outside} kernel(s) outside runs")
+            made = 1 + self.data_runs
+            if len(per_run) != made:
+                raise ProviderRefused(
+                    "placement_incomplete", f"{len(per_run)} runs profiled, {made} made"
+                )
+            for placement in per_run:
+                check_placement(self.request, placement)
+        finally:
+            self.close()
+        execution = merge_placements(per_run[1:]).counts if self.data_runs else None
+        return ProviderEvidence(
+            requested=self.request.ort_name,
+            requested_options=dict(self.request.options),
+            available=list(self._available),
+            session_providers=list(self.providers),
+            probe_placement=per_run[0].counts,
+            cpu_fallback_disabled=not self.request.is_cpu,
+            python_fallback_disabled=True,
+            device_identity="host-cpu" if self.request.is_cpu else "unverified",
+            runtime_module=self._runtime[0],
+            runtime_version=self._runtime[1],
+            execution_placement=execution,
+            execution_runs=self.data_runs,
+        )
+
+    def close(self) -> None:
+        """Drop the profile directory; the session can no longer run."""
+        self._finished = True
+        tmp, self._tmp = self._tmp, None
+        if tmp is not None:
+            tmp.cleanup()
 
 
 def create_session(
@@ -160,48 +357,34 @@ def create_session(
     request: ProviderRequest,
     probe_feeds: Mapping[str, Any],
     ort_module: Any | None = None,
-) -> tuple[Any, ProviderEvidence]:
-    """Create a session on exactly the requested EP and prove node placement with a probe run.
+) -> GuardedSession:
+    """Create one guarded session on exactly the requested EP and run the probe on it.
 
-    The probe session runs with profiling into a private temporary directory that is removed
-    afterwards; the returned session is a second, identical session without profiling.
+    Placement is not known until :meth:`GuardedSession.finish` reads this session's profile;
+    :func:`probe_provider` is the early check that finishes a session right after its probe.
     """
     ort = _ort(ort_module)
     ort_name = request.ort_name
     available = list(ort.get_available_providers())
     if ort_name not in available:
         raise ProviderRefused("provider_not_available", ort_name)
+    session = GuardedSession(ort, model, request, available)
+    try:
+        session.probe(probe_feeds)
+    except BaseException:
+        session.close()
+        raise
+    return session
 
-    with tempfile.TemporaryDirectory(prefix="onnx-ep-probe-") as tmp:
-        probe = _create(ort, model, request, os.path.join(tmp, "probe"))
-        _check_session_providers(request, list(probe.get_providers()))
-        try:
-            probe.run(None, dict(probe_feeds))
-        except Exception as error:
-            raise ProviderRefused("probe_run_failed", type(error).__name__) from error
-        profile = Path(probe.end_profiling())
-        try:
-            events = json.loads(profile.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            raise ProviderRefused("placement_unknown", "profile unreadable") from error
-    placement = node_placement(events if isinstance(events, list) else [])
-    check_placement(request, placement)
 
-    session = _create(ort, model, request, None)
-    session_providers = list(session.get_providers())
-    _check_session_providers(request, session_providers)
-    evidence = ProviderEvidence(
-        requested=ort_name,
-        requested_options=dict(request.options),
-        available=available,
-        session_providers=session_providers,
-        node_placement=placement,
-        cpu_fallback_disabled=not request.is_cpu,
-        device_identity="host-cpu" if request.is_cpu else "unverified",
-        runtime_module=str(getattr(ort, "__name__", type(ort).__name__)),
-        runtime_version=str(getattr(ort, "__version__", "unknown")),
-    )
-    return session, evidence
+def probe_provider(
+    model: Path,
+    request: ProviderRequest,
+    probe_feeds: Mapping[str, Any],
+    ort_module: Any | None = None,
+) -> ProviderEvidence:
+    """Preflight: create, probe and finish one session; evidence has no data runs."""
+    return create_session(model, request, probe_feeds, ort_module).finish()
 
 
 def _check_session_providers(request: ProviderRequest, providers: list[str]) -> None:

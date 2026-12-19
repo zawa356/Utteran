@@ -45,6 +45,7 @@ from tools.research.crossvendor_diarization.onnx_providers import (  # noqa: E40
     ProviderRequest,
     create_session,
     node_placement,
+    probe_provider,
 )
 from utteran.align import align_transcription  # noqa: E402
 from utteran.types import (  # noqa: E402
@@ -90,7 +91,19 @@ class _FakeSessionOptions:
         self.config[key] = value
 
 
+class _FakeEPFail(RuntimeError):
+    """Stands in for ``onnxruntime.capi.onnxruntime_pybind11_state.EPFail``."""
+
+
 class _FakeOrt:
+    """Mimics the parts of the ORT Python wrapper this adapter relies on.
+
+    ``runs`` gives the EP of every kernel per run (probe first); the last entry repeats. An
+    empty string is a kernel event without a provider. ``fail_run`` raises an EPFail at that run
+    index and, like the real wrapper, silently switches to CPU and retries when the session's
+    Python fallback is still enabled.
+    """
+
     __name__ = "fake_ort"
     __version__ = "0.0-mock"
     ExecutionMode = SimpleNamespace(ORT_SEQUENTIAL="sequential")
@@ -99,45 +112,107 @@ class _FakeOrt:
     def __init__(
         self,
         available: list[str],
-        placement: list[str] | None = None,
+        runs: list[list[str]] | None = None,
         registered: list[str] | None = None,
         fail: bool = False,
+        fail_run: int | None = None,
+        no_disable: bool = False,
+        stray_kernel: bool = False,
+        swap_providers_after_run: bool = False,
     ) -> None:
         self.available = available
-        self.placement = placement or []
+        self.runs = runs or [[]]
         self.registered = registered
         self.fail = fail
+        self.fail_run = fail_run
+        self.no_disable = no_disable
+        self.stray_kernel = stray_kernel
+        self.swap_providers_after_run = swap_providers_after_run
         self.calls: list[dict[str, Any]] = []
+        self.cpu_retries = 0
 
     def get_available_providers(self) -> list[str]:
         return list(self.available)
 
     def InferenceSession(  # mirrors the ORT API
-        self, path: str, sess_options: _FakeSessionOptions, providers: list[Any]
+        self,
+        path: str,
+        sess_options: _FakeSessionOptions,
+        providers: list[Any],
+        enable_fallback: int = 1,
     ) -> Any:
-        self.calls.append({"providers": providers, "options": sess_options})
+        self.calls.append(
+            {"providers": providers, "options": sess_options, "enable_fallback": enable_fallback}
+        )
         if self.fail:
             raise RuntimeError("EP init failed")
         fake = self
-        registered = self.registered or [providers[0][0]]
+        registered = list(self.registered or [providers[0][0]])
 
         class _Session:
+            def __init__(self) -> None:
+                self._enable_fallback = enable_fallback == 1
+                self.providers = list(registered)
+                self.made: list[list[str]] = []
+
             def get_providers(self) -> list[str]:
-                return list(registered)
+                return list(self.providers)
 
             def run(self, *_: Any) -> list[Any]:
+                index = len(self.made)
+                if fake.fail_run == index:
+                    if not self._enable_fallback:
+                        raise _FakeEPFail("EP failed at run time")
+                    fake.cpu_retries += 1
+                    self.providers = ["CPUExecutionProvider"]
+                    self._enable_fallback = False
+                    self.made.append(["CPUExecutionProvider"])
+                    return []
+                self.made.append(fake.runs[min(index, len(fake.runs) - 1)])
+                if fake.swap_providers_after_run and index > 0:
+                    self.providers = ["CPUExecutionProvider"]
                 return []
 
             def end_profiling(self) -> str:
                 profile = Path(sess_options.profile_file_prefix + ".json")
-                events = [
-                    {"cat": "Node", "name": f"n{i}_kernel_time", "args": {"provider": ep}}
-                    for i, ep in enumerate(fake.placement)
-                ]
+                events: list[dict[str, Any]] = []
+                for run_index, eps in enumerate(self.made):
+                    base = 1000 * (run_index + 1)
+                    events.append({"cat": "Session", "name": "model_run", "ts": base, "dur": 100})
+                    for i, ep in enumerate(eps):
+                        args = {"provider": ep} if ep else {"op_name": "X"}
+                        events.append(
+                            {
+                                "cat": "Node",
+                                "name": f"n{i}_kernel_time",
+                                "ts": base + i + 1,
+                                "args": args,
+                            }
+                        )
+                if fake.stray_kernel:
+                    events.append(
+                        {
+                            "cat": "Node",
+                            "name": "late_kernel_time",
+                            "ts": 99_999,
+                            "args": {"provider": providers[0][0]},
+                        }
+                    )
                 profile.write_text(json.dumps(events), encoding="utf-8")
                 return str(profile)
 
-        return _Session()
+        session = _Session()
+        if not self.no_disable:
+
+            def disable_fallback() -> None:
+                session._enable_fallback = False
+
+            session.disable_fallback = disable_fallback  # type: ignore[attr-defined]
+        return session
+
+
+GPU_AND_CPU = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+ON_CUDA = ["CUDAExecutionProvider"] * 3
 
 
 def test_mock_unknown_provider_name_is_refused() -> None:
@@ -154,53 +229,111 @@ def test_mock_unlisted_provider_is_refused_before_any_session() -> None:
     assert fake.calls == []
 
 
-def test_mock_gpu_request_gets_only_that_ep_with_cpu_fallback_disabled() -> None:
-    fake = _FakeOrt(
-        ["CUDAExecutionProvider", "CPUExecutionProvider"], placement=["CUDAExecutionProvider"] * 3
-    )
-    _, evidence = create_session(Path("m.onnx"), CUDA, {}, fake)
-    assert len(fake.calls) == 2  # profiled probe + returned session
-    for call in fake.calls:
-        assert call["providers"] == [("CUDAExecutionProvider", {"device_id": "0"})]
-        assert call["options"].config == {DISABLE_CPU_EP_FALLBACK: "1"}
-    assert fake.calls[0]["options"].enable_profiling is True
-    assert fake.calls[1]["options"].enable_profiling is False
-    assert evidence.node_placement == {"CUDAExecutionProvider": 3}
+def test_mock_one_session_carries_probe_and_data_evidence_separately() -> None:
+    fake = _FakeOrt(GPU_AND_CPU, runs=[ON_CUDA, ["CUDAExecutionProvider"] * 2])
+    session = create_session(Path("m.onnx"), CUDA, {}, fake)
+    session.run(None, {})
+    session.run(["y"], {})
+    evidence = session.finish()
+    assert len(fake.calls) == 1  # the session that ran the data is the one that was profiled
+    call = fake.calls[0]
+    assert call["providers"] == [("CUDAExecutionProvider", {"device_id": "0"})]
+    assert call["options"].config == {DISABLE_CPU_EP_FALLBACK: "1"}
+    assert call["options"].enable_profiling is True
+    assert call["enable_fallback"] == 0
+    assert evidence.probe_placement == {"CUDAExecutionProvider": 3}
+    assert evidence.execution_placement == {"CUDAExecutionProvider": 4}
+    assert evidence.execution_runs == 2
+    assert evidence.python_fallback_disabled is True
     # A mock run is labelled as such and never claims a verified device.
     assert evidence.runtime_module == "fake_ort"
     assert evidence.device_identity == "unverified"
+    with pytest.raises(ProviderRefused) as error:
+        session.run(None, {})
+    assert error.value.code == "session_finished"
+
+
+def test_mock_runtime_ep_failure_is_refused_without_cpu_retry() -> None:
+    fake = _FakeOrt(GPU_AND_CPU, runs=[ON_CUDA], fail_run=1)
+    session = create_session(Path("m.onnx"), CUDA, {}, fake)
+    with pytest.raises(ProviderRefused) as error:
+        session.run(None, {})
+    assert error.value.code == "run_failed"
+    assert fake.cpu_retries == 0
+    assert len(fake.calls) == 1  # no CPU session was built behind the request
+
+
+def test_mock_fake_wrapper_does_retry_on_cpu_when_fallback_is_left_on() -> None:
+    """Control for the test above: the fake really retries on CPU if nobody disables it."""
+    fake = _FakeOrt(GPU_AND_CPU, runs=[ON_CUDA], fail_run=0)
+    raw = fake.InferenceSession("m.onnx", _FakeSessionOptions(), [("CUDAExecutionProvider", {})])
+    raw.run()
+    assert fake.cpu_retries == 1
+    assert raw.get_providers() == ["CPUExecutionProvider"]
+
+
+def test_mock_session_without_fallback_control_is_refused() -> None:
+    fake = _FakeOrt(GPU_AND_CPU, runs=[ON_CUDA], no_disable=True)
+    with pytest.raises(ProviderRefused) as error:
+        create_session(Path("m.onnx"), CUDA, {}, fake)
+    assert error.value.code == "fallback_control_unavailable"
+
+
+def test_mock_providers_changing_after_a_run_are_refused() -> None:
+    fake = _FakeOrt(GPU_AND_CPU, runs=[ON_CUDA], swap_providers_after_run=True)
+    session = create_session(Path("m.onnx"), CUDA, {}, fake)
+    with pytest.raises(ProviderRefused) as error:
+        session.run(None, {})
+    assert error.value.code == "provider_changed"
 
 
 def test_mock_gpu_initialisation_failure_is_refused() -> None:
-    fake = _FakeOrt(["CUDAExecutionProvider", "CPUExecutionProvider"], fail=True)
+    fake = _FakeOrt(GPU_AND_CPU, fail=True)
     with pytest.raises(ProviderRefused) as error:
         create_session(Path("m.onnx"), CUDA, {}, fake)
     assert error.value.code == "provider_init_failed"
 
 
-def test_mock_silent_cpu_placement_under_gpu_request_is_refused() -> None:
-    fake = _FakeOrt(
-        ["CUDAExecutionProvider", "CPUExecutionProvider"],
-        placement=["CUDAExecutionProvider", "CPUExecutionProvider"],
-    )
+def test_mock_silent_cpu_placement_in_probe_is_refused() -> None:
+    fake = _FakeOrt(GPU_AND_CPU, runs=[["CUDAExecutionProvider", "CPUExecutionProvider"]])
     with pytest.raises(ProviderRefused) as error:
-        create_session(Path("m.onnx"), CUDA, {}, fake)
+        probe_provider(Path("m.onnx"), CUDA, {}, fake)
     assert error.value.code == "placement_mismatch"
 
 
-def test_mock_unattributable_placement_is_unknown_and_refused() -> None:
-    fake = _FakeOrt(["CUDAExecutionProvider", "CPUExecutionProvider"], placement=[])
+def test_mock_cpu_placement_in_data_runs_is_refused_even_after_a_clean_probe() -> None:
+    fake = _FakeOrt(GPU_AND_CPU, runs=[ON_CUDA, ON_CUDA, ["CPUExecutionProvider"]])
+    session = create_session(Path("m.onnx"), CUDA, {}, fake)
+    session.run(None, {})
+    session.run(None, {})
     with pytest.raises(ProviderRefused) as error:
-        create_session(Path("m.onnx"), CUDA, {}, fake)
+        session.finish()
+    assert error.value.code == "placement_mismatch"
+
+
+def test_mock_kernel_without_provider_is_refused_not_ignored() -> None:
+    fake = _FakeOrt(GPU_AND_CPU, runs=[["CUDAExecutionProvider", "", "CUDAExecutionProvider"]])
+    with pytest.raises(ProviderRefused) as error:
+        probe_provider(Path("m.onnx"), CUDA, {}, fake)
+    assert error.value.code == "placement_incomplete"
+
+
+def test_mock_kernel_outside_any_run_is_refused() -> None:
+    fake = _FakeOrt(GPU_AND_CPU, runs=[ON_CUDA], stray_kernel=True)
+    with pytest.raises(ProviderRefused) as error:
+        probe_provider(Path("m.onnx"), CUDA, {}, fake)
+    assert error.value.code == "placement_incomplete"
+
+
+def test_mock_unattributable_placement_is_unknown_and_refused() -> None:
+    fake = _FakeOrt(GPU_AND_CPU, runs=[[]])
+    with pytest.raises(ProviderRefused) as error:
+        probe_provider(Path("m.onnx"), CUDA, {}, fake)
     assert error.value.code == "placement_unknown"
 
 
 def test_mock_provider_listed_but_not_registered_first_is_refused() -> None:
-    fake = _FakeOrt(
-        ["CUDAExecutionProvider", "CPUExecutionProvider"],
-        placement=["CUDAExecutionProvider"],
-        registered=["CPUExecutionProvider"],
-    )
+    fake = _FakeOrt(GPU_AND_CPU, runs=[ON_CUDA], registered=["CPUExecutionProvider"])
     with pytest.raises(ProviderRefused) as error:
         create_session(Path("m.onnx"), CUDA, {}, fake)
     assert error.value.code == "provider_not_registered"
@@ -208,23 +341,26 @@ def test_mock_provider_listed_but_not_registered_first_is_refused() -> None:
 
 def test_mock_directml_disables_mem_pattern_and_parallel_execution() -> None:
     fake = _FakeOrt(
-        ["DmlExecutionProvider", "CPUExecutionProvider"], placement=["DmlExecutionProvider"]
+        ["DmlExecutionProvider", "CPUExecutionProvider"], runs=[["DmlExecutionProvider"]]
     )
-    create_session(Path("m.onnx"), ProviderRequest("directml"), {}, fake)
+    probe_provider(Path("m.onnx"), ProviderRequest("directml"), {}, fake)
     options = fake.calls[-1]["options"]
     assert options.enable_mem_pattern is False
     assert options.execution_mode == "sequential"
     assert options.config == {DISABLE_CPU_EP_FALLBACK: "1"}
 
 
-def test_node_placement_counts_only_kernel_events() -> None:
+def test_node_placement_counts_kernel_events_and_flags_missing_providers() -> None:
     events = [
         {"cat": "Session", "name": "model_run"},
         {"cat": "Node", "name": "a_fence_before", "args": {"provider": "CPUExecutionProvider"}},
         {"cat": "Node", "name": "a_kernel_time", "args": {"provider": "CPUExecutionProvider"}},
         {"cat": "Node", "name": "b_kernel_time", "args": {"provider": "X"}},
+        {"cat": "Node", "name": "c_kernel_time", "args": {}},
     ]
-    assert node_placement(events) == {"CPUExecutionProvider": 1, "X": 1}
+    placement = node_placement(events)
+    assert placement.counts == {"CPUExecutionProvider": 1, "X": 1}
+    assert placement.unattributed == 1
 
 
 # ------------------------------------------------------------------ real ORT CPU
@@ -257,10 +393,27 @@ def test_real_cpu_session_attributes_every_node_to_cpu(
     ort: Any, models: tuple[ModelPin, ModelPin]
 ) -> None:
     feeds = {"waveform": np.zeros((1, 1, synthetic.SEG_WINDOW), np.float32)}
-    _, evidence = create_session(models[0].path, CPU, feeds)
+    session = create_session(models[0].path, CPU, feeds)
+    session.run(["powerset"], feeds)
+    evidence = session.finish()
     assert evidence.runtime_module == "onnxruntime"
-    assert set(evidence.node_placement) == {"CPUExecutionProvider"}
+    assert set(evidence.probe_placement) == {"CPUExecutionProvider"}
+    assert set(evidence.execution_placement or {}) == {"CPUExecutionProvider"}
+    assert evidence.execution_runs == 1
     assert evidence.cpu_fallback_disabled is False
+    assert evidence.python_fallback_disabled is True
+
+
+def test_real_session_has_python_fallback_switched_off(
+    ort: Any, models: tuple[ModelPin, ModelPin]
+) -> None:
+    """The real wrapper's CPU retry switch is off on the session this adapter returns."""
+    feeds = {"waveform": np.zeros((1, 1, synthetic.SEG_WINDOW), np.float32)}
+    session = create_session(models[0].path, CPU, feeds)
+    try:
+        assert session._session._enable_fallback is False
+    finally:
+        session.close()
 
 
 def test_real_ort_rejects_fallback_disable_together_with_cpu_ep(
@@ -493,6 +646,11 @@ def test_real_cpu_pipeline_end_to_end(ort: Any, models: tuple[ModelPin, ModelPin
     backend.load()
     audio = _two_voice_audio()
     result = backend.diarize((audio, 16_000), DiarizationOptions())
+    first_runs = {stage: e.execution_runs for stage, e in backend.evidence.items()}
+    # Each call gets fresh guarded sessions and its own evidence; results are reproducible.
+    again = backend.diarize((audio, 16_000), DiarizationOptions())
+    assert again.turns == result.turns
+    assert {stage: e.execution_runs for stage, e in backend.evidence.items()} == first_runs
     backend.unload()
     assert result.num_speakers == 2
     by_speaker: dict[str, list[SpeakerTurn]] = {}
@@ -504,7 +662,11 @@ def test_real_cpu_pipeline_end_to_end(ort: Any, models: tuple[ModelPin, ModelPin
     assert result.exclusive_turns and result.exclusive_turns == sorted(
         result.exclusive_turns, key=lambda t: t.start
     )
-    assert set(backend.evidence["embedding"].node_placement) == {"CPUExecutionProvider"}
+    for stage in ("segmentation", "embedding"):
+        evidence = backend.evidence[stage]
+        assert set(evidence.execution_placement or {}) == {"CPUExecutionProvider"}
+        assert evidence.execution_runs > 0
+        assert backend.preflight[stage].execution_placement is None
     assert backend.last_metrics["rtf"] > 0
     with pytest.raises(OnnxDiarizationError) as error:
         backend.diarize((audio, 16_000), DiarizationOptions())

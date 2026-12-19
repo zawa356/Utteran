@@ -2,13 +2,13 @@
 
 - 指示書: [06-onnx-diarization-poc.md @58e04bf](https://github.com/zawa356/Utteran/blob/58e04bf80af34b5990bc64510c6179a644fa4307/docs/development/2026-12-18-nightly-extra/06-onnx-diarization-poc.md)（#63 / 親Epic #112）
 - 固定基点: #132 HEAD `9cfd27d6bb589dae779e1d82948b137a03c91e15`（0.1.81、版据置）。#120 研究土台は固定ref `4c105fdca831ab34cb5e39e7dcb24087ec123665` から `tools/research/` をバイト一致で復元（別コミット）
-- 確認日: 2026-12-18（JST）
+- 確認日: 2026-12-18（JST）。オーナーレビュー P1（2026-12-19）の修正を §4.1 に追記
 - 範囲外（変更なし）: 製品registry/GUI/Setup/metadata、`pyproject.toml`/`uv.lock`/版/変更履歴、#120の既存ファイル（README・sherpa adapter・metrics・結果）、他タスクの所有ファイル
 - **結論の位置づけ**: 本研究の成功は実AMD/Intel/NVIDIA対応、D1-B、0.2.0の合格を意味しない。実GPU・実会話・community-1比較はすべて NOT_RUN
 
 ## 1. 結論
 
-1. **EP切替の安全な形は実証できた（CPU と OpenVINO EP の CPU device で実測）。** 要求したEPだけをセッションに渡し、GPU系EPでは `session.disable_cpu_ep_fallback=1` を必ず付け、ORT profiling のノード帰属で「全ノードが要求EPで実行された」ことを確かめてから使う。これで「EPが一覧にある」「`get_providers()` に出る」だけを証拠にしない運用が組める。
+1. **EP切替の安全な形は実証できた（CPU と OpenVINO EP の CPU device で実測）。** 要求したEPだけをセッションに渡し、GPU系EPでは `session.disable_cpu_ep_fallback=1` を必ず付け、Python ラッパーの CPU 再試行も作成時と実行時の両方で止め、**実データを流した同じセッションの profile** で「probe と全データ実行の全カーネルが要求EPに帰属」したことを確かめた場合だけ結果を返す（§4.1）。これで「EPが一覧にある」「`get_providers()` に出る」だけを証拠にしない運用が組める。
 2. **実測で分かった重要点**: OpenVINO EP では、未対応ノード（contrib op）が **黙って CPU EP に割り当てられる**（fallback無効化なしの対照で `OpenVINO:1, CPU:2`）。無効化するとセッション作成が失敗する（拒否できる）。また **fallback無効化中でも `get_providers()` は `['OpenVINOExecutionProvider', 'CPUExecutionProvider']` を返す**ため、provider一覧は配置の証拠にならない。
 3. **パイプライン（load→segmentation→embedding→clustering→regular/exclusive→unload）は既存の中立 `DiarizationResult`・#120 の metrics・既存 aligner に接続できた。** ただし今回動かしたのは自生成の合成graphで、品質指標は配線確認の値でしかない。
 4. **実モデルでの次段には未解決が2点ある**: (a) gated な pyannote segmentation-3.0 派生ONNXを使わない前提では、非gatedで overlap を出せる segmentation モデルの当てがない、(b) 公開 speaker embedding（ERes2Net / WeSpeaker 系）は fbank 入力で、本PoCの embedding 契約（波形入力）に合わない。採否判断はこの2点の扱いをオーナーが決めてから。
@@ -17,11 +17,11 @@
 
 | ファイル | 内容 |
 |---|---|
-| `onnx_providers.py` | EP選択（cpu/cuda/directml/openvino の4つだけ）、未提供EPの事前拒否、GPU系EPで CPU fallback 無効化、DirectML の mem pattern/並列実行の無効化、profiling によるノード帰属の検証、証拠（`ProviderEvidence`）の記録 |
+| `onnx_providers.py` | EP選択（cpu/cuda/directml/openvino の4つだけ）、未提供EPの事前拒否、GPU系EPで CPU fallback 無効化、Python ラッパーの CPU 再試行の無効化、DirectML の mem pattern/並列実行の無効化、`GuardedSession`（同一セッションで probe とデータ実行を profile し、run ごとに帰属を検証）、証拠（`ProviderEvidence`）の記録 |
 | `onnx_backend.py` | `OnnxDiarizationBackend`（load/diarize/unload）、ロード前のモデル検証、段ごとの関数（窓分割、powerset 復号、embedding、凝集型クラスタリング、集約、exclusive） |
 | `onnx_synthetic.py` | 自生成の決定的な小型ONNX（エネルギー閾値の segmentation、スペクトル包絡の embedding、contrib op 入り、壊れたgraph）。重み取得なし・第三者ライセンスなし |
 | `onnx_run_poc.py` | `pipeline`（#120 合成fixtureで全段を実行）と `probe`（EPごとの要求結果と fallback の対照）。出力は一時ディレクトリのみ |
-| `tests/test_onnx_diarization.py` | 33件（同ディレクトリの #120 既存10件と合わせて43件）。mock は `test_mock_*` と名前で区別 |
+| `tests/test_onnx_diarization.py` | 41件（同ディレクトリの #120 既存10件と合わせて51件）。mock は `test_mock_*` と名前で区別 |
 
 ## 3. 入出力契約の棚卸し
 
@@ -73,6 +73,30 @@ https://github.com/microsoft/onnxruntime/blob/v1.32.0/include/onnxruntime/core/s
 
 profiling のノード帰属は EP 単位の配置証拠であり、物理デバイスの同定ではない。非CPU EP の `device_identity` は常に `unverified`。GPU では「全ノードが要求EPに帰属」を満たさない限り拒否（`placement_mismatch`）、帰属できるノードがなければ `placement_unknown` で停止する。
 
+### 4.1 レビュー P1 の修正（2026-12-19）：実行側の証拠と CPU 再試行
+
+指摘: 旧実装は profiling 付き probe セッションと、返却する別の profiling なしセッションを作っていた。返却セッションには実行時の配置証拠がなく、Python ラッパーの CPU 再試行も明示的には止めていなかった。また provider 欠落のカーネルイベントを無視していた。
+
+確認した一次資料（ORT 1.32.0 の `onnxruntime/capi/onnxruntime_inference_collection.py`）:
+
+- `InferenceSession.__init__` はセッション作成が `ValueError`/`RuntimeError` で失敗すると、`enable_fallback` が既定の 1 のとき **CPU で作り直して成功扱い**にする。
+- `run()` は `EPFail` を受けると、`_enable_fallback` が真のとき `set_providers(CPU)` して **CPU で再実行**する。
+- `session.disable_cpu_ep_fallback` は graph 分割時の設定で、上の2つの Python 側再試行は止めない。旧実装では作成時の作り直しは `get_providers()` 先頭の検査で拒否できていたが、実行時の再試行は塞いでいなかった。
+
+修正内容:
+
+| 点 | 修正 |
+|---|---|
+| CPU 再試行 | `InferenceSession(..., enable_fallback=0)` で作成し、作成直後に `disable_fallback()` を呼ぶ。`disable_fallback` がない、または内部フラグが偽にならないランタイムは `fallback_control_unavailable` で拒否。実行時の例外は `run_failed`（probe は `probe_run_failed`）として拒否し、再試行しない。各 run 後に登録 provider が変わっていれば `provider_changed` |
+| 実行側の証拠 | 返却するのは profiling を有効にした **1つの** `GuardedSession`。probe もデータ実行も同じセッションで行い、`finish()` でそのセッションの profile を読む。`model_run` イベントでカーネルを run ごとに分け、1本目を probe、残りをデータ実行として **別々に** `probe_placement` / `execution_placement` に記録。run 数が「probe 1 + データ実行数」と一致しない、どの run にも入らないカーネルがある、provider のないカーネルがある、のいずれかで `placement_incomplete`。要求EP以外が1つでもあれば `placement_mismatch` |
+| backend | `load()` は probe だけの preflight（早期拒否用、`execution_placement` は空）。`diarize()` は呼び出しごとに新しい `GuardedSession` を作り、segmentation と embedding の両セッションの `finish()` が通った場合だけ結果を返す。`backend.evidence` はその呼び出しのセッションの証拠 |
+
+実測（同じ合成graph・fixture、ORT-OpenVINO 1.24.1）: 全9ケースで結果は修正前と同一（DER 0.336 など）。segmentation 57 run・embedding 55 run のデータ実行がすべて要求EPに帰属（CPU では segmentation 513 カーネル・embedding 660 カーネル、OpenVINO EP では segmentation 57 カーネル＝57 run × 1 サブグラフ）。probe でも OpenVINO/segmentation は `OpenVINOExecutionProvider:1`、contrib op は従来どおり `provider_init_failed`。
+
+mock 試験（`test_mock_*`、GPU が動く証拠ではない）で確認した拒否: 実行時 EPFail で CPU 再試行しない（再試行する偽ラッパーの対照つき）、`disable_fallback` のないランタイム、run 後の provider 変化、probe は要求EPでもデータ実行に CPU が混ざる場合、provider 欠落カーネル、run 外のカーネル。実 ORT では返却セッションの内部フラグが偽であることを確認。
+
+残る限界: profile は ORT が記録したカーネル単位の帰属で、物理デバイスの同定ではない（`device_identity` は非CPU EP で `unverified` のまま）。profiling を常時有効にするため、長い音声では profile ファイルと時間の負担が増える（研究用。製品化するなら負担の計測が要る）。GPU 実機と実モデル相当の品質は NOT_RUN のまま。
+
 ## 5. CPU 実測（合成graph、#120 合成fixture）
 
 環境: クラウド container、Intel Xeon 2.10GHz 4 vCPU、Linux x86_64、Python 3.12.3、numpy 2.4.6、onnx 1.23.2。GPU なし。
@@ -88,7 +112,7 @@ fixture: #120 `make_fixture.py` の30秒3話者混合（同一TTS音声のピッ
 
 - 全ケースで `DiarizationResult.to_dict/from_dict` 往復一致、exclusive が regular に含まれ互いに重ならない（`timeline_regular_vs_exclusive_ok`）、既存 Viterbi aligner が UNKNOWN なしで処理。
 - 段の分離: segmentation 1 thread / embedding 4 threads の別セッション（`cpu_split_threads`）と、**segmentation を OpenVINO EP（CPU device）、embedding を CPU EP**（`openvino_seg_cpu_emb`、ORT-OpenVINO 1.24.1）の両方で、CPU/CPU と turns が完全一致。
-- 時間: 30 s 音声で 57 窓・55 embedding（短すぎて1件スキップ）。推論＋クラスタリング＋集約の合計 RTF 0.0004〜0.001、load 0.01〜0.07 s（probe セッション込み）、peak RSS 約100〜160 MiB（プロセス累積、OpenVINO EP 時 約137 MiB）。`pipeline` コマンド全体（fixture 生成込み）の wall 約1.4 s。graph が極小なので実モデルの速度の目安にはならない。
+- 時間: 30 s 音声で 57 窓・55 embedding（短すぎて1件スキップ）。推論＋クラスタリング＋集約の合計 RTF 0.0004〜0.001、load 0.01〜0.07 s（preflight セッション込み）、peak RSS 約100〜160 MiB（プロセス累積、OpenVINO EP 時 約137 MiB）。`pipeline` コマンド全体（fixture 生成込み）の wall 約1.4 s。graph が極小なので実モデルの速度の目安にはならない。
 - overlap recall 0 は想定どおり（合成 segmentation は「無音 / local speaker 0」しか出さない）。overlap 検出 0.22 s はすべて誤検出で、窓ごとにクラスタ割当が食い違った箇所が二重に active になったもの。実モデルでは cannot-link 制約や pyannote 型の話者数推定が要る。
 - 誤りの大半は REF_A/REF_B（同一声の+32%ピッチ変換）の混同。
 
@@ -109,7 +133,7 @@ fixture: #120 `make_fixture.py` の30秒3話者混合（同一TTS音声のピッ
 | ONNX export/変換と再利用 | segmentation は非gatedで overlap を出せるモデルが未確保。community-1 の seg/embedding を自前で ONNX 化する場合、gated 資産の再配布条件の確認とオーナー判断が要る |
 | embedding の前処理 | 公開 embedding の多くは Kaldi 互換 fbank 入力。numpy 実装か fbank を graph に含める変換が必要。数値一致の試験も |
 | native/provider 依存 | EP ごとに別パッケージ（`onnxruntime` / `-gpu` / `-directml` / `-openvino` / `-windowsml`）で同じ `onnxruntime` モジュール名を取り合う。**1つの venv に1つ**が前提（D1-B の独立 profile venv） |
-| fallback と配置の証拠 | 本PoCの `create_session` 相当（要求EPのみ、fallback 無効化、profiling 帰属）を製品でも必須にする。帰属が取れないEPは使わない |
+| fallback と配置の証拠 | 本PoCの `GuardedSession` 相当（要求EPのみ、graph と Python 両方の fallback 無効化、実データを流したセッション自身の profile による run ごとの帰属）を製品でも必須にする。帰属が取れないEPは使わない |
 | 量子化 | int8 seg（`DynamicQuantizeLSTM`）は contrib op。GPU 経路は fp32 のみ |
 | offline | ローカルpath＋sha256 pin のみで動く。取得は Setup 側の別工程 |
 | XPU / Intel / AMD / NVIDIA | 実機で device identity（ドライバ・デバイス名・メモリ）を別手段で取り、RTF・メモリ・結果一致を測るまで未対応扱い |
