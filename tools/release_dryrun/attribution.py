@@ -411,3 +411,35 @@ def attribute_tree(
             continue
         counts += attribute_file(ctx, data, name=rel, kind=kind, flavor=flavor)
     return counts, name_hits
+
+
+def review_labels(ctx: Context, base: Path, *, kind: str) -> Counter[str]:
+    """Value-free ``detector:label`` counts of review-level hits (name rules and non-blocking
+    patterns) per public top-level component, so each review class can be judged."""
+    scanner = ctx.scanner
+    counts: Counter[str] = Counter()
+    for path in sorted(base.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(base).as_posix()
+        parts = PurePosixPath(rel).parts
+        if kind == "payload":
+            match = _PAYLOAD_NAME.match(parts[-1])
+            top = match.group("module").split(".")[0] if match else "other"
+        elif parts[0] == "_internal" and len(parts) > 2:
+            top = parts[1]
+        else:
+            top = parts[0] if len(parts) > 1 else "top-level-file"
+        label = top if _LABEL.fullmatch(top) else "other"
+        for index in scanner._artifact_name_rules(rel):
+            _category, detector, severity = scanner._NAME_RULES[index]
+            if severity == scanner.REVIEW:
+                counts[f"{detector}:{label}"] += 1
+        data = path.read_bytes()
+        for pattern in scanner.SCAN.PATTERNS:
+            if pattern.blocking:
+                continue
+            hits = sum(1 for _ in pattern.regex.finditer(data))
+            if hits:
+                counts[f"{pattern.name}:{label}"] += hits
+    return counts
