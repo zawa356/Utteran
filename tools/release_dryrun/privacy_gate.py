@@ -33,7 +33,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from .attribution import Context, attribute_file, attribute_tree
+from .attribution import Context, attribute_file, attribute_tree, review_labels
 from .notices import check_notices
 from .verify import (
     BUILD_SITE_PACKAGES,
@@ -210,6 +210,15 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
         attributed[label] = counts
         if sum(counts.values()) != record["blocking"]:
             findings.append({"code": "privacy_attribution_incomplete", "subject": label})
+    reviews: dict[str, dict[str, int]] = {}
+    for label, kind in (
+        ("installer-payload", "staging"),
+        ("portable-staging", "staging"),
+        ("installer-pyinstaller", "payload"),
+    ):
+        path = inputs[label][0]
+        if label in records and records[label]["review"] and path.is_dir():
+            reviews[label] = dict(sorted(review_labels(ctx, path, kind=kind).items()))
     for label, counts in attributed.items():
         if any(
             ":unexplained" in key or key.endswith(":own-code") or key == "unexplained"
@@ -226,6 +235,7 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
         "pyinstaller_payloads": payloads,
         "notices_verified": notices_verified,
         "blocking_attribution": attributed,
+        "review_by_component": reviews,
         "explained_unread": {
             "exe": sorted(PYINSTALLER_UNREAD),
             "installer": sorted(INNO_UNREAD),
@@ -254,6 +264,9 @@ def summary_markdown(report: dict[str, Any]) -> str:
                 lines.append(f"  - `{detector}` x{count}")
         for bucket, count in report.get("blocking_attribution", {}).get(label, {}).items():
             lines.append(f"  - blocking from `{bucket}` x{count}")
+    for label, counts in report.get("review_by_component", {}).items():
+        shown = ", ".join(f"`{key}` x{count}" for key, count in counts.items())
+        lines.append(f"- review by component, {label}: {shown}")
     codes = ", ".join(f"`{f['code']}` {f['subject']}" for f in report["findings"]) or "none"
     lines.append(f"- findings: {codes}")
     return "\n".join(lines) + "\n"
