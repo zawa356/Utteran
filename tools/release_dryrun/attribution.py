@@ -221,12 +221,37 @@ class Context:
         return None
 
 
+def _code_strings(code: object, out: list[str]) -> None:
+    for constant in getattr(code, "co_consts", ()):
+        if isinstance(constant, str):
+            out.append(constant)
+        elif isinstance(constant, bytes):
+            out.append(constant.decode("utf-8", "replace"))
+        elif isinstance(constant, (tuple, frozenset)):
+            _code_strings(type("C", (), {"co_consts": tuple(constant)})(), out)
+        elif hasattr(constant, "co_consts"):
+            _code_strings(constant, out)
+
+
 def _values_in(source: Path, values: list[bytes]) -> bool:
+    """Every value occurs in the source text, or in a string constant of the source compiled
+    without running it (escaped literals such as ``"C:\\Users\\..."`` compile to the value)."""
     try:
         text = source.read_bytes()
     except OSError:
         return False
-    return all(value in text for value in values)
+    missing = [value for value in values if value not in text]
+    if not missing:
+        return True
+    try:
+        code = compile(text, str(source), "exec", dont_inherit=True)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return False
+    strings: list[str] = []
+    _code_strings(code, strings)
+    return all(
+        any(value.decode("utf-8", "replace") in item for item in strings) for value in missing
+    )
 
 
 def _pyinstaller_archive_start(data: bytes) -> int | None:
@@ -292,6 +317,9 @@ def attribute_file(
     elif kind == "payload" and name:
         match = _PAYLOAD_NAME.match(PurePosixPath(name).name)
         source = ctx.module_source(flavor, match.group("module")) if match else None
+        if match:
+            # Public top-level module name only, so a reviewer can find the upstream file.
+            bucket = _label("unexplained", match.group("module").split(".")[0])
         if source is not None and not ctx._own(source) and _values_in(source, values):
             bucket = ctx._top(source)
         elif source is not None and ctx._own(source):

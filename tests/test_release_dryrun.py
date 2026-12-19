@@ -632,3 +632,16 @@ def test_blocking_hits_are_attributed_only_with_proof(tmp_path: Path) -> None:
     counts, _ = attribution.attribute_tree(ctx, payload, kind="payload", flavor="installer")
     assert counts[("email-address", "upstream-source:stdlib")] == 1
     assert counts[("email-address", "own-code")] == 1
+    write(payload / "pyz" / "00003-0-missing.mod", b"\0" + mail)
+    counts, _ = attribution.attribute_tree(ctx, payload, kind="payload", flavor="installer")
+    assert counts[("email-address", "unexplained:missing")] == 1
+
+
+def test_escaped_source_literals_explain_compiled_values(tmp_path: Path) -> None:
+    from release_dryrun import attribution
+
+    path = "C:" + "\\" + "Users" + "\\" + "upstreamdev" + "\\" + "docs"
+    source = write(tmp_path / "mod.py", "EXAMPLE = '" + path.replace("\\", "\\\\") + "'\n")
+    assert path.encode() not in source.read_bytes()
+    assert attribution._values_in(source, [path.encode()])
+    assert not attribution._values_in(source, [path.encode() + b"x"])
