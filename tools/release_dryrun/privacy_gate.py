@@ -212,7 +212,8 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
             findings.append({"code": "privacy_attribution_incomplete", "subject": label})
     for label, counts in attributed.items():
         if any(
-            key.endswith((":unexplained", ":own-code")) or key == "unexplained" for key in counts
+            ":unexplained" in key or key.endswith(":own-code") or key == "unexplained"
+            for key in counts
         ):
             findings.append({"code": "privacy_blocking_unexplained", "subject": label})
 

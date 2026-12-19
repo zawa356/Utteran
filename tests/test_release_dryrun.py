@@ -645,3 +645,12 @@ def test_escaped_source_literals_explain_compiled_values(tmp_path: Path) -> None
     assert path.encode() not in source.read_bytes()
     assert attribution._values_in(source, [path.encode()])
     assert not attribution._values_in(source, [path.encode() + b"x"])
+
+
+def test_gate_fails_on_any_unexplained_or_own_code_bucket() -> None:
+    import inspect
+
+    from release_dryrun import privacy_gate
+
+    source = inspect.getsource(privacy_gate.run_gate)
+    assert '":unexplained" in key' in source and '":own-code"' in source
