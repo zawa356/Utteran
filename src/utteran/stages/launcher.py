@@ -12,12 +12,16 @@ Ownership of the stage tree (child and everything it starts):
   resumed only after it joined the job, so nothing it starts (a venv redirector starts
   the real interpreter at once) can be outside the job. If the launcher dies, Windows ends
   the tree; after an exit, ``ActiveProcesses == 0`` proves it is gone.
-- POSIX: a new session, so the launcher can kill and prove the whole group. If the
-  launcher dies (e.g. B3's own process group is SIGKILLed), the child sees EOF on its
-  request pipe and SIGKILLs its own group (runner.control).
-Gate: an outer supervisor (B3 ``worker_client``) cannot yet prove the exit of a POSIX
-stage session itself, so ``run_stage`` refuses to run inside a B3 profile worker until
-D1-B wires the stage tree into that proof.
+- POSIX: a new process group inside the launcher's own session (D1-B; D1-A used a new
+  session). The launcher kills and proves its group. The session is the boundary for an
+  outer owner: whoever started the launcher's process with ``start_new_session`` (the B3
+  ``worker_client``) can stop and prove every member of it with
+  ``utteran_gui.processes.end_posix_session``, even after the launcher was killed and
+  while the stage child holds the GIL in native code. The child's own reclaim on request
+  pipe EOF (runner) stays as a best-effort extra and is never exit evidence.
+Gate: the B3 ``worker_client`` does not prove the session by default (``prove_session``
+is off and no product caller sets it), so ``run_stage`` still refuses to run inside a
+B3 profile worker. See docs/architecture/backend/d1b-supervision-integration.md.
 """
 
 from __future__ import annotations
@@ -120,7 +124,9 @@ def _group_kwargs() -> dict[str, Any]:
         # Suspended until it joined its Job Object (see _StageTree / _winjob).
         flags = int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) | 0x00000004
         return {"creationflags": flags}
-    return {"start_new_session": True}
+    # Own group (the launcher stops it), same session (the outer owner proves it). Never
+    # setsid here: a new session would leave the outer owner's boundary.
+    return {"process_group": 0}
 
 
 def _killpg(pid: int, sig: int) -> None:
@@ -240,7 +246,8 @@ def run_stage(
     """
     _check_runtime(runtime)
     if os.environ.get("UTTERAN_PROFILE"):
-        # Gate (module docstring): not inside a B3 profile worker before D1-B.
+        # Gate (module docstring): not inside a B3 profile worker until the B3 client
+        # proves the worker session (owner-approved integration, not this change).
         raise StageProcessError(WorkerErrorCode.UNSUPPORTED_SETTING)
     if cancel is not None:
         cancel.raise_if_cancelled()

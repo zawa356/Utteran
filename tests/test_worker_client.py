@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
+import select
+import signal
 import subprocess
 import sys
 import sysconfig
 import threading
+import time
 import venv
 from pathlib import Path
 from typing import Any
@@ -617,3 +621,105 @@ def test_parent_advertises_revision_3_and_keeps_every_kind(
     )
     assert set(attempt.observations) == {"ffmpeg", "stage_outcome", "diarization_device"}
     assert attempt.observations["stage_outcome"].diarization == "disabled"  # type: ignore[union-attr]
+
+
+# --- D1-B C: optional session proof (off by default; the stage gate stays closed) -------
+
+_SESSION_WORKER = """
+import subprocess, sys, time
+from pathlib import Path
+
+# Like a stage child: its own process group inside the worker's session.
+child = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(120)"],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    process_group=0,
+)
+Path(sys.argv[1]).write_text(str(child.pid), encoding="ascii")
+time.sleep(120)  # never says hello
+"""
+
+
+def _session_peer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, prove_session: bool
+) -> tuple[WorkerClient, Path]:
+    script, pidfile = tmp_path / "session_worker.py", tmp_path / "member.pid"
+    script.write_text(_SESSION_WORKER, encoding="utf-8")
+    client = WorkerClient(ROOT, prove_session=prove_session)
+    monkeypatch.setattr(
+        client, "command", lambda _: [sys.executable, "-u", str(script), str(pidfile)]
+    )
+    return client, pidfile
+
+
+def _pin(pidfile: Path) -> int:
+    deadline = time.monotonic() + 30
+    while not pidfile.exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    return os.pidfd_open(int(pidfile.read_text(encoding="ascii")))
+
+
+def _exited(pidfd: int, timeout: float = 5.0) -> bool:
+    return bool(select.select([pidfd], [], [], timeout)[0])
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="NOT_RUN: Linux session proof")
+@pytest.mark.parametrize("prove_session", [False, True])
+def test_session_proof_is_opt_in_and_stops_another_group_of_the_worker_session(
+    worker_request: WorkerRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    prove_session: bool,
+) -> None:
+    client, pidfile = _session_peer(monkeypatch, tmp_path, prove_session=prove_session)
+    pinned: list[int] = []
+
+    def pin() -> None:
+        pinned.append(_pin(pidfile))
+
+    pinner = threading.Thread(target=pin, daemon=True)
+    pinner.start()
+    try:
+        with pytest.raises(WorkerClientError) as caught:
+            client.execute(worker_request, handshake_timeout=3.0)
+        pinner.join(timeout=30)
+        assert caught.value.code is Code.HANDSHAKE_TIMEOUT
+        assert not caught.value.child_exit_unconfirmed
+        # Default (unchanged): the group proof does not see the other group, which is why
+        # launcher.run_stage stays refused in a B3 worker. Opt-in: it is stopped.
+        assert _exited(pinned[0], 5.0 if prove_session else 1.0) is prove_session
+    finally:
+        for fd in pinned:
+            with contextlib.suppress(OSError):
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+            assert _exited(fd)
+            os.close(fd)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX session proof")
+def test_unproven_session_requires_recovery(
+    worker_request: WorkerRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from utteran_gui import worker_client
+
+    caplog.set_level(logging.INFO, logger="utteran_gui.stage")
+    proved: list[int] = []
+    real = worker_client.end_posix_session
+
+    def unproven(leader: int, **kwargs: Any) -> bool:
+        proved.append(leader)
+        real(leader, **kwargs)  # still stop what can be stopped
+        return False
+
+    monkeypatch.setattr(worker_client, "end_posix_session", unproven)
+    client = peer(monkeypatch, "error")
+    client.prove_session = True
+    with pytest.raises(WorkerClientError) as caught:
+        client.execute(_attempt_request(worker_request), io_timeout=5)
+    assert len(proved) == 1
+    assert caught.value.child_exit_unconfirmed and caught.value.descendants_unverified
+    assert "session_exit_unproven" in _attempt_fields(caplog)["cleanup_faults"]
