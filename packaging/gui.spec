@@ -108,7 +108,8 @@ datas = [
     # alone therefore leaves a frozen executable with the fail backend.
     *copy_metadata("keyring"),
 ]
-if os.path.isfile(os.path.join(NEXT_UI_ASSETS_DIR, "index.html")):
+BUNDLE_NEXT_UI = os.path.isfile(os.path.join(NEXT_UI_ASSETS_DIR, "index.html"))
+if BUNDLE_NEXT_UI:
     datas.append((NEXT_UI_ASSETS_DIR, os.path.join("utteran_gui", "web-next")))
 
 a = Analysis(  # noqa: F821
@@ -150,4 +151,23 @@ coll = COLLECT(  # noqa: F821
     strip=False,
     upx=False,
     name=DIST_NAME,
+)
+
+# H7 (#125): ship the license originals of everything collected above in
+# THIRD_PARTY_LICENSES/ next to the exe (Python wheels, CPython, PyInstaller bootloader,
+# WebView2 SDK DLLs, Rust crates in utteran_native_fs, the web-next bundle). Loaded by
+# path because the repository's ``packaging/`` directory would shadow the ``packaging``
+# distribution on import. Fails the build instead of shipping an incomplete folder.
+_licenses_spec = importlib.util.spec_from_file_location(
+    "utteran_third_party_licenses", os.path.join(REPO_ROOT, "tools", "third_party_licenses.py")
+)
+if _licenses_spec is None or _licenses_spec.loader is None:
+    raise SystemExit("packaging/gui.spec: tools/third_party_licenses.py is missing")
+_licenses = importlib.util.module_from_spec(_licenses_spec)
+_licenses_spec.loader.exec_module(_licenses)
+_licenses.write_bundle(
+    os.path.join(DISTPATH, DIST_NAME),  # noqa: F821  (DISTPATH is a PyInstaller spec global)
+    [entry[1] for entry in (*a.scripts, *a.pure, *a.binaries, *a.datas)],
+    python_license=_licenses.python_license_file(),
+    include_web_next=BUNDLE_NEXT_UI,
 )
