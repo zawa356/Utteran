@@ -276,6 +276,20 @@ def _proc_table() -> list[_ProcStat]:
     return table
 
 
+def _last_pid() -> int:
+    """The PID most recently allocated in this PID namespace (``/proc/loadavg``).
+
+    Every ``fork``/``clone`` allocates a PID here, also for a child created in a nested
+    PID namespace. An unchanged value before and after a ``/proc`` scan means no process
+    was created during the scan. OSError if it cannot be read.
+    """
+    fields = Path("/proc/loadavg").read_text(encoding="ascii").split()
+    try:
+        return int(fields[4])
+    except (IndexError, ValueError):
+        raise OSError("unparseable /proc/loadavg") from None
+
+
 def _proc_hides_processes() -> bool:
     """``hidepid=2|invisible|4|ptraceable`` hides other users' processes: no full view."""
     for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
@@ -331,12 +345,24 @@ def end_posix_session(leader: int, *, timeout: float = 5.0) -> bool:
     The boundary exists before the child runs any code: there is no registration step a
     descendant could race.
 
+    A ``/proc`` scan is not an atomic snapshot: a member can fork a child that lands
+    behind the scan position and then exit before its own entry is read, so one scan
+    can miss a live member. A session only grows by fork (no process can join an
+    existing session), and every fork allocates a PID. So an empty scan counts only if
+    the namespace's last allocated PID is the same before and after it: then no process
+    was created during the scan, and every process alive at its end was alive for the
+    whole scan and was listed. Any PID allocation anywhere (a busy host, a thread)
+    forces a rescan; one that never settles before the timeout gives no proof.
+
     A live process outside the session whose parent chain reaches a member (a
     ``setsid()`` escape while its parent lives) is stopped too and makes the result
-    unproven. Returns ``True`` only when a full scan shows no live member and no escape
-    was seen. Everything else is ``False`` (no proof), including non-Linux POSIX, no
-    pidfd, an unreadable or hiding ``/proc``, a member that may not be signalled, the
-    caller's own session, and the timeout. Zombies are exited processes, not members.
+    unproven. Returns ``True`` only when a quiescent full scan shows no live member and
+    no escape was seen. Everything else is ``False`` (no proof), including non-Linux
+    POSIX, no pidfd, an unreadable or hiding ``/proc``, a member that may not be
+    signalled, the caller's own session, and the timeout. Zombies are exited processes,
+    not members. This is a best-effort sweep, not containment: a process that called
+    ``setsid()`` after its parent died is invisible to it (see
+    docs/architecture/backend/d1b-supervision-integration.md).
     """
     if sys.platform != "linux":
         return False
@@ -351,7 +377,9 @@ def end_posix_session(leader: int, *, timeout: float = 5.0) -> bool:
     deadline = time.monotonic() + timeout
     while True:
         try:
+            before = _last_pid()
             table = _proc_table()
+            quiescent = _last_pid() == before
         except OSError:
             return False  # e.g. hidepid=1: no proof
         live = {item.pid: item for item in table if item.state not in "ZX"}
@@ -366,7 +394,7 @@ def end_posix_session(leader: int, *, timeout: float = 5.0) -> bool:
                     escaped = True
                     targets[child.pid] = child
                     frontier.append(child.pid)
-        if not targets:
+        if not targets and quiescent:
             return not escaped
         if os.getpid() in targets or not all(_kill_observed(item) for item in targets.values()):
             return False

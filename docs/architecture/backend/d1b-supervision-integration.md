@@ -29,7 +29,14 @@ native推論でGILを握ったまま戻らないと、子の制御threadがreque
   3. 各対象を `pidfd_open` で固定し、`/proc/<pid>/stat` を読み直して開始時刻（starttime）が観測時と同じときだけ
      `pidfd_send_signal(SIGKILL)` する。開始時刻が違えば観測したprocessは既に消えており、PIDの新しい持ち主には
      触れない（PID再利用での誤停止を防ぐ）。生存中はPIDが再利用されないので、一致は同一processを意味する。
-  4. 生存memberも脱出子孫もいない走査が得られたら True。期限内に得られなければ False。
+  4. 生存memberも脱出子孫もいない走査が得られ、**かつその走査が静止していた**ときだけ True。期限内に得られなければ False。
+     `/proc` の走査は原子的なsnapshotではない。memberが走査位置より後ろ（PIDの折返し等）に子をforkし、自分の項目が
+     読まれる前に終了すると、1回の走査が生存memberを見落とす。sessionはforkでしか増えず（既存sessionへの参加は不可）、
+     forkは必ずPIDを割り当てるため、走査の前後で名前空間の「最後に割り当てたPID」（`/proc/loadavg` 第5欄、入れ子の
+     PID名前空間でのforkも親名前空間でPIDを割り当てる）が同じなら、走査中に新しいprocessは作られておらず、走査終了時に
+     生きているprocessは走査中ずっと生きていて列挙されている。値が変わった走査は空でも証明に使わず再走査する。
+     他processのfork・thread生成が続いて静止しない環境では期限まで再走査し False（不確実時は拒否）。`/proc/loadavg`
+     が読めなければ False。pidfdは「観測したPIDを安全に止める」ためのもので、未観測memberの不在証明ではない。
 - **sidは偽装できない**: Linuxはsession ID（=struct pid）をmemberが1つでも生きている（zombie含む）間は解放しない。
   「生存memberなし」はPID再利用で偽れない。自己申告（PID/PGIDの申告、PIDファイル、`kill(pid,0)`、子threadの生存）は
   一切使わない。
@@ -89,6 +96,8 @@ request payloadは出さない。
 | Linux ≥5.3、`/proc` が読める、`hidepid` が 0/1 以外でない、pidfdあり | **成立**（実process試験 PASS、§6）。`hidepid=1` は読取り拒否→False、`hidepid=2/invisible` は検出してFalse |
 | Linux: `setsid()` した子孫で、走査時に親がまだ生きている | 検出して停止、ただし**False（fail closed）** |
 | Linux: `setsid()` した子孫で、走査前に親が終了済み | **検出不能（残る抜け道）**。stage runnerと既知のnative推論libは `setsid` しない。完全に閉じるには cgroup v2（委譲された書込み可能cgroup、`cgroup.kill`・`populated=0`）が必要。CI/コンテナで委譲がないため本PRでは未実装 |
+| Linux: 走査中にmemberがforkして親が終了（非原子的走査の見落とし） | 走査前後の最後のPIDが変わるので、その空走査は証明に使わず再走査で子を発見・停止（回帰試験あり）。走査中に `pid_max` 個ちょうどPIDが割り当たって値が一周して戻る場合のみ理論上見落としうる |
+| Linux: 走査が静止しない（他processのfork/thread生成が続く）/ `/proc/loadavg` 読取り不可 | False（fail closed、試験あり） |
 | Linux: memberへのsignalが拒否（setuid等）/ 停止証明timeout / 自sessionの指定 / leader≤1 | False（fail closed、試験あり） |
 | macOS・その他POSIX | `/proc` もsession列挙の可搬手段もないため **常にFalse**。gate維持。runnerなし → NOT_RUN |
 | Windows（nested Job Object） | 既存方式で成立する設計。workerのTerminateProcess後に外側Jobが空を証明、venv redirector配下の実interpreterと孫が外側Jobのmember、breakaway要求の子もstage Jobに残る → **Windows CIでのみ試験**（ローカルNOT_RUN、結果はPR本文） |
@@ -98,8 +107,10 @@ request payloadは出さない。
 - **IPCでのPID/PGID申告・ack付き登録**: 自己申告で証拠にならず、登録前の逃げ窓とPID再利用を新たに作る。wire変更も要る。
 - **外側所有者がstageを代理起動（spawn broker）**: pipeのfd受渡し（SCM_RIGHTS）やGUI側の起動責務が増え、B3契約の変更が大きい。
   session境界で同じ「外側が起動前から境界を持つ」性質が既存の起動だけで得られる。
-- **cgroup v2**: Linuxで最も強い（`setsid` 脱出も含めて閉じる）。委譲が環境依存（systemd user session等）で、CI/コンテナで
-  使えない。将来の上乗せ候補（利用可能時だけ追加証拠にする、不可ならsession方式で抜け道を記録）。
+- **cgroup v2**: Linuxで最も強い（`setsid` 脱出も走査の競合も閉じる。`cgroup.events` の `populated=0` は原子的な空証明）。
+  委譲が環境依存（systemd user session等）で、CI/コンテナで使えない。真の停止証明として扱うなら本命。将来の上乗せ候補
+  （利用可能時だけ追加証拠にする、不可ならsession方式で抜け道を記録）。session方式は「封じ込め」ではなく最善努力の掃引＋
+  不確実時拒否である。
 - **PR_SET_PDEATHSIG**: 直接の子のみ、親「thread」の終了で発火（Pythonの非main threadからPopenすると誤発火）、孫は対象外、証拠にならない。
 - **GUIプロセスを subreaper に**: GUI全体の孤児を引き取るためreaperが必要になり、他の子の待機と干渉する。最小ではない。
 
@@ -118,6 +129,8 @@ request payloadは出さない。
 | workerを起動から0.0/0.3/1.0秒後に強制終了（stageの起動前後を含む任意の時点）→ session空を証明 | 実process | PASS |
 | group移動した孤児（親終了済み、第3のgroup）をsessionで回収 | 実process | PASS |
 | `setsid` 脱出（親生存）→ 脱出子孫も停止、結果はFalse | 実process | PASS |
+| 走査中にmemberがforkして終了（走査に孫が現れない競合をhookで同期再現）→ その空走査はTrueにせず、再走査で孫を停止してからTrue。修正前の実装では孫が生存したままTrue（試験が失敗することを確認） | 実process + 走査hook | PASS |
+| 最後のPIDが静止しない / 読めない → 生存memberがいなくてもFalse | mock注入 | PASS |
 | signal拒否 / `/proc` 読取り拒否 / hidepid / 停止しない / 非Linux → False、対象は停止されない | mock注入 + 実process | PASS |
 | 自session・leader≤1を拒否、PID再利用（starttime不一致）では signal しない | 実process | PASS |
 | `WorkerClient` 既定（off）: 別groupのsession memberは残る＝従来どおり（だからgate維持）。on: 停止、unconfirmedなし | 実process | PASS |
@@ -132,7 +145,7 @@ request payloadは出さない。
 1. A/Bのfactoryを子側で接続し、`runner.resolve_backend` の固定表に実adapterを追加（統合タスク）。
 2. `worker_client` が POSIX で `prove_session=True` を常に使い、Falseを recovery_required として扱う（本PRの経路）。
    macOS等で証明手段がない場合は、そのOSではstage-process経路を使わない（gate維持）。
-3. Linuxの残る抜け道（親終了済みの `setsid` 脱出）を許容するか、cgroup v2を必須にするかを決める。
+3. Linuxの残る抜け道（親終了済みの `setsid` 脱出）と、静止しない環境で証明できない（False）ことを許容するか、cgroup v2を必須にするかを決める。
 4. Windowsは外側Job Oの空証明が既に `worker_client` にある（`supervisor_job_exit`）。Windows CIの本試験PASSを確認する。
 5. B3 progressへの写像、diagnosticsのstage outcome記録、stage別venvの起動（`StageRuntime.interpreter`）を統合で決める。
 6. 以上の後に `run_stage` の `UTTERAN_PROFILE` 拒否を外し、B3 worker内から実stageを1つずつ起動する受入試験を通す。

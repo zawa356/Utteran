@@ -426,6 +426,108 @@ def test_session_sweep_covers_moved_orphans_and_refuses_escapes(tmp_path: Path, 
     unrelated.wait(timeout=10)
 
 
+_FORK_RACE = """
+import os, subprocess, sys, time
+from pathlib import Path
+
+root, role = Path(sys.argv[1]), sys.argv[2]
+if role == "leader":
+    subprocess.Popen([sys.executable, sys.argv[0], str(root), "member"])
+    while not (root / "member.pid").exists():
+        time.sleep(0.01)
+    os._exit(0)  # the leader is gone; the session lives on in its member
+# The member waits for the trigger, then forks a grandchild and exits at once: the
+# grandchild is the only live member, created while the sweep is scanning.
+(root / "member.pid").write_text(str(os.getpid()))
+while not (root / "go").exists():
+    time.sleep(0.01)
+late = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+(root / "late.pid").write_text(str(late.pid))
+os._exit(0)
+"""
+
+
+@LINUX
+def test_a_member_forked_during_the_scan_is_never_missed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regression for a non-atomic /proc scan: the member forks a child that the scan
+    cannot have listed, then exits before its own entry would be read. That scan sees
+    no live member; it must not count as proof."""
+    script = tmp_path / "race.py"
+    script.write_text(_FORK_RACE, encoding="utf-8")
+    real_table = processes._proc_table
+    raced: list[int] = []
+    pinned: list[Watched] = []
+
+    def racing_table() -> list[Any]:
+        table = real_table()
+        if raced:
+            return table
+        member = int((tmp_path / "member.pid").read_text())
+        (tmp_path / "go").write_text("1")  # fork + exit, behind the scan position
+        deadline = time.monotonic() + 30
+        while not (tmp_path / "late.pid").exists() or _stat_or_none(member) not in {None, "Z"}:
+            assert time.monotonic() < deadline, "the member never forked and exited"
+            time.sleep(0.01)
+        late = Watched(int((tmp_path / "late.pid").read_text()))
+        pinned.append(late)
+        raced.append(late.pid)
+        # As if the member's entry was read after it exited; the grandchild was
+        # created after the scan passed its PID position.
+        return [item for item in table if item.pid != member]
+
+    with _reaper() as watched:
+        leader = subprocess.Popen(
+            [sys.executable, str(script), str(tmp_path), "leader"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        leader.wait(timeout=30)
+        member_pid = int((tmp_path / "member.pid").read_text())
+        member = Watched(member_pid)
+        watched.append(member)
+        assert _stat(member_pid)[3] == leader.pid
+        monkeypatch.setattr(processes, "_proc_table", racing_table)
+        proved = processes.end_posix_session(leader.pid, timeout=10.0)
+        monkeypatch.undo()
+        watched.extend(pinned)
+        assert raced, "the race was not exercised"
+        # The racing scan saw nothing; only a later quiescent scan may give proof, and
+        # that scan finds and stops the grandchild.
+        assert proved
+        assert _gone(pinned, 5.0)
+        assert _live_session_members(leader.pid) == []
+
+
+@LINUX
+@pytest.mark.parametrize("fault", ["never_quiescent", "last_pid_unreadable"])
+def test_an_unsettled_or_unreadable_pid_counter_gives_no_proof(
+    monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    gone = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    gone.wait(timeout=30)  # its session has no live member at all
+    if fault == "never_quiescent":
+        counter = iter(range(10**9))
+        monkeypatch.setattr(processes, "_last_pid", lambda: next(counter))
+    else:
+
+        def unreadable() -> int:
+            raise OSError("synthetic")
+
+        monkeypatch.setattr(processes, "_last_pid", unreadable)
+    assert not processes.end_posix_session(gone.pid, timeout=0.5)
+
+
+def _stat_or_none(pid: int) -> str | None:
+    try:
+        return _stat(pid)[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
 # --- fail closed (Linux unit level) ------------------------------------------------
 
 
