@@ -306,7 +306,11 @@ def backslash_zip(root: Path, change: str | None = None) -> None:
         for info, data in members:
             if info.filename.replace("\\", "/") == change:
                 data += b"changed"
-            handle.writestr(info.filename.replace("/", "\\"), data)
+            entry = zipfile.ZipInfo(info.filename, info.date_time)
+            # ZipInfo turns "\\" into "/" on Windows, so set the stored name afterwards.
+            entry.filename = entry.orig_filename = info.filename.replace("/", "\\")
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            handle.writestr(entry, data)
     sidecar(archive)
 
 
