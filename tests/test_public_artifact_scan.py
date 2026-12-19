@@ -342,7 +342,7 @@ def _raw_zip(entries: list[dict[str, Any]]) -> bytes:
 
     Each entry: name, content, method (0 stored / 8 deflate), and optionally region
     (the stored bytes, default derived from content), gap_after, local_extra,
-    central_extra.
+    central_extra, file_size (declared size; the CRC covers only that many bytes).
     """
     body = bytearray()
     central = bytearray()
@@ -353,7 +353,8 @@ def _raw_zip(entries: list[dict[str, Any]]) -> bytes:
         region = entry.get("region", content if method == 0 else _deflate(content))
         local_extra = entry.get("local_extra", b"")
         central_extra = entry.get("central_extra", b"")
-        crc = zlib.crc32(content)
+        declared = entry.get("file_size", len(content))
+        crc = zlib.crc32(content[:declared])
         offset = len(body)
         body += struct.pack(
             "<4sHHHHHIIIHH",
@@ -365,7 +366,7 @@ def _raw_zip(entries: list[dict[str, Any]]) -> bytes:
             0,
             crc,
             len(region),
-            len(content),
+            declared,
             len(name),
             len(local_extra),
         )
@@ -381,7 +382,7 @@ def _raw_zip(entries: list[dict[str, Any]]) -> bytes:
             0,
             crc,
             len(region),
-            len(content),
+            declared,
             len(name),
             len(central_extra),
             0,
@@ -445,6 +446,96 @@ def test_zip_bytes_outside_member_content_are_scanned(
         [_write(tmp_path, "clean-raw.zip", _raw_zip([{"name": "a.txt", "content": b"ok"}]))]
     )
     assert clean["verdict"] == "clean" and clean["inputs"][0]["status"] == "complete"
+
+
+def test_zip_directory_names_with_data_and_size_mismatch_block(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Re-review P1: a name ending in "/" can carry data, and a member can hold more
+    bytes than its declared size; neither may stay unread."""
+    secret = TOKEN.encode()
+    cases = {
+        "dir-stored": (
+            [{"name": "notes/", "content": b"x " + secret}],
+            {"directory-entry-with-data", "hugging-face-token"},
+        ),
+        "dir-deflate": (
+            [{"name": "notes/", "content": b"x " + secret, "method": 8}],
+            {"directory-entry-with-data", "hugging-face-token"},
+        ),
+        "excess-stored": (
+            [{"name": "a.txt", "content": b"ok" + secret, "file_size": 2}],
+            {"declared-size-mismatch", "hugging-face-token"},
+        ),
+        "excess-deflate": (
+            [{"name": "a.txt", "content": b"ok" + secret, "method": 8, "file_size": 2}],
+            {"declared-size-mismatch", "hugging-face-token"},
+        ),
+    }
+    for label, (entries, expected) in cases.items():
+        artifact = _write(tmp_path, f"{label}.zip", _raw_zip(entries))
+        with zipfile.ZipFile(artifact) as archive:  # zipfile itself reads it without error
+            info = archive.infolist()[0]
+            assert archive.read(info) == entries[0]["content"][: info.file_size]
+        report_path = tmp_path / f"{label}.json"
+        code, output = _run(
+            ["--input", str(artifact), "--report", str(report_path), "--fail-on-findings"],
+            capsys,
+        )
+        report_text = report_path.read_text(encoding="utf-8")
+        report = json.loads(report_text)
+        assert code == PAS.EXIT_BLOCKING, label
+        assert expected <= _detectors(report, "blocking"), label
+        _assert_value_free(output + report_text, "notes")
+
+    empty_dir = _raw_zip([{"name": "notes/", "content": b""}, {"name": "a.txt", "content": b"ok"}])
+    clean = PAS.scan_inputs([_write(tmp_path, "empty-dir.zip", empty_dir)])
+    assert clean["verdict"] == "clean" and clean["inputs"][0]["status"] == "complete"
+
+
+def test_skipped_members_are_not_decompressed_again_and_rereads_are_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-review P2: the layout check must not re-decompress members skipped for a limit,
+    and its decompression obeys an output cap and the deadline."""
+    members = [("zeros.bin", bytes(200_000)), ("a.txt", b"ok" * 100)]
+    artifact = _write(tmp_path, "skip.zip", _zip_bytes(members))
+    calls: list[int] = []
+    original = PAS._stream_leftover
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(PAS, "_stream_leftover", counting)
+    report = PAS.scan_inputs([artifact], limits=PAS.Limits(ratio_min_bytes=1000, max_ratio=10))
+    assert report["verdict"] == "incomplete"
+    assert "compression_ratio_limit" in report["inputs"][0]["unknown"]
+    assert len(calls) == 1  # only the member that was actually read
+
+    region = _deflate(bytes(200_000))
+    capped = PAS._stream_leftover(
+        io.BytesIO(region),
+        0,
+        len(region),
+        "deflate",
+        multi=False,
+        limit=1 << 30,
+        deadline=float("inf"),
+        max_output=1000,
+    )
+    expired = PAS._stream_leftover(
+        io.BytesIO(region),
+        0,
+        len(region),
+        "deflate",
+        multi=False,
+        limit=1 << 30,
+        deadline=0.0,
+        max_output=1 << 30,
+    )
+    assert capped[1] == "too_large"
+    assert expired[1] == "time_limit"
 
 
 def test_zip_member_with_unprovable_layout_is_incomplete(tmp_path: Path) -> None:

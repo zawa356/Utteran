@@ -590,16 +590,19 @@ def _stream_leftover(
     *,
     multi: bool,
     limit: int,
+    deadline: float,
+    max_output: int,
     output: _Output | None = None,
 ) -> tuple[bytes, str]:
     """Raw bytes after the end of a compressed stream within a region.
 
     ``zipfile``/``tarfile`` stop at the end of the compressed stream and never read
     what follows inside the member or after the stream. Returns (leftover, status):
-    ``ok``, ``truncated`` (the stream never ended) or ``too_large`` (more than ``limit``
-    leftover or kept bytes). With ``multi``, concatenated members of the same format
-    (one stream to tarfile) are decoded in turn. ``output`` receives the decompressed
-    bytes (kept only from its ``keep_from`` offset).
+    ``ok``, ``truncated`` (the stream never ended), ``too_large`` (more than ``limit``
+    leftover or kept bytes, or more than ``max_output`` decompressed bytes) or
+    ``time_limit`` (past ``deadline``, a ``time.monotonic()`` value). With ``multi``,
+    concatenated members of the same format (one stream to tarfile) are decoded in turn.
+    ``output`` receives the decompressed bytes (kept only from its ``keep_from`` offset).
     """
     magic = dict(zip(("gzip", "bzip2", "xz"), _COMPRESSED_TAR_MAGIC, strict=True)).get(kind)
     sink = output or _Output()
@@ -608,6 +611,10 @@ def _stream_leftover(
     decompressor = _new_decompressor(kind)
     leftover = b""
     while True:
+        if time.monotonic() > deadline:
+            return b"", "time_limit"
+        if sink.position > max_output:
+            return b"", "too_large"
         want = _CHUNK if remaining is None else min(_CHUNK, remaining)
         chunk = stream.read(want) if want > 0 else b""
         if remaining is not None:
@@ -636,14 +643,21 @@ def _stream_leftover(
             return b"", "too_large"
 
 
-def _scan_region(state: _InputState, stream: IO[bytes], start: int, end: int, entry: str) -> None:
+def _scan_region(
+    state: _InputState,
+    stream: IO[bytes],
+    start: int,
+    end: int,
+    entry: str,
+    where: str = "archive-gap",
+) -> None:
     """Raw-scan bytes that belong to no member (gaps), within the read limits."""
     if end <= start:
         return
     stream.seek(start)
     data = state.read(stream, end - start, entry, exact=True)
     if data is not None and data.strip(b"\0"):
-        _scan_raw(state, data, entry, "archive-gap")
+        _scan_raw(state, data, entry, where)
 
 
 def _zip_data_end(stream: IO[bytes], info: zipfile.ZipInfo, data_end: int, start_dir: int) -> int:
@@ -660,6 +674,54 @@ def _zip_data_end(stream: IO[bytes], info: zipfile.ZipInfo, data_end: int, start
     return -1
 
 
+def _check_zip_member_extent(
+    state: _InputState, stream: IO[bytes], info: zipfile.ZipInfo, data_start: int, entry: str
+) -> None:
+    """Bytes inside a member's region that ``zipfile`` did not return: after the end of
+    its compressed stream, or past its declared size (stored or decompressed)."""
+    if info.compress_type == zipfile.ZIP_STORED:
+        if info.compress_size != info.file_size:
+            state.add(entry, "name", "archive-structure", "declared-size-mismatch", BLOCKING)
+            excess_start = data_start + info.file_size
+            excess_end = data_start + info.compress_size
+            _scan_region(state, stream, excess_start, excess_end, entry, "member-excess-data")
+        return
+    if info.compress_type not in {zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2}:
+        state.mark_unknown("archive_layout_unverified", entry)
+        return
+    kind = "deflate" if info.compress_type == zipfile.ZIP_DEFLATED else "bzip2"
+    output = _Output(keep_from=info.file_size)
+    try:
+        leftover, status = _stream_leftover(
+            stream,
+            data_start,
+            info.compress_size,
+            kind,
+            multi=False,
+            limit=state.limits.max_entry_bytes,
+            deadline=state.deadline,
+            max_output=state.limits.max_entry_bytes,
+            output=output,
+        )
+    except (zlib.error, OSError, EOFError, ValueError):
+        leftover, status = b"", "truncated"
+    if status == "time_limit":
+        state.mark_unknown("time_limit", entry)
+        return
+    if status == "too_large":
+        state.mark_unknown("decompression_limit", entry)
+        return
+    if status != "ok":
+        state.mark_unknown("archive_layout_unverified", entry)
+        return
+    if output.position != info.file_size:
+        state.add(entry, "name", "archive-structure", "declared-size-mismatch", BLOCKING)
+        if output.kept:
+            _scan_raw(state, bytes(output.kept), entry, "member-excess-data")
+    if leftover:
+        _scan_raw(state, leftover, entry, "member-trailing-data")
+
+
 def _scan_zip_layout(
     state: _InputState,
     stream: IO[bytes],
@@ -667,12 +729,17 @@ def _scan_zip_layout(
     container: str,
     prefix: str,
     end_record: int,
+    content_read: set[int],
 ) -> None:
     """Scan every byte of the ZIP that the member reads do not cover.
 
     Local-header extra fields, bytes after a member's compressed stream, gaps between
     members, and records between the central directory and its end record. Anything
-    whose position cannot be proven makes the archive incomplete.
+    whose position cannot be proven makes the archive incomplete. A member whose
+    decompressed length differs from its declared size blocks, and the bytes past the
+    declared size are scanned. Members that were skipped for a limit or error
+    (``content_read`` holds the indexes that were read) are not decompressed again:
+    they are already reported as unread.
     """
     start_dir = archive.start_dir
     spans: list[tuple[int, int]] = []
@@ -690,27 +757,8 @@ def _scan_zip_layout(
             _scan_raw(state, local_extra, entry, "local-extra")
         data_start = info.header_offset + 30 + name_length + extra_length
         data_end = data_start + info.compress_size
-        if info.compress_type in {zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2} and not (
-            info.flag_bits & 0x1
-        ):
-            kind = "deflate" if info.compress_type == zipfile.ZIP_DEFLATED else "bzip2"
-            try:
-                leftover, status = _stream_leftover(
-                    stream,
-                    data_start,
-                    info.compress_size,
-                    kind,
-                    multi=False,
-                    limit=state.limits.max_entry_bytes,
-                )
-            except (zlib.error, OSError, EOFError, ValueError):
-                leftover, status = b"", "truncated"
-            if status != "ok":
-                state.mark_unknown("archive_layout_unverified", entry)
-            elif leftover:
-                _scan_raw(state, leftover, entry, "member-trailing-data")
-        elif info.compress_type != zipfile.ZIP_STORED and info.compress_size:
-            state.mark_unknown("archive_layout_unverified", entry)
+        if index in content_read:
+            _check_zip_member_extent(state, stream, info, data_start, entry)
         end = _zip_data_end(stream, info, data_end, start_dir)
         if end < 0:
             state.mark_unknown("archive_layout_unverified", entry)
@@ -756,6 +804,7 @@ def _scan_zip(state: _InputState, stream: IO[bytes], *, prefix: str, depth: int)
         if archive.comment:
             _scan_text(state, archive.comment, container, "archive-comment")
         names = _NameTracker(state)
+        content_read: set[int] = set()
         for index, info in enumerate(archive.infolist(), start=1):
             entry = f"{prefix}e{index}"
             if not state.admit_entry(entry):
@@ -767,8 +816,11 @@ def _scan_zip(state: _InputState, stream: IO[bytes], *, prefix: str, depth: int)
                 _scan_raw(state, info.extra, entry, "central-extra")
             mode = (info.external_attr >> 16) & 0o170000
             if info.is_dir():
-                _scan_name(state, info.filename, entry, None)
-                continue
+                if not (info.file_size or info.compress_size):
+                    _scan_name(state, info.filename, entry, None)
+                    continue
+                # A name ending in "/" can still carry data: read it like a file.
+                state.add(entry, "name", "archive-structure", "directory-entry-with-data", BLOCKING)
             if info.flag_bits & 0x1:
                 _scan_name(state, info.filename, entry, None)
                 state.add(entry, "name", "archive-structure", "encrypted-entry", REVIEW)
@@ -794,6 +846,7 @@ def _scan_zip(state: _InputState, stream: IO[bytes], *, prefix: str, depth: int)
             if data is None:
                 _scan_name(state, info.filename, entry, None)
                 continue
+            content_read.add(index)
             if mode == stat.S_IFLNK:
                 _scan_name(state, info.filename, entry, None)
                 state.add(entry, "name", "archive-structure", "link-entry", REVIEW)
@@ -804,7 +857,7 @@ def _scan_zip(state: _InputState, stream: IO[bytes], *, prefix: str, depth: int)
             state.mark_unknown("archive_layout_unverified", container)
             return
         try:
-            _scan_zip_layout(state, stream, archive, container, prefix, end_record)
+            _scan_zip_layout(state, stream, archive, container, prefix, end_record, content_read)
         except (OSError, ValueError, struct.error):
             state.mark_unknown("archive_layout_unverified", container)
 
@@ -893,6 +946,9 @@ def _scan_tar_layout(
     """
     cursor = 0
     for offset, offset_data, stored in layout:
+        if time.monotonic() > state.deadline:
+            state.mark_unknown("time_limit", entry)
+            return None
         if offset < cursor or offset_data < offset:
             state.mark_unknown("tar_layout_unverified", entry)
             return None
@@ -930,12 +986,23 @@ def _scan_compressed_tail(state: _InputState, stream: IO[bytes], entry: str, cur
     output = _Output(keep_from=cursor)
     try:
         leftover, status = _stream_leftover(
-            stream, 0, None, kind, multi=True, limit=state.limits.max_entry_bytes, output=output
+            stream,
+            0,
+            None,
+            kind,
+            multi=True,
+            limit=state.limits.max_entry_bytes,
+            deadline=state.deadline,
+            max_output=state.limits.max_total_bytes,
+            output=output,
         )
     except (zlib.error, OSError, EOFError, ValueError, LZMAError):
         leftover, status = b"", "truncated"
+    if status == "time_limit":
+        state.mark_unknown("time_limit", entry)
+        return
     if status == "too_large":
-        state.mark_unknown("entry_too_large", entry)
+        state.mark_unknown("decompression_limit", entry)
         return
     if status != "ok":
         state.mark_unknown("archive_malformed", entry)
