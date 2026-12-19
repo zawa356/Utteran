@@ -233,9 +233,18 @@ def _code_strings(code: object, out: list[str]) -> None:
             _code_strings(constant, out)
 
 
-def _values_in(source: Path, values: list[bytes]) -> bool:
-    """Every value occurs in the source text, or in a string constant of the source compiled
-    without running it (escaped literals such as ``"C:\\Users\\..."`` compile to the value)."""
+def _values_in(
+    source: Path, values: list[bytes], scanner: ModuleType | None = None, detector: str = ""
+) -> bool:
+    """Every value occurs in the source text, or comes from a string constant of the source
+    compiled without running it.
+
+    Escaped literals (``"C:\\\\Users\\\\..."``) compile to the value. In a byte-compiled
+    file a path match may run past the end of its string into the following marshal bytes
+    (the pattern stops only at whitespace, quotes, colons and separators); such a value is
+    explained when the same pattern matches a compiled constant up to that constant's end
+    and the value starts with that match, so the whole user/account part is upstream text.
+    """
     try:
         text = source.read_bytes()
     except OSError:
@@ -249,9 +258,23 @@ def _values_in(source: Path, values: list[bytes]) -> bool:
         return False
     strings: list[str] = []
     _code_strings(code, strings)
-    return all(
-        any(value.decode("utf-8", "replace") in item for item in strings) for value in missing
-    )
+    ending: list[bytes] = []
+    if scanner is not None and detector:
+        patterns = [p for p in scanner.SCAN.PATTERNS if p.name == detector]
+        for item in strings:
+            encoded = item.encode("utf-8", "surrogateescape")
+            for pattern in patterns:
+                ending += [
+                    m.group(0) for m in pattern.regex.finditer(encoded) if m.end() == len(encoded)
+                ]
+    for value in missing:
+        decoded = value.decode("utf-8", "replace")
+        if any(decoded in item for item in strings):
+            continue
+        if any(prefix and value.startswith(prefix) for prefix in ending):
+            continue
+        return False
+    return True
 
 
 def _pyinstaller_archive_start(data: bytes) -> int | None:
@@ -307,7 +330,6 @@ def attribute_file(
     if not hits:
         return counts
     bucket = "unexplained"
-    values = [value for _detector, value, _view in hits]
     if kind == "raw-exe" or (kind == "staging" and name and name.endswith("utteran-gui.exe")):
         if _offsets_after(data, [(v, w) for _d, v, w in hits], _pyinstaller_archive_start(data)):
             bucket = "compressed-pyinstaller-archive"
@@ -320,7 +342,11 @@ def attribute_file(
         if match:
             # Public top-level module name only, so a reviewer can find the upstream file.
             bucket = _label("unexplained", match.group("module").split(".")[0])
-        if source is not None and not ctx._own(source) and _values_in(source, values):
+        if (
+            source is not None
+            and not ctx._own(source)
+            and all(_values_in(source, [v], ctx.scanner, d) for d, v, _w in hits)
+        ):
             bucket = ctx._top(source)
         elif source is not None and ctx._own(source):
             bucket = "own-code"
