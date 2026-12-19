@@ -32,7 +32,9 @@ uv run pytest tests/test_research_d2_parallel.py
 4. **失敗・取消（fail closed）**: stageごとにcancel tokenを持つ。job取消、またはいずれかのstageが検証済み結果以外で
    終わったら、他の全stageにcancelを送り、すべての `run_stage` が戻るまで待つ。threadの中断をprocess停止とみなさない。
    - `run_stage` 自身がstage treeの停止を証明する（D1-Aの既存証明を尊重）。`ChildExitUnconfirmedError` は `exit_unconfirmed`。
-   - 上限時間（stage timeout＋取消猶予＋終了猶予×3＋余裕）内に戻らない呼出も `exit_unconfirmed`（daemon threadとして放棄し、成功にしない）。
+   - 上限時間（stage timeout＋取消猶予＋終了猶予×3＋余裕）内に戻らない呼出は、全stageにcancelを送ったうえで監督側が
+     `exit_unconfirmed` に封印する（daemon threadとして放棄）。stageの記録は1回だけ封印され（stage threadの完了時か監督の期限時の先着）、
+     封印後に `run_stage` が正常に戻っても結果は破棄される。期限後に遅延threadを解放する決定的な回帰試験あり（#142 レビューP1）。
    - 全呼出の終了後、stage work rootに生存processが残っていれば `exit_unconfirmed`（Linux `/proc`。他OSはlauncherの証明に従う）。
    - 片方が完了済みでも他方が失敗・取消・timeoutならmerge/exportしない。合流直前・直後にjob取消を確認する。
    - B3 profile worker内の拒否（`UTTERAN_PROFILE` gate）はそのまま。harnessは回避しない。
@@ -42,7 +44,8 @@ uv run pytest tests/test_research_d2_parallel.py
    renameでcommitし、書込み回数を数える。途中失敗ではcommit rootは変わらない。
 6. **中間結果再利用（研究用のみ）**: `StageCache` は完全成功したstage結果だけを、入力digestとstage設定digest
    （request_id・入力pathを除いたrequest）をkeyにatomic writeする。不一致・破損・検証失敗は再利用せず再実行する。
-   失敗stageは保存しない。製品のjob manifestには書かない。resumeの製品統合は後段。
+   読込時も新しい結果と同じ検証（payload型、backend/model/deviceがrequestと一致）を通す。失敗stageは保存せず、
+   job全体が `exit_unconfirmed` のときは完了済みstageも含め何も保存しない。製品のjob manifestには書かない。resumeの製品統合は後段。
 
 ## 予算判定mock（仕様案のみ）
 
@@ -79,6 +82,6 @@ uv run pytest tests/test_research_d2_parallel.py
 
 - 試験: 逐次/並列一致、stage区間の重なりと別PID・同時生存（Linux）、話者分離無効、入力digest不一致・固定後の入力変更、
   子エラー/不正payload/OOM/完了後の子孫残り/exit 0のみ、片側timeout、片側cancel、job取消（逐次/並列、取消無視の子を含む）、
-  兄弟treeの孫回収、B3 gate拒否継続、停止未確認・戻らない呼出・生存process残り・合流中の取消、キャッシュ再利用条件、commitのatomic性と回数、予算mock。
+  兄弟treeの孫回収、B3 gate拒否継続、停止未確認・戻らない呼出・期限後に戻った遅延結果の破棄・生存process残り・合流中の取消、キャッシュ再利用条件（identity不一致の拒否、停止未確認jobでの保存なし）、commitのatomic性と回数、予算mock。
 - NOT_RUN: 実CUDA/XPU、実ASR/pyannote、GPUメモリ、60分品質、Windows実機（WindowsはCIの標準runnerのみ）、
   POSIX以外での生存process観測。

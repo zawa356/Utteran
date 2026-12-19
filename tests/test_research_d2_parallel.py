@@ -21,7 +21,12 @@ import pytest
 
 from utteran.errors import ChildExitUnconfirmedError
 from utteran.pipeline import _merge_result
-from utteran.stages.contract import DiarizationPayload, StageName, TranscriptionPayload
+from utteran.stages.contract import (
+    DiarizationPayload,
+    StageName,
+    StageRequest,
+    TranscriptionPayload,
+)
 from utteran.types import CancelToken
 
 sys.path.insert(0, str(Path(__file__).parents[1]))  # the research tool is not installed
@@ -162,37 +167,64 @@ def test_fix_input_refuses_unnormalized_audio(tmp_path: Path) -> None:
         fix_input(path)
 
 
-def _payload() -> TranscriptionPayload:
-    return TranscriptionPayload.model_validate(
-        {
-            "backend": "synthetic",
-            "model_id": "synthetic",
-            "device": "cpu",
+def _raw(request: StageRequest, **overrides: object) -> dict[str, object]:
+    """A valid synthetic stage result for ``request`` (process-free tests)."""
+    identity = {"backend": request.backend, "model_id": request.model, "device": request.device}
+    if request.stage == "asr":
+        data: dict[str, object] = {
+            **identity,
             "segments": [{"start": 0.0, "end": 1.0, "text": "合成"}],
             "language": "ja",
             "duration": 1.0,
         }
-    )
+    else:
+        data = {
+            **identity,
+            "turns": [{"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"}],
+            "exclusive_turns": None,
+            "num_speakers": 1,
+        }
+    data.update(overrides)
+    return data
 
 
-def test_cache_reuses_only_matching_input_and_settings(tmp_path: Path) -> None:
+def test_cache_reuses_only_matching_input_and_settings(tmp_path: Path, fixed: FixedInput) -> None:
     cache = StageCache(tmp_path / "cache")
-    cache.store("asr", "a" * 64, "s1", _payload())
-    assert cache.load("asr", "a" * 64, "s1") == _payload()
-    assert cache.load("asr", "b" * 64, "s1") is None  # other input digest
-    assert cache.load("asr", "a" * 64, "s2") is None  # other stage settings
-    assert cache.load("diarization", "a" * 64, "s1") is None
+    request = build_requests(fixed, _settings())["asr"]
+    payload = TranscriptionPayload.model_validate(_raw(request))
+    cache.store(request, payload)
+    assert cache.load(request) == payload
+    assert cache.load(build_requests(fixed, _settings())["asr"]) == payload  # new request ID
+    other_input = dataclasses.replace(fixed, sha256="b" * 64)
+    assert cache.load(build_requests(other_input, _settings())["asr"]) is None
+    other_settings = build_requests(fixed, _settings(word_timestamps=False))["asr"]
+    assert cache.load(other_settings) is None
+    assert cache.load(build_requests(fixed, _settings())["diarization"]) is None
     assert not list((tmp_path / "cache").glob(".*.tmp"))  # atomic write left no temp file
 
 
-def test_cache_ignores_corrupt_or_invalid_records(tmp_path: Path) -> None:
+def test_cache_ignores_corrupt_invalid_or_foreign_records(
+    tmp_path: Path, fixed: FixedInput
+) -> None:
     cache = StageCache(tmp_path / "cache")
+    request = build_requests(fixed, _settings())["asr"]
     path = tmp_path / "cache" / "asr.json"
     path.write_text("{not json", encoding="utf-8")
-    assert cache.load("asr", "a" * 64, "s1") is None
-    record = {"stage": "asr", "input_sha256": "a" * 64, "settings_digest": "s1"}
-    path.write_text(json.dumps({**record, "payload": {"backend": "x"}}), encoding="utf-8")
-    assert cache.load("asr", "a" * 64, "s1") is None
+    assert cache.load(request) is None
+    key = {
+        "stage": "asr",
+        "input_sha256": fixed.sha256,
+        "settings_digest": stage_settings_digest(request),
+    }
+    path.write_text(json.dumps({**key, "payload": {"backend": "x"}}), encoding="utf-8")
+    assert cache.load(request) is None
+    # Matching key, valid shape, but another model/device than the request: not reused.
+    for field_name, value in (("model_id", "synthetic-noisy"), ("device", "cuda:0")):
+        record = {**key, "payload": _raw(request, **{field_name: value})}
+        path.write_text(json.dumps(record), encoding="utf-8")
+        assert cache.load(request) is None
+    path.write_text(json.dumps({**key, "payload": _raw(request)}), encoding="utf-8")
+    assert isinstance(cache.load(request), TranscriptionPayload)
 
 
 def test_commit_is_atomic_and_counted(
@@ -458,9 +490,9 @@ def test_failed_stage_is_not_cached_and_completed_one_is_reused(
     assert second_commit.writes == 1
     # A different input digest never reuses the record.
     other = fix_input(write_synthetic_wav(tmp_path / "other.wav", 3.0))
-    digest = stage_settings_digest(build_requests(fixed, _settings())["diarization"])
-    assert cache.load("diarization", other.sha256, digest) is None
-    assert isinstance(cache.load("diarization", fixed.sha256, digest), DiarizationPayload)
+    assert cache.load(build_requests(other, _settings())["diarization"]) is None
+    reused = cache.load(build_requests(fixed, _settings())["diarization"])
+    assert isinstance(reused, DiarizationPayload)
 
 
 # --- Process-free supervision paths (run_stage replaced) ----------------------------------
@@ -497,6 +529,75 @@ def test_stage_call_that_never_returns_is_unconfirmed(
     assert {r.code for r in outcome.stages.values()} == {"supervisor_timeout"}
     assert outcome.status == "exit_unconfirmed"
     _assert_nothing_committed(outcome, commit)
+
+
+def test_late_result_after_the_deadline_cannot_turn_into_success(
+    tmp_path: Path, fixed: FixedInput, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The stage calls block past the supervisor deadline, then return a valid result.
+    # They are released only after the supervisor sealed them and before the job status
+    # is computed; the late results must be discarded (no success, cache or commit).
+    release = threading.Event()
+    returned = threading.Event()
+    cancelled: list[bool] = []
+    count = 0
+    lock = threading.Lock()
+
+    def late(runtime: object, request: StageRequest, *, cancel: CancelToken) -> object:
+        nonlocal count
+        release.wait(30)
+        cancelled.append(cancel.is_cancelled)
+        with lock:
+            count += 1
+            if count == 2:
+                returned.set()
+        return _raw(request)
+
+    def survivors_hook(roots: object) -> bool:
+        release.set()  # deadline passed: let the abandoned calls finish now
+        assert returned.wait(10)
+        deadline = time.monotonic() + 10
+        while any(t.name.startswith("d2-") and t.is_alive() for t in threading.enumerate()):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        return False
+
+    monkeypatch.setattr(harness, "run_stage", late)
+    monkeypatch.setattr(harness, "stage_survivors", survivors_hook)
+    monkeypatch.setattr(harness, "_SUPERVISOR_MARGIN", 0.2)
+    settings = _settings(timeout_seconds=0.1, cancel_grace_seconds=0.1, exit_grace_seconds=0.1)
+    cache = StageCache(tmp_path / "cache")
+    try:
+        outcome, commit = _run(tmp_path, fixed, "parallel", settings=settings, cache=cache)
+    finally:
+        release.set()
+    assert cancelled == [True, True]  # the deadline cancelled every call first
+    assert {(r.status, r.code) for r in outcome.stages.values()} == {
+        ("exit_unconfirmed", "supervisor_timeout")
+    }
+    assert all(r.payload is None for r in outcome.stages.values())
+    assert outcome.status == "exit_unconfirmed"
+    _assert_nothing_committed(outcome, commit)
+    assert list((tmp_path / "cache").iterdir()) == []
+
+
+def test_unconfirmed_job_caches_nothing(
+    tmp_path: Path, fixed: FixedInput, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def asr_ok_diarization_unconfirmed(
+        runtime: object, request: StageRequest, *, cancel: CancelToken
+    ) -> object:
+        if request.stage == "diarization":
+            raise ChildExitUnconfirmedError("synthetic")
+        return _raw(request)
+
+    monkeypatch.setattr(harness, "run_stage", asr_ok_diarization_unconfirmed)
+    cache = StageCache(tmp_path / "cache")
+    outcome, commit = _run(tmp_path, fixed, "parallel", cache=cache)
+    assert outcome.stages["asr"].status == "completed"
+    assert outcome.status == "exit_unconfirmed"
+    _assert_nothing_committed(outcome, commit)
+    assert list((tmp_path / "cache").iterdir()) == []
 
 
 def test_surviving_stage_process_fails_closed(

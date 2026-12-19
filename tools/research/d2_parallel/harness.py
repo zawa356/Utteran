@@ -17,12 +17,17 @@ Failure handling (fail closed):
   the stage work roots (Linux ``/proc``; elsewhere unknown and the launcher proof stands).
   A survivor, an unconfirmed exit, or a stage call that did not return makes the job
   ``exit_unconfirmed``.
+- Each stage record is sealed exactly once: by its thread when ``run_stage`` returned, or
+  by the supervisor at the deadline (after cancelling every call). A call that returns
+  after the supervisor sealed it is discarded, so a late result can never turn an
+  unconfirmed exit into success. A job that is ``exit_unconfirmed`` caches nothing.
 - Merge/export runs only when every required stage completed with a validated result and
   nothing was cancelled. The merged result is committed atomically (staging directory,
   then one rename), so a failed job leaves the commit root unchanged.
 
 Only the parent owns results: the optional :class:`StageCache` (fully completed stage
-results keyed by input digest and stage settings digest) and :class:`ResultCommit` live in
+results keyed by input digest and stage settings digest, checked again like a fresh
+result on every hit) and :class:`ResultCommit` live in
 parent-chosen research directories, never in a product job manifest.
 """
 
@@ -205,35 +210,30 @@ class StageCache:
     def _path(self, stage: StageName) -> Path:
         return self.root / f"{stage}.json"
 
-    def load(
-        self, stage: StageName, input_sha256: str, settings_digest: str
-    ) -> TranscriptionPayload | DiarizationPayload | None:
+    def load(self, request: StageRequest) -> TranscriptionPayload | DiarizationPayload | None:
+        """The stored result for exactly this request's input and stage settings, checked
+        like a fresh result (payload type and backend/model/device identity)."""
         try:
-            data = json.loads(self._path(stage).read_text(encoding="utf-8"))
+            data = json.loads(self._path(request.stage).read_text(encoding="utf-8"))
             if (data["stage"], data["input_sha256"], data["settings_digest"]) != (
-                stage,
-                input_sha256,
-                settings_digest,
+                request.stage,
+                request.audio_sha256,
+                stage_settings_digest(request),
             ):
                 return None
-            model = TranscriptionPayload if stage == "asr" else DiarizationPayload
-            return model.model_validate(data["payload"])
-        except (OSError, ValueError, KeyError, TypeError, ValidationError):
+            return validate_stage_payload(request, data["payload"])
+        except (OSError, ValueError, KeyError, TypeError, ValidationError, StageProcessError):
             return None
 
     def store(
-        self,
-        stage: StageName,
-        input_sha256: str,
-        settings_digest: str,
-        payload: TranscriptionPayload | DiarizationPayload,
+        self, request: StageRequest, payload: TranscriptionPayload | DiarizationPayload
     ) -> None:
         _atomic_write_json(
-            self._path(stage),
+            self._path(request.stage),
             {
-                "stage": stage,
-                "input_sha256": input_sha256,
-                "settings_digest": settings_digest,
+                "stage": request.stage,
+                "input_sha256": request.audio_sha256,
+                "settings_digest": stage_settings_digest(request),
                 "payload": payload.model_dump(mode="json"),
             },
         )
@@ -378,45 +378,92 @@ class StageRecord:
         return self.finished - self.started
 
 
-def _execute(
-    runtime: StageRuntime,
-    request: StageRequest,
-    token: CancelToken,
-    record: StageRecord,
-    origin: float,
-) -> None:
-    record.started = time.perf_counter() - origin
+def validate_stage_payload(
+    request: StageRequest, raw: object
+) -> TranscriptionPayload | DiarizationPayload:
+    """The stage payload for ``request``, or an error: right type and same identity."""
+    model = TranscriptionPayload if request.stage == "asr" else DiarizationPayload
+    payload = model.model_validate(raw)
+    if (payload.backend, payload.model_id, payload.device) != (
+        request.backend,
+        request.model,
+        request.device,
+    ):
+        raise StageProcessError(WorkerErrorCode.ARTIFACT_INVALID)
+    return payload
+
+
+class _Slot:
+    """One stage call. Its record is written exactly once, under the lock: either by the
+    stage thread when ``run_stage`` returned, or by the supervisor when the call did not
+    return in time. Whoever seals first wins; a late thread can never change the record."""
+
+    def __init__(
+        self, runtime: StageRuntime, request: StageRequest, token: CancelToken, record: StageRecord
+    ) -> None:
+        self.runtime, self.request, self.token, self.record = runtime, request, token, record
+        self._lock = threading.Lock()
+        self._sealed = False
+        self._started: float | None = None
+
+    @property
+    def sealed(self) -> bool:
+        with self._lock:
+            return self._sealed
+
+    def begin(self, now: float) -> None:
+        with self._lock:
+            if not self._sealed:
+                self._started = now
+
+    def publish(
+        self,
+        status: StageStatus,
+        code: str | None,
+        payload: TranscriptionPayload | DiarizationPayload | None,
+        now: float,
+    ) -> bool:
+        with self._lock:
+            if self._sealed:
+                return False  # the supervisor already gave up on this call
+            record = self.record
+            record.status, record.code, record.payload = status, code, payload
+            record.started, record.finished = self._started, now
+            self._sealed = True
+            return True
+
+    def seal_unconfirmed(self, now: float) -> None:
+        self.publish("exit_unconfirmed", "supervisor_timeout", None, now)
+
+
+def _execute(slot: _Slot, origin: float) -> None:
+    slot.begin(time.perf_counter() - origin)
+    request = slot.request
+    status: StageStatus
+    code: str | None = None
+    payload: TranscriptionPayload | DiarizationPayload | None = None
     try:
-        raw = run_stage(runtime, request, cancel=token)
-        model = TranscriptionPayload if request.stage == "asr" else DiarizationPayload
-        payload = model.model_validate(raw)
-        if (payload.backend, payload.model_id, payload.device) != (
-            request.backend,
-            request.model,
-            request.device,
-        ):
-            raise StageProcessError(WorkerErrorCode.ARTIFACT_INVALID)
-        record.payload, record.status = payload, "completed"
+        raw = run_stage(slot.runtime, request, cancel=slot.token)
+        payload, status = validate_stage_payload(request, raw), "completed"
     except ChildExitUnconfirmedError:
-        record.status, record.code = "exit_unconfirmed", "exit_unconfirmed"
+        status, code = "exit_unconfirmed", "exit_unconfirmed"
     except CancelledError:
-        record.status, record.code = "cancelled", "cancelled"
+        status, code = "cancelled", "cancelled"
     except VramExhaustedError:
-        record.status, record.code = "failed", "out_of_memory"
+        status, code = "failed", "out_of_memory"
     except ModelNotFoundError:
-        record.status, record.code = "failed", "model_missing"
+        status, code = "failed", "model_missing"
     except StageProcessError as error:
-        record.status, record.code = "failed", error.code.value
+        status, code = "failed", error.code.value
     except ValidationError:
-        record.status, record.code = "failed", "artifact_invalid"
+        status, code = "failed", "artifact_invalid"
     except Exception:
-        record.status, record.code = "failed", "parent_error"
-    finally:
-        record.finished = time.perf_counter() - origin
+        status, code = "failed", "parent_error"
+    slot.publish(status, code, payload, time.perf_counter() - origin)
 
 
 def _supervise(
-    runs: list[tuple[StageRuntime, StageRequest, CancelToken, StageRecord]],
+    slots: list[_Slot],
     job_cancel: CancelToken | None,
     settings: StageSettings,
     origin: float,
@@ -424,14 +471,14 @@ def _supervise(
     """Start the given stage calls together and wait until every one has returned.
 
     A job cancel or any stage that does not complete cancels all the others. A call that
-    does not return within the bound is ``exit_unconfirmed`` (its thread is abandoned as a
-    daemon; the job is never reported as successful).
+    does not return within the bound is cancelled and sealed ``exit_unconfirmed`` (its
+    thread is abandoned as a daemon and any later result it produces is discarded).
     """
     threads = [
         threading.Thread(
-            target=_execute, args=(*item, origin), daemon=True, name=f"d2-{item[1].stage}"
+            target=_execute, args=(slot, origin), daemon=True, name=f"d2-{slot.request.stage}"
         )
-        for item in runs
+        for slot in slots
     ]
     for thread in threads:
         thread.start()
@@ -443,23 +490,20 @@ def _supervise(
         + _SUPERVISOR_MARGIN
     )
     deadline = time.monotonic() + bound
-    tokens = [item[2] for item in runs]
-    records = [item[3] for item in runs]
-    while any(thread.is_alive() for thread in threads):
+    while not all(slot.sealed for slot in slots):
         stop_all = job_cancel is not None and job_cancel.is_cancelled
-        stop_all |= any(
-            not thread.is_alive() and record.status != "completed"
-            for thread, record in zip(threads, records, strict=True)
-        )
-        if stop_all:
-            for token in tokens:
-                token.cancel()
+        stop_all |= any(slot.sealed and slot.record.status != "completed" for slot in slots)
         if time.monotonic() >= deadline:
+            for slot in slots:
+                slot.token.cancel()
+            now = time.perf_counter() - origin
+            for slot in slots:
+                slot.seal_unconfirmed(now)  # no effect on a call that already returned
             break
+        if stop_all:
+            for slot in slots:
+                slot.token.cancel()
         threads[0].join(timeout=_OBSERVE_INTERVAL)
-    for thread, record in zip(threads, records, strict=True):
-        if thread.is_alive():
-            record.status, record.code = "exit_unconfirmed", "supervisor_timeout"
 
 
 @dataclass
@@ -553,10 +597,9 @@ def run_pair(
     records: dict[StageName, StageRecord] = {stage: StageRecord(stage) for stage in required}
     tokens = {stage: (stage_cancels or {}).get(stage) or CancelToken() for stage in required}
     roots: dict[StageName, Path] = {}
-    pending: list[tuple[StageRuntime, StageRequest, CancelToken, StageRecord]] = []
+    pending: list[_Slot] = []
     for stage in required:
-        digest = stage_settings_digest(requests[stage])
-        reused = None if cache is None else cache.load(stage, fixed.sha256, digest)
+        reused = None if cache is None else cache.load(requests[stage])
         if reused is not None:
             records[stage].payload, records[stage].status = reused, "reused"
             continue
@@ -571,7 +614,7 @@ def run_pair(
             exit_grace_seconds=settings.exit_grace_seconds,
             synthetic=True,
         )
-        pending.append((runtime, requests[stage], tokens[stage], records[stage]))
+        pending.append(_Slot(runtime, requests[stage], tokens[stage], records[stage]))
 
     observer = _Observer(roots, origin)
     observer.start()
@@ -579,22 +622,15 @@ def run_pair(
         if mode == "parallel":
             _supervise(pending, cancel, settings, origin)
         else:
-            for item in pending:
+            for slot in pending:
                 if cancel is not None and cancel.is_cancelled:
                     break
-                _supervise([item], cancel, settings, origin)
-                if item[3].status != "completed":
+                _supervise([slot], cancel, settings, origin)
+                if slot.record.status != "completed":
                     break
     finally:
         observer.stop()
     survivors = stage_survivors(roots) if roots else False
-
-    if cache is not None:
-        for stage in required:
-            record = records[stage]
-            if record.status == "completed" and record.payload is not None:
-                digest = stage_settings_digest(requests[stage])
-                cache.store(stage, fixed.sha256, digest, record.payload)
 
     statuses = {record.status for record in records.values()}
     status: PairStatus
@@ -606,6 +642,14 @@ def run_pair(
         status = "succeeded"
     else:
         status = "failed"
+
+    # Only sealed, completed results, and nothing at all from a job whose stage exit is
+    # unconfirmed (an abandoned call or a surviving process makes every result suspect).
+    if cache is not None and status != "exit_unconfirmed":
+        for stage in required:
+            record = records[stage]
+            if record.status == "completed" and record.payload is not None:
+                cache.store(requests[stage], record.payload)
 
     result: PipelineResult | None = None
     merge_seconds: float | None = None
