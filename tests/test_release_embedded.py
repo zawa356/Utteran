@@ -446,3 +446,21 @@ def test_payload_values_accept_a_fragment_of_an_attributed_value_cut_by_a_chunk(
     unattributed = attribution.PayloadValues(mirror, frozenset(), scanner)
     assert fragment not in unattributed
     assert unattributed.reasons[fragment] == "unattributed-in-file:inside-match:other"
+
+
+def test_values_proven_in_the_exe_are_handed_to_the_installer_literal_check(
+    ctx: attribution.Context, tmp_path: Path
+) -> None:
+    """The installer compiles utteran-gui.exe; LZMA2 stores its incompressible bytes as
+    literal data. A value proven inside the exe's layout explains that copy, nothing else."""
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    (mirror / "utteran-gui.exe").write_bytes(gui_exe(carchive([(b"n.txt", False, _mail())])))
+    explained: set[tuple[bytes, str]] = set()
+    counts, _ = attribution.attribute_tree(
+        ctx, mirror, kind="staging", flavor="installer", explained_out=explained
+    )
+    assert set(counts) == {("email-address", "pyinstaller-stored-entry")}
+    assert explained == {(_mail(), "pyinstaller-stored-entry")}
+    values = attribution.PayloadValues(mirror, frozenset(n for n, _b in explained))
+    assert _mail() in values and _mail("other") not in values

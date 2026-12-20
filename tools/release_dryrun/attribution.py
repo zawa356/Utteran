@@ -467,6 +467,7 @@ def _embedded(
     layout: Layout,
     evidence: dict[str, Any] | None,
     attributed: Container[bytes] = (),
+    explained_out: set[tuple[bytes, str]] | None = None,
 ) -> Counter[tuple[str, str]]:
     """Explain raw exe/installer hits only by the exact embedded layout (#145 review P1)."""
     counts: Counter[tuple[str, str]] = Counter()
@@ -486,6 +487,10 @@ def _embedded(
             # A fixed code for why the payload mirror does not explain it (no value).
             where = [(f"literal-not-attributed:{attributed.reasons.get(needle, '-')}", where[0][1])]
         counts[(detector, bucket)] += 1
+        if explained_out is not None and bucket != "unexplained":
+            # e.g. the exe inside the installer payload: its proven bytes are copied
+            # literally into the installer's LZMA2 data when they do not compress.
+            explained_out.add((needle, bucket))
         if evidence is not None:
             matches = evidence.setdefault("matches", [])
             if len(matches) < MAX_EVIDENCE:
@@ -532,7 +537,7 @@ def attribute_file(
         return counts
     bucket = "unexplained"
     if kind == "raw-exe" or (kind == "staging" and name and name.endswith("utteran-gui.exe")):
-        return _embedded(data, hits, pyinstaller_layout(data), evidence)
+        return _embedded(data, hits, pyinstaller_layout(data), evidence, (), explained_out)
     if kind == "raw-installer":
         return _embedded(data, hits, inno_layout(data), evidence, attributed)
     if kind == "payload" and name:

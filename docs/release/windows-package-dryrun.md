@@ -85,7 +85,8 @@ installer の中身の展開（固定の安全な extractor による読み取�
   できる圧縮 stream の中で、展開後の bytes にその値がない」（どちらも圧縮 bytes の偶然一致）か「PyInstaller の
   非圧縮 entry の中（展開済み payload 側で別途検査・由来確認）」の場合だけ説明済みにします。LZMA2 の非圧縮 chunk
   は installer に入るファイルの bytes をそのまま持つため、同じ build の installer payload の複写の検査でその値が
-  由来つきで説明済みの場合、またはその値を持つ複写のファイルがすべて自分で説明できる場合（deflate された ZIP
+  由来つきで説明済みの場合（複写の `utteran-gui.exe` の中で上記の構造により証明した値を含む。圧縮済みの exe の bytes は
+  LZMA2 でそのまま格納されることがある）、またはその値を持つ複写のファイルがすべて自分で説明できる場合（deflate された ZIP
   member の圧縮 bytes の中にだけあり member の展開後にない、またはライセンス文書の著作権表示・固定 SHA の Rust
   通知のように scanner がそのファイルの文脈で blocking としない一致で、`THIRD_PARTY_LICENSES` は通知照合済みのとき
   だけ）に限り説明済みとし、それ以外は unexplained です（理由は固定コードで report に残します）。header・TOC・隙間・PE 本体・archive／`TotalSize` の後ろ・
