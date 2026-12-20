@@ -326,29 +326,48 @@ def _values_in(
 class PayloadValues:
     """Values the installer payload mirror explains, for literal LZMA2 data (#145 review P1).
 
-    A value is in this set when the scan of the mirror found and attributed it, or when it
-    occurs in mirror files only inside the compressed data of deflated ZIP members whose
-    decoded bytes lack it (an accident of compressed bytes in a file the installer
-    compiles; the scanner reads ZIP members, not their compressed bytes). In memory only.
+    The literal data of an LZMA2 uncompressed chunk is a byte-for-byte copy of files the
+    installer compiles, read without their names. A value there is explained when, in the
+    payload mirror of the same build (exactly those files):
+
+    * the mirror scan found and attributed the same value (``attributed``); or
+    * every mirror file holding it explains it on its own: inside the compressed data of a
+      deflated ZIP member whose decoded bytes lack it (the scanner reads ZIP members, not
+      their compressed bytes), or as a match the scanner itself does not count as blocking
+      in that file's context (a copyright line of a license file, the pinned Rust notice;
+      ``THIRD_PARTY_LICENSES`` only when ``notices.py`` verified the folder).
+
+    ``reasons`` keeps a fixed code per value (never the value) for the report.
+    In memory only.
     """
 
-    def __init__(self, base: Path | None, attributed: frozenset[bytes]) -> None:
+    OK = frozenset({"attributed", "mirror-proven"})
+
+    def __init__(
+        self,
+        base: Path | None,
+        attributed: frozenset[bytes],
+        scanner: ModuleType | None = None,
+        notices_verified: bool = False,
+    ) -> None:
         self.base = base
         self.attributed = attributed
-        self._cache: dict[bytes, bool] = {}
+        self.scanner = scanner
+        self.notices_verified = notices_verified
+        self.reasons: dict[bytes, str] = {}
 
     def __contains__(self, needle: object) -> bool:
         if not isinstance(needle, bytes):
             return False
-        if needle in self.attributed:
-            return True
-        if needle not in self._cache:
-            self._cache[needle] = self._zip_coincidence(needle)
-        return self._cache[needle]
+        if needle not in self.reasons:
+            self.reasons[needle] = self._classify(needle)
+        return self.reasons[needle] in self.OK
 
-    def _zip_coincidence(self, needle: bytes) -> bool:
+    def _classify(self, needle: bytes) -> str:
+        if needle in self.attributed:
+            return "attributed"
         if self.base is None:
-            return False
+            return "not-in-mirror"
         found = False
         for path in sorted(self.base.rglob("*")):
             if not path.is_file() or path.is_symlink():
@@ -357,15 +376,36 @@ class PayloadValues:
             offsets = occurrences(data, needle)
             if not offsets:
                 continue
-            if data[:4] not in {b"PK\x03\x04", b"PK\x05\x06"}:
-                return False  # raw-scanned file whose value was not attributed
-            ranges = _deflated_ranges(data, needle)
-            if ranges is None or not all(
-                any(start <= o and o + len(needle) <= end for start, end in ranges) for o in offsets
-            ):
-                return False
             found = True
-        return found
+            if data[:4] in {b"PK\x03\x04", b"PK\x05\x06"}:
+                ranges = _deflated_ranges(data, needle)
+                if ranges is None or not all(
+                    any(start <= o and o + len(needle) <= end for start, end in ranges)
+                    for o in offsets
+                ):
+                    return "zip-member-other"
+            elif not self._exempt_in_context(data, path.relative_to(self.base).as_posix(), needle):
+                return "unattributed-in-file"
+        return "mirror-proven" if found else "not-in-mirror"
+
+    def _exempt_in_context(self, data: bytes, rel: str, needle: bytes) -> bool:
+        scanner = self.scanner
+        if scanner is None:
+            return False
+        if rel.split("/")[0] == "THIRD_PARTY_LICENSES" and not self.notices_verified:
+            return False
+        if not (scanner._is_license_name(rel) or scanner._is_pinned_notice(rel, data)):
+            return False
+        if needle in {_needle(v, w) for _d, v, w in blocking_matches(scanner, data, name=rel)}:
+            return False
+        views = [("content", data)] + [("utf16le", v) for v in scanner._utf16le_views(data)]
+        for view_name, view in views:
+            for pattern in scanner.SCAN.PATTERNS:
+                if pattern.blocking and any(
+                    _needle(m.group(0), view_name) == needle for m in pattern.regex.finditer(view)
+                ):
+                    return True
+        return False
 
 
 def _deflated_ranges(data: bytes, needle: bytes) -> list[tuple[int, int]] | None:
@@ -412,6 +452,13 @@ def _embedded(
         bucket, where = explained[needle]
         if layout.findings:
             bucket = "unexplained"
+        if (
+            isinstance(attributed, PayloadValues)
+            and where
+            and where[0][0].startswith("literal-not-attributed:")
+        ):
+            # A fixed code for why the payload mirror does not explain it (no value).
+            where = [(f"literal-not-attributed:{attributed.reasons.get(needle, '-')}", where[0][1])]
         counts[(detector, bucket)] += 1
         if evidence is not None:
             matches = evidence.setdefault("matches", [])

@@ -405,3 +405,26 @@ def test_payload_values_accept_only_attributed_values_or_zip_compressed_bytes(
     assert _mail("plain") not in values  # raw text of a scanned file, never attributed
     assert _mail("absent") not in values
     assert needle not in attribution.PayloadValues(None, frozenset())
+
+
+def test_payload_values_accept_a_copyright_line_only_where_the_scanner_exempts_it(
+    tmp_path: Path,
+) -> None:
+    """A literal copy of a license file's copyright line is the scanner's own non-blocking
+    case in that file, and only for a verified notice folder; elsewhere it stays open."""
+    mirror = tmp_path / "mirror"
+    line = b"Copyright (c) 2020 Upstream Author <" + _mail("author") + b">\n"
+    notice = mirror / "THIRD_PARTY_LICENSES" / "pkg" / "LICENSE.txt"
+    notice.parent.mkdir(parents=True)
+    notice.write_bytes(b"MIT License\n\n" + line)
+    scanner = _scanner()
+    verified = attribution.PayloadValues(mirror, frozenset(), scanner, notices_verified=True)
+    assert _mail("author") in verified
+    assert verified.reasons[_mail("author")] == "mirror-proven"
+    unverified = attribution.PayloadValues(mirror, frozenset(), scanner, notices_verified=False)
+    assert _mail("author") not in unverified
+    assert unverified.reasons[_mail("author")] == "unattributed-in-file"
+    (mirror / "notes.txt").write_bytes(line)  # same line, not a license file
+    again = attribution.PayloadValues(mirror, frozenset(), scanner, notices_verified=True)
+    assert _mail("author") not in again
+    assert _mail("absent") not in again and again.reasons[_mail("absent")] == "not-in-mirror"

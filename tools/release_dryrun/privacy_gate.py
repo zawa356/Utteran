@@ -220,6 +220,8 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
                     for needle, bucket in payload_explained
                     if bucket != "license-notice" or notices_verified
                 ),
+                scanner,
+                notices_verified,
             )
             per = attribute_file(
                 ctx,
