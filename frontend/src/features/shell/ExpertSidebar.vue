@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../../domain/v1/apiMode";
 import { mdiMenuClose, mdiMenuOpen } from "@mdi/js";
 import { computed, nextTick, ref, useTemplateRef } from "vue";
 import { useDisplay } from "vuetify";
@@ -21,7 +22,7 @@ const { t } = useI18n();
 const display = useDisplay();
 const narrow = computed(() => display.width.value < NARROW_WINDOW);
 const rail = computed(() => isRail(state.value, narrow.value));
-const v1 = apiMode === "v1-dev";
+const v1 = isV1(apiMode);
 const overlay = computed(() => v1 && !rail.value && display.width.value < 540);
 const maxWidth = computed(() => Math.min(SIDEBAR.max, display.width.value - (overlay.value ? 32 : 260)));
 const width = computed(() => v1 ? Math.max(SIDEBAR.min, Math.min(state.value.sidebarWidth, maxWidth.value)) : 232);
@@ -38,6 +39,8 @@ const items = computed(() =>
   EXPERT_SECTIONS.map((id) => {
     const title = t(`section.${id}`);
     const status = sectionStatus(id, apiMode) === "partial" ? t("status.partial") : t("status.notMigrated");
+    // #96: the v1 shape shows plain destinations (no development-stage labels); legacy keeps them.
+    if (isV1(apiMode)) return { id, title, status: undefined, icon: SECTION_ICONS[id], label: title };
     return { id, title, status, icon: SECTION_ICONS[id], label: t("nav.itemWithStatus", { section: title, status }) };
   }),
 );

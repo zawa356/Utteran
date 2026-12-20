@@ -1,5 +1,14 @@
 # B4 ready/smoke — 明示smoke・private evidence・読取連携（0.1.50）
 
+> **追補（2026-11-30、#101、0.1.72 据え置き）**: stdout の固定 3 key は不変。加えて子は親が作った private work dir に
+> `smoke-diagnostic.json`（≤32 KiB）を書く: 失敗段階（固定 16 種）、段階別所要時間、元例外の型連鎖と**秘匿化済み**メッセージ、
+> catalog/enum 値だけの実行対象。logging は従来どおり無効、fd2 も devnull のまま（raw stderr・traceback は保存しない）。
+> 親は reap 後に全項目を再検証してから work dir を削除する。[ui3/setup-diagnostics](../ui3/setup-diagnostics.md)。
+
+> **追補（2026-11-25、0.1.71、束F）**: smoke 子は開発用入口に加え、承認済み B8 setup の `capability_smoke` ステップからも起動される（GUI プロセス内の heavy slot、journal 付き。GET・resolve・B7 は従来どおり読むだけ）。fw-cuda の runtime/hardware fingerprint と VRAM は NVML（ctypes）で取得し、ordinal→UUID は smoke 子内の CUDA driver API で確認する。取れない値は unknown のまま。§1.2・§6-2 の「CUDA は常に unknown」は本追補で更新（実機での ready 到達は未確認）。PR #91 P2-2 以降、fw-cuda の hardware identity は NVIDIA GPU 1 台かつ `CUDA_VISIBLE_DEVICES`/`CUDA_DEVICE_ORDER` 未設定の場合だけ（その UUID に束縛）、必要 VRAM は推論中の標本の最大値（下限値）。[ui3/f-setup](../ui3/f-setup.md) §2–§3。
+
+> **追補（2026-12-16、0.1.78、#126）**: NVIDIA GPU が複数ある機体では、Setup で明示選択した 1 台だけを使う（自動選択しない）。選択は不透明参照 `gpu-<24hex>`（UUID の非公開 digest から別ドメインで一方向に導出）で Plan 検証対象・既定 Policy（任意項目 `cuda_device`）・B7 snapshot・Worker 要求に伝わり、UUID・digest は保存・公開されない。profile プロセスは参照を NVML の UUID と CUDA driver API の序数で毎回解決し、hardware fingerprint は UUID と序数の両方に束縛する（序数が変われば別 scope）。ASR と話者分離は同じ GPU のみ。smoke は未選択・解決不能・ラベル不一致を `gpu_selection_invalid` で推論前に拒否し、Worker は読込直前に再照合して並び替え・消失を拒否する（別 GPU・CPU への退避なし）。`CUDA_VISIBLE_DEVICES`/`CUDA_DEVICE_ORDER` が設定されていれば（空も含む）従来どおり unknown。単一 GPU 機は選択なしで従来どおり。 話者分離は、選択 GPU の束縛がある場合、モデル読込・`.to()` の前に対象序数を CUDA driver API と PyTorch（`get_device_properties().uuid`）で照合し、smoke では選択 GPU を attest できなければ読込前に拒否する（#127 P2-2）。
+
 更新: 2026-11-12 JST（開発版`0.1.50`、未リリース、Draft PR）。基点`main` `9237040`（PR #46統合、0.1.49）。
 
 > **これはCloud開発工程の成果物である。** 実GPU・実モデル・Windows実機での成功は本書のどこでも主張しない。
@@ -28,8 +37,14 @@
   これは独立した2点の観測ではなく、**共通のモデル実行先から派生したattestation**である。whisper.cpp・OpenVINO等のcomponent分離配置には一般化しない。
   また、モデル全体のdevice情報は、個々のCUDA kernelがすべてGPUで実行されたことの証明ではない。
 - `compute_type`の実効値が要求と異なれば（CTranslate2の暗黙変換）、smokeを`failed`（`compute_mismatch`）とし証拠に採用しない。
-  例外は1つだけ: CPUで要求`int8`はCTranslate2が実効値`int8_float32`として返す（Cloud Linuxで実測、下記§7）。この別名だけを明示表で許容し、
-  CUDAを含む他の差は全て`compute_mismatch`。
+  例外は一般指定`int8`の具体化だけ（規則は`utteran.ctranslate2_compute`の1か所で、smokeの`compute_check`とWorker/Setupのモデル読込照合が共用）:
+  CPUで要求`int8`→実効`int8_float32`（Cloud Linuxで実測、下記§7）。CUDAで要求`int8`→実効`int8_float32`または`int8_float16`
+  （CTranslate2 4.8.1 `docs/quantization.md`の仕様。CC 6.1 の GTX 1070 Ti で`int8_float32`を実測、0.1.79/#128）。CUDAの具体化は、
+  同じruntimeが同じGPU序数について`get_supported_compute_types`で支持を報告した型に限り、支持が不明なら許容しない。
+  明示した具体型の変更、`int8`から`float32`/`float16`への非量子化、未知値・空値、device/序数/GPU識別の不一致は全て拒否
+  （読込時は`ComputeTypeMismatchError`→smoke`compute_mismatch`。route不一致は従来どおり`backend_unavailable`）。
+  証拠scope・校正scopeは要求値（設定）のまま。実効値はreplicaから読んだ値だけを`asr_backend_resolved`の`effective_compute_type`と
+  smoke traceの`observed_compute_type`に記録し、要求値で補わない。
 - 既存`FasterWhisperBackend.load()`は`device="auto"`のときだけCPUへfallbackする。smokeは常に明示device（`cpu`／`cuda:<index>`）で呼ぶため
   fallback経路に入らない。明示`cuda:N`が使えなければ既存実装が`BackendUnavailableError`を投げる（自動fallbackなし）。
 

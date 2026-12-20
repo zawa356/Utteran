@@ -263,16 +263,23 @@
     }
   }
 
-  function option(select, value, label) {
+  function option(select, value, label, identity) {
     const node = document.createElement("option");
     node.value = value;
     node.textContent = label;
+    // P1-2: the private GPU identity of exactly the option (label) shown to the user.
+    if (typeof identity === "string") node.dataset.identity = identity;
     select.appendChild(node);
+  }
+
+  function selectedIdentity(select) {
+    const node = select.selectedOptions[0];
+    return node && node.dataset.identity ? node.dataset.identity : null;
   }
 
   function setOptions(select, values, selected) {
     select.replaceChildren();
-    values.forEach((item) => option(select, item.id ?? item, item.label ?? item));
+    values.forEach((item) => option(select, item.id ?? item, item.label ?? item, item.identity));
     if (selected && [...select.options].some((item) => item.value === selected)) {
       select.value = selected;
     }
@@ -1122,10 +1129,12 @@
       asr_backend: $("asr-backend").value,
       asr_model: $("asr-model").value,
       asr_device: $("asr-device").value,
+      asr_device_identity: selectedIdentity($("asr-device")),
       diarization_enabled: $("diarization-enabled").checked,
       diarization_backend: $("diarization-backend").value,
       diarization_model: $("diarization-model").value,
       diarization_device: $("diarization-device").value,
+      diarization_device_identity: selectedIdentity($("diarization-device")),
       num_speakers: mode === "fixed" ? Number($("speaker-count").value) : null,
       min_speakers: mode === "range" ? Number($("speaker-min").value) : null,
       max_speakers: mode === "range" ? Number($("speaker-max").value) : null,

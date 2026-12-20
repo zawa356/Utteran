@@ -1,10 +1,11 @@
 import type { ApiError } from "../../api/errors";
 import { MutationIntent } from "../../api/idempotency";
+import type { CudaDeviceSelection } from "../../api/setup";
 import type { CollectionKind, JsonObject, OutputFormatV1, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v1Resources";
 import { classifyStartFailure } from "../admission";
 import { toApiError } from "../operation";
 import { Store } from "../store";
-import { type PresetDraft, presetBody, policyBody, type ScreenDifferences } from "./settings";
+import { canonical, COMMON_DEDICATED, leaf, type LeafValue, type PresetDraft, cudaPolicyBody, presetBody, policyBody, type ScreenDifferences } from "./settings";
 
 /**
  * S5-A: saved B5 Presets/Policies (id + revision) and the screen's differences from the Preset.
@@ -73,7 +74,7 @@ export class V1LibraryController {
     policies: emptyList,
     preset: emptySelection,
     policy: emptySelection,
-    screen: { language: null, formats: null },
+    screen: { language: null, formats: null, leaves: {} },
     createPreset: idleCreate,
     createPolicy: idleCreate,
   });
@@ -128,7 +129,7 @@ export class V1LibraryController {
    * restored in the same step.
    */
   async restore(preset: { id: string; revision: number } | null, policy: { id: string; revision: number } | null, screen: ScreenDifferences): Promise<void> {
-    this.store.patch({ screen: { language: screen.language, formats: screen.formats === null ? null : [...screen.formats] } });
+    this.store.patch({ screen: { language: screen.language, formats: screen.formats === null ? null : [...screen.formats], leaves: { ...(screen.leaves ?? {}) } } });
     const one = async (kind: Kind, ref: { id: string; revision: number } | null) => {
       const generation = ++this.generation[kind];
       if (ref === null) {
@@ -146,6 +147,24 @@ export class V1LibraryController {
 
   setFormats(formats: readonly OutputFormatV1[] | null): void {
     this.store.patch({ screen: { ...this.store.get().screen, formats: formats === null ? null : [...formats] } });
+  }
+
+  /**
+   * #96: set (or, with `undefined`, inherit again) one common B5 leaf. Language and formats keep
+   * their dedicated fields; the common glossary stays with the Preset revision (E-A).
+   */
+  setLeaf(path: string, value: LeafValue | undefined): void {
+    if (path === "/asr/language") return this.setLanguage(value === undefined ? null : String(value));
+    if (path === "/output/formats") return this.setFormats(value === undefined ? null : (value as readonly OutputFormatV1[]));
+    if (COMMON_DEDICATED.has(path)) return;
+    const screen = this.store.get().screen;
+    const leaves = { ...(screen.leaves ?? {}) };
+    // A value equal to the Preset's is no difference: keep inheriting (the workset stays clean).
+    const preset = this.store.get().preset.item;
+    if (value !== undefined && preset && canonical(value) === canonical(leaf(preset.settings, path) ?? null)) value = undefined;
+    if (value === undefined) delete leaves[path];
+    else leaves[path] = Array.isArray(value) ? [...value] : value;
+    this.store.patch({ screen: { ...screen, leaves } });
   }
 
   /** Explicit "save this Preset" (after the confirmation step). New intent = new key. */
@@ -197,6 +216,11 @@ export class V1LibraryController {
 
   async createPolicy(name: string): Promise<boolean> {
     return this.create("policy", new MutationIntent(policyBody(name)));
+  }
+
+  /** #127 P2-1: a new CUDA Policy on the GPU a Setup run verified; it is then selected. */
+  async createCudaPolicy(name: string, gpu: CudaDeviceSelection): Promise<boolean> {
+    return this.create("policy", new MutationIntent(cudaPolicyBody(name, gpu)));
   }
 
   /** Explicit re-check of an unknown create: the same key and the same body, once. */

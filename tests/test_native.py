@@ -168,6 +168,13 @@ def test_resolve_runtime_library_dirs_is_empty_for_cpu_and_vulkan() -> None:
 def _make_builder(tmp_path: Path, runner: FakeRunner) -> NativeBuilder:
     builder = NativeBuilder(tmp_path, runner=runner)  # type: ignore[arg-type]
     (builder.source_dir / ".git").mkdir(parents=True)
+    vulkan = builder.source_dir / "ggml" / "src" / "ggml-vulkan"
+    vulkan.mkdir(parents=True)
+    (vulkan / "CMakeLists.txt").write_text(
+        "    ExternalProject_Add(\n        vulkan-shaders-gen\n"
+        "        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vulkan-shaders\n",
+        encoding="utf-8",
+    )
     cli_dir = builder.source_dir / "examples" / "cli"
     cli_dir.mkdir(parents=True)
     (cli_dir / "cli.cpp").write_text(
@@ -175,7 +182,27 @@ def _make_builder(tmp_path: Path, runner: FakeRunner) -> NativeBuilder:
                             merged_token m{ whisper_token_to_str(ctx, tok.id), tok, tok.t1 };
                                 auto tok_next = whisper_full_get_token_data(ctx, i, j);
                                 m.text += whisper_token_to_str(ctx, tok_next.id);
+    if (whisper_params_parse(argc, argv, params) == false) {
 """,
+        encoding="utf-8",
+    )
+    core = builder.source_dir / "src"
+    (core / "openvino").mkdir(parents=True)
+    graph = """        if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
+            return false;
+        }
+    }
+
+"""
+    (core / "whisper.cpp").write_text(
+        graph + "    // cross\n" + graph + "    logits_out.resize(n_tokens*n_vocab);\n"
+        "            whisper_openvino_encode(wstate.ctx_openvino, mel, wstate.embd_enc);\n",
+        encoding="utf-8",
+    )
+    (core / "openvino" / "whisper-openvino-encoder.cpp").write_text(
+        "    ov::InferRequest inferRequest;\n"
+        "        context->inferRequest = compiledModel.create_infer_request();\n"
+        "        ctx->inferRequest.infer();\n",
         encoding="utf-8",
     )
     return builder
@@ -217,6 +244,31 @@ def test_build_all_cpu_only_writes_a_manifest_without_baked_library_paths(
     # Unrequested variants are neither built nor reported as failed.
     assert "openvino" not in manifest["errors"]
     assert "vulkan" not in manifest["errors"]
+
+
+def test_worker_refuses_previous_private_binary_until_rebuilt(tmp_path: Path) -> None:
+    builder = _make_builder(tmp_path, FakeRunner(lambda _: _ok()))
+    executable = builder.build_dir("openvino") / "bin" / "Release" / "whisper-cli.exe"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"synthetic executable")
+    entry = {
+        "executable": str(executable),
+        "patch_level": "utteran-token-json-original-timeline-private-cli-v2",
+    }
+    manifest = {"backends": {"openvino": entry}}
+    assert builder.worker_executable(manifest, "openvino") is None
+    entry["patch_level"] = WHISPER_CPP_PATCH_LEVEL
+    assert builder.worker_executable(manifest, "openvino") == executable
+
+
+def test_native_source_shortens_nested_shader_build_paths_idempotently(tmp_path: Path) -> None:
+    runner = FakeRunner(lambda _command: _ok(WHISPER_CPP_COMMIT))
+    builder = _make_builder(tmp_path, runner)
+    builder._ensure_source(force=False)
+    builder._ensure_source(force=False)
+    cmake = (builder.source_dir / "ggml/src/ggml-vulkan/CMakeLists.txt").read_text(encoding="utf-8")
+    assert cmake.count("PREFIX ${CMAKE_BINARY_DIR}/sg") == 1
+    assert "SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vulkan-shaders" in cmake
 
 
 def test_openvino_manifest_replaces_profile_specific_cmake_path(

@@ -11,12 +11,12 @@
  * glossary drafts, Preset dialogs, validation/resolution results and tokens, idempotency intents,
  * admission records, job/queue/SSE state, row ids (page-local) and file ids.
  */
-import type { InputWire, OverridesWire, WorksetStateWire } from "../../api/worksets";
+import type { InputWire, OverridesWire, SettingWire, WorksetStateWire } from "../../api/worksets";
 import type { OutputFormatV1, Ref } from "../../api/v1Resources";
 import type { CollectionState, InputRow, SettingOverrides } from "../inputCollection";
 import type { FormState } from "../transcription";
 import type { LibraryState } from "./library";
-import { canonical } from "./settings";
+import { byPath, canonical, type LeafValue } from "./settings";
 import type { ScreenDifferences } from "./settings";
 
 export function emptyWorksetState(): WorksetStateWire {
@@ -31,6 +31,18 @@ export function emptyWorksetState(): WorksetStateWire {
   };
 }
 
+function settingsWire(leaves: Readonly<Record<string, LeafValue>> | undefined): SettingWire[] {
+  return Object.entries(leaves ?? {})
+    .sort(([a], [b]) => byPath(a, b))
+    .map(([path, value]) => ({ path, value: (Array.isArray(value) ? [...value] : value) as SettingWire["value"] }));
+}
+
+function leavesOf(settings: readonly SettingWire[] | undefined): Record<string, LeafValue> {
+  const out: Record<string, LeafValue> = {};
+  for (const item of settings ?? []) out[item.path] = Array.isArray(item.value) ? Object.freeze([...item.value]) : item.value;
+  return out;
+}
+
 function overridesWire(o: Readonly<SettingOverrides>, glossaryIndex: (terms: readonly string[]) => number): OverridesWire {
   const out: OverridesWire = {};
   if (o.asrBackend !== undefined) out.asr_backend = o.asrBackend;
@@ -39,6 +51,8 @@ function overridesWire(o: Readonly<SettingOverrides>, glossaryIndex: (terms: rea
   if (o.language !== undefined) out.language = o.language;
   if (o.formats !== undefined) out.formats = [...o.formats] as OutputFormatV1[];
   if (o.glossary !== undefined) out.glossary = glossaryIndex(o.glossary);
+  const settings = settingsWire(o.leaves);
+  if (settings.length > 0) out.settings = settings;
   return out;
 }
 
@@ -81,6 +95,7 @@ export function project(inputs: Pick<CollectionState, "rows" | "primaryId">, for
       formats: library.screen.formats === null ? null : [...library.screen.formats],
       output_dir: followsDefault ? "" : form.draft.outputDir,
       output_source: followsDefault ? null : form.draft.outputSource,
+      ...(settingsWire(library.screen.leaves).length > 0 ? { settings: settingsWire(library.screen.leaves) } : {}),
     },
     inputs: rows,
     primary_index: rows.length === 0 ? null : Math.max(primary, 0),
@@ -127,6 +142,7 @@ export function restorePlan(state: WorksetStateWire): RestorePlan {
       if (o.language !== undefined) overrides.language = o.language as SettingOverrides["language"];
       if (o.formats !== undefined) overrides.formats = Object.freeze([...o.formats]) as SettingOverrides["formats"];
       if (o.glossary !== undefined) overrides.glossary = Object.freeze([...state.glossaries[o.glossary]!]);
+      if (o.settings !== undefined && o.settings.length > 0) overrides.leaves = Object.freeze(leavesOf(o.settings));
       return {
         inputPath: row.input_path,
         source: row.source,
@@ -138,7 +154,7 @@ export function restorePlan(state: WorksetStateWire): RestorePlan {
     primaryIndex: state.primary_index,
     outputDir: state.common.output_dir,
     outputSource: state.common.output_source,
-    screen: { language: state.common.language, formats: state.common.formats === null ? null : [...state.common.formats] },
+    screen: { language: state.common.language, formats: state.common.formats === null ? null : [...state.common.formats], leaves: leavesOf(state.common.settings) },
     presetRef: state.preset_ref,
     policyRef: state.policy_ref,
   };

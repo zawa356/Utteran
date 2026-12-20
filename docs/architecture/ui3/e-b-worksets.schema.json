@@ -59,6 +59,15 @@
             }
           ],
           "title": "Output Source"
+        },
+        "settings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Setting"
+          },
+          "maxItems": 100,
+          "title": "Settings",
+          "type": "array"
         }
       },
       "required": [
@@ -109,6 +118,7 @@
       "title": "Input",
       "type": "object"
     },
+    "JsonValue": {},
     "Output": {
       "additionalProperties": false,
       "properties": {
@@ -237,6 +247,22 @@
           ],
           "default": null,
           "title": "Language"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Setting"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Settings"
         }
       },
       "title": "Overrides",
@@ -263,6 +289,27 @@
         "revision"
       ],
       "title": "Ref",
+      "type": "object"
+    },
+    "Setting": {
+      "additionalProperties": false,
+      "description": "#96: one further registered B5 settings leaf (validated exactly like a B5 override).",
+      "properties": {
+        "path": {
+          "maxLength": 200,
+          "minLength": 2,
+          "title": "Path",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "required": [
+        "path",
+        "value"
+      ],
+      "title": "Setting",
       "type": "object"
     }
   },

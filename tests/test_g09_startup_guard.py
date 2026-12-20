@@ -44,6 +44,7 @@ from utteran_gui.instance_guard import (
     validate_dev_data_root,
 )
 from utteran_gui.job_runtime import JobRuntime, RuntimeStateError
+from utteran_paths import PRODUCT_MARKER_CONTENT, PRODUCT_MARKER_NAME
 
 ROOT = Path(__file__).parents[1]
 TRANSCRIPTION = {
@@ -364,6 +365,60 @@ def session_of(window: SimpleNamespace) -> tuple[int, str]:
 def test_v1_dev_launch_end_to_end_over_real_loopback(
     launch: Callable[..., Any], marked_root: Path
 ) -> None:
+    seen, _transcript, stages = _v1_launch_over_loopback(
+        launch, ["--next-ui-v1"], marked_root, "v1-dev"
+    )
+    assert "dev" in seen["title"] and "not a product acceptance mode" in seen["title"]
+    names = [name for name, _ in stages]
+    assert "next_ui_v1_dev_mode" in names
+
+
+def test_product_default_launch_end_to_end_over_real_loopback(
+    launch: Callable[..., Any], tmp_path: Path
+) -> None:
+    """0.2.0 (#105 sprint 2): no argument = the v1-connected new UI with the same checks."""
+    root = tmp_path / "product-root"  # created on first start, like the legacy GUI's root
+    seen, _transcript, stages = _v1_launch_over_loopback(launch, [], root, "v1")
+    assert seen["title"] == "utteran"
+    names = [name for name, _ in stages]
+    assert "next_ui_v1_dev_mode" not in names
+    assert (root / PRODUCT_MARKER_NAME).read_text(encoding="utf-8") == PRODUCT_MARKER_CONTENT
+    assert not (root / DEV_MARKER_NAME).exists()
+    # Restart: the same root (marker, stores) starts again and is not re-initialised.
+    store = root / "data" / "control-v1" / "operations.sqlite3"
+    before = store.stat().st_size
+    seen2, _t, _s = _v1_launch_over_loopback(launch, [], root, "v1")
+    assert seen2["title"] == "utteran" and store.stat().st_size >= before
+
+
+def test_product_start_refuses_a_development_root(
+    launch: Callable[..., Any], marked_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = snapshot_tree(marked_root)
+    with pytest.raises(SystemExit) as exited:
+        launch([], marked_root, FakeWebview())
+    assert exited.value.code == 2
+    assert snapshot_tree(marked_root) == before
+    assert not (marked_root / PRODUCT_MARKER_NAME).exists()
+    assert "[product_root_is_dev]" in capsys.readouterr().err
+    with GuiInstanceLock(marked_root):  # refusal released the lock
+        pass
+
+
+def test_unknown_start_arguments_touch_nothing(
+    launch: Callable[..., Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "never-created"
+    with pytest.raises(SystemExit) as exited:
+        launch(["--next-ui-v1", "extra"], root, FakeWebview())
+    assert exited.value.code == 2
+    assert not root.exists()
+    assert "[launch_arguments_invalid]" in capsys.readouterr().err
+
+
+def _v1_launch_over_loopback(
+    launch: Callable[..., Any], mode_args: list[str], data_root: Path, api_mode: str
+) -> tuple[dict[str, Any], list[str], list[tuple[str, Any]]]:
     seen: dict[str, Any] = {}
     transcript: list[str] = []
 
@@ -387,7 +442,7 @@ def test_v1_dev_launch_end_to_end_over_real_loopback(
         status, _, text = call("GET", "/next/", headers=jar)
         assert status in (200, 503), status
         if status == 200:
-            assert 'name="utteran-api-mode" content="v1-dev"' in text
+            assert f'name="utteran-api-mode" content="{api_mode}"' in text
             assert session not in text
         # Correct Host (the real bound authority) + session -> v1 reads succeed.
         for path in (
@@ -430,33 +485,33 @@ def test_v1_dev_launch_end_to_end_over_real_loopback(
             assert status == 409 and json.loads(text)["detail"] == V1_OWNS_SLOT, path
         # The lock is held for the whole session.
         with pytest.raises(StartupRefused, match="gui_already_running"):
-            GuiInstanceLock(marked_root).acquire()
+            GuiInstanceLock(data_root).acquire()
         seen["session"] = session
         seen["title"] = window.title
         seen["text_select"] = window.text_select
 
     webview = FakeWebview(scenario)
-    stages = launch(["--next-ui-v1"], marked_root, webview)
+    stages = list(launch(mode_args, data_root, webview))
     assert webview.started and "session" in seen
-    assert "dev" in seen["title"] and "not a product acceptance mode" in seen["title"]
     assert seen["text_select"] is True
     # No private value (session key) in any response body.
     assert not any(seen["session"] in text for text in transcript)
     names = [name for name, _ in stages]
     assert names.index("gui_instance_lock_acquired") < names.index("fastapi_app_created")
-    assert "next_ui_v1_dev_mode" in names and names[-1] == "gui_shutdown_complete"
-    store = marked_root / "data" / "control-v1" / "operations.sqlite3"
+    assert names[-1] == "gui_shutdown_complete"
+    store = data_root / "data" / "control-v1" / "operations.sqlite3"
     assert store.is_file() and list(store.parent.glob("operations-rollback-*.sqlite3"))
     with sqlite3.connect(store) as db:
         # 0.1.55: the v1 runtime opened layout v7 (v6 + job_visibility).
         # 0.1.57 (C2c): layout v8 (v7 + deletion journal/gate).
         assert int(db.execute("PRAGMA user_version").fetchone()[0]) == 8
-    with GuiInstanceLock(marked_root):  # released after shutdown
+    with GuiInstanceLock(data_root):  # released after shutdown
         pass
     assert not any(t.name == "utteran-v1-dispatch" for t in threading.enumerate())
+    return seen, transcript, stages
 
 
-@pytest.mark.parametrize("mode_args", [[], ["--next-ui"]])
+@pytest.mark.parametrize("mode_args", [["--legacy-ui"], ["--next-ui"]])
 def test_legacy_modes_lock_the_root_but_never_enable_v1(
     launch: Callable[..., Any], tmp_path: Path, mode_args: list[str]
 ) -> None:
@@ -481,7 +536,7 @@ def test_legacy_modes_lock_the_root_but_never_enable_v1(
     launch(mode_args, root, FakeWebview(scenario))
     assert checks["v1"] == [404, 404, 404]
     assert checks["queue"] == 200
-    assert checks["location"] == ("/next/" if mode_args else "/")
+    assert checks["location"] == ("/next/" if mode_args == ["--next-ui"] else "/")
     assert checks["title"] == "utteran"
     assert "unsafe-inline" not in checks["csp"].split("script-src", 1)[1].split(";", 1)[0]
     assert sqlite_files(root) == []  # no v1 DB side effect

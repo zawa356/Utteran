@@ -15,6 +15,9 @@ from pydantic import (
     model_validator,
 )
 
+from utteran_contracts.diagnostics import JobDiagnostic
+from utteran_contracts.settings import CUDA_DEVICE_REF_PATTERN
+
 PROTOCOL_VERSION = 1
 REQUEST_LIMIT = 16 * 1024 * 1024
 EVENT_LIMIT = 1024 * 1024
@@ -43,6 +46,7 @@ class WorkerErrorCode(StrEnum):
     VALIDATION_TIMEOUT = "validation_timeout"
     CANCELLED = "cancelled"
     CORE_FAILURE = "core_failure"
+    OUT_OF_MEMORY = "out_of_memory"
     INVALID_CONTEXT = "invalid_context"
     UNSUPPORTED_SETTING = "unsupported_setting"
     MODEL_MISSING = "model_missing"
@@ -96,6 +100,12 @@ class WorkerExecutionContext(IPCModel):
     diarization_device: str
     compute_type: str
     native_variant: Literal["cpu", "openvino", "vulkan", "openvino_vulkan"] | None = None
+    # #126: opaque reference of the chosen CUDA GPU (Policy.cuda_device.ref). Core resolves
+    # it to the GPU's current ordinal, refuses a reordered/missing GPU and re-checks the
+    # identity right before each CUDA load. Absent: the single-GPU rule (ordinal 0).
+    cuda_device_ref: Annotated[str, Field(strict=True, pattern=CUDA_DEVICE_REF_PATTERN)] | None = (
+        None
+    )
     # Prompt compiler frozen in the job snapshot (utteran_contracts.prompting). A worker
     # that does not know the field or the value refuses the request; it never guesses.
     prompt_compiler: PromptCompiler = "b2-verbatim"
@@ -167,6 +177,11 @@ class WorkerProgress(Event):
     fraction: Annotated[float, Field(ge=0, le=1)] | None = None
 
 
+class WorkerDiagnostic(Event):
+    type: Literal["diagnostic"] = "diagnostic"
+    observation: JobDiagnostic
+
+
 class WorkerArtifact(IPCModel):
     # Deliberately private result metadata, never public progress/diagnostics.
     path: Annotated[str, Field(min_length=1, max_length=32768)]
@@ -199,6 +214,7 @@ WorkerEvent = Annotated[
     WorkerHello
     | WorkerAccepted
     | WorkerProgress
+    | WorkerDiagnostic
     | WorkerCompleted
     | WorkerError
     | WorkerCancelAcknowledged,

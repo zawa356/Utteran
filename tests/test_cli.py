@@ -800,7 +800,9 @@ def test_native_build_reports_success_and_skips(monkeypatch: pytest.MonkeyPatch)
         def __init__(self, _native_dir: object) -> None:
             pass
 
-        def build_all(self, *, variants: object, force: bool) -> dict[str, object]:
+        def build_all(
+            self, *, variants: object, force: bool, distribution: bool = False
+        ) -> dict[str, object]:
             return manifest
 
     monkeypatch.setattr("utteran.cli.NativeBuilder", FakeBuilder)
@@ -817,7 +819,9 @@ def test_native_build_exits_nonzero_when_nothing_builds(monkeypatch: pytest.Monk
         def __init__(self, _native_dir: object) -> None:
             pass
 
-        def build_all(self, *, variants: object, force: bool) -> dict[str, object]:
+        def build_all(
+            self, *, variants: object, force: bool, distribution: bool = False
+        ) -> dict[str, object]:
             return {"backends": {}, "errors": {"cpu": "no cmake"}}
 
     monkeypatch.setattr("utteran.cli.NativeBuilder", FakeBuilder)
@@ -834,7 +838,9 @@ def test_native_build_exits_nonzero_when_only_an_unrequested_old_build_exists(
         def __init__(self, _native_dir: object) -> None:
             pass
 
-        def build_all(self, *, variants: object, force: bool) -> dict[str, object]:
+        def build_all(
+            self, *, variants: object, force: bool, distribution: bool = False
+        ) -> dict[str, object]:
             return {
                 "backends": {"cpu": {"executable": "/old/whisper-cli"}},
                 "errors": {"vulkan": "no glslc"},

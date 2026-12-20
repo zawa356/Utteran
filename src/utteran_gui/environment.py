@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 from typing import Any, cast
@@ -33,6 +34,8 @@ _DEVICES_PROBE_TIMEOUT_SECONDS = 200.0
 # rejection aborted the rest of startup and the window was left showing
 # "detecting..." with no further recovery - see AISTATE.md Phase 5l.
 _CLI_FAILURES = (CliError, subprocess.SubprocessError, OSError)
+# P1-2: shape of utteran.devices.cuda_identity_digest (the GUI never imports core utteran).
+_IDENTITY_DIGEST = re.compile(r"^[0-9a-f]{16}$")
 
 
 class EnvironmentService:
@@ -279,10 +282,8 @@ def derive_options(
         faster_devices.append({"id": "cpu", "label": "CPU"})
         for device in _list_of_dicts(ctranslate.get("cuda_devices")):
             if device.get("usable") is True:
-                index = int(cast(int, device.get("index", 0)))
-                faster_devices.append(
-                    {"id": f"cuda:{index}", "label": str(device.get("name") or f"CUDA {index}")}
-                )
+                faster_devices.append(_accelerator_option("cuda", device))
+        _disambiguate_labels(faster_devices)
     if (
         backend_flags.get("faster-whisper") is True
         and faster_devices
@@ -363,13 +364,8 @@ def derive_options(
         for kind, key in (("cuda", "cuda_devices"), ("xpu", "xpu_devices")):
             for device in _list_of_dicts(torch.get(key)):
                 if device.get("usable") is True:
-                    index = int(cast(int, device.get("index", 0)))
-                    diarization_devices.append(
-                        {
-                            "id": f"{kind}:{index}",
-                            "label": str(device.get("name") or f"{kind.upper()} {index}"),
-                        }
-                    )
+                    diarization_devices.append(_accelerator_option(kind, device))
+        _disambiguate_labels(diarization_devices)
     if backend_flags.get("pyannote") is True and diarization_devices and by_backend.get("pyannote"):
         diarization.append(
             {
@@ -447,6 +443,35 @@ def _read_openvino_models(cli: CliAdapter, profile: str, errors: list[str]) -> l
     except _CLI_FAILURES as exc:
         errors.append(mask_secrets(str(exc)))
         return []
+
+
+def _accelerator_option(kind: str, device: dict[str, Any]) -> dict[str, str]:
+    """One GPU choice; only a UUID-attested device is named and carries an identity (P1-2).
+
+    ``identity`` is the private digest the job request must echo and the CLI re-checks
+    before loading. Without it the choice is an ordinal: no physical name is shown, because
+    nothing proves which GPU that ordinal will be at run time.
+    """
+    index = int(cast(int, device.get("index", 0)))
+    digest = device.get("identity_digest")
+    verified = (
+        kind == "cuda"
+        and device.get("identity_verified") is True
+        and isinstance(digest, str)
+        and _IDENTITY_DIGEST.fullmatch(digest) is not None
+        and bool(device.get("name"))
+    )
+    if verified:
+        return {"id": f"{kind}:{index}", "label": str(device["name"]), "identity": str(digest)}
+    return {"id": f"{kind}:{index}", "label": f"{kind.upper()} {index} (名称未照合)"}
+
+
+def _disambiguate_labels(devices: list[dict[str, str]]) -> None:
+    """Same-name GPUs stay distinguishable: repeated labels get their ordinal appended."""
+    labels = [item["label"] for item in devices]
+    for item in devices:
+        if labels.count(item["label"]) > 1:
+            item["label"] = f"{item['label']} ({item['id']})"
 
 
 def _dict(value: object) -> dict[str, Any]:

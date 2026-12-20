@@ -1,0 +1,304 @@
+{
+  "schema": 1,
+  "checked_on": "2026-12-19",
+  "webview2_binaries_sha256": {
+    "Microsoft.Web.WebView2.Core.dll": [
+      "8219a3135436c147f8eb02fb831e99596103eebc18b6d7b794ca93f4c67018a2"
+    ],
+    "Microsoft.Web.WebView2.WinForms.dll": [
+      "c48f8d729dc531288d2c53a6241effe7922ed1b947850b2442008a945c098c48"
+    ],
+    "WebView2Loader.dll": [
+      "04814b2c59314c6452d61b821a4a3a5c5f8e8577b55b985f6a7a4b59f8907ec5",
+      "0937030efc718f3da77c5e0978fb5046e381d0bb7b01acaad31a535a1b588a33",
+      "eb5335edeaa6f2122c044e82aab2351dc8c9b4e0fe5e578c71922fb61be285e7"
+    ]
+  },
+  "pywebview_own_binaries_sha256": {
+    "WebBrowserInterop.x64.dll": [
+      "f6a646470f0e1058224a52e8e2e217501dca46939b30bfc9a5dd4dcdd43f088d"
+    ],
+    "WebBrowserInterop.x86.dll": [
+      "4e527297fbea7c5a0419f3a6af307c2681787beb0bf0ef3fea849a7fd85a08dc"
+    ]
+  },
+  "components": [
+    {
+      "id": "nuget:Microsoft.Web.WebView2",
+      "group": "webview2",
+      "ecosystem": "nuget",
+      "name": "Microsoft.Web.WebView2",
+      "version": "1.0.3856.49",
+      "license": "LicenseRef-Microsoft-WebView2-SDK (BSD-3-Clause-style, see LICENSE.txt) + third-party NOTICE.txt",
+      "source": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3856.49/microsoft.web.webview2.1.0.3856.49.nupkg",
+      "source_digest": "sha256:bc0f76eb911b569838dc4aa8f8d325269b966bedb592863d26211aef3a099f1a",
+      "shipped_as": "Microsoft.Web.WebView2.Core.dll, Microsoft.Web.WebView2.WinForms.dll, WebView2Loader.dll (x64/x86/arm64) inside pywebview 6.2.1",
+      "files": {
+        "microsoft-webview2/LICENSE.txt": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
+        "microsoft-webview2/NOTICE.txt": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90"
+      }
+    },
+    {
+      "id": "cargo:pyo3",
+      "group": "native_fs",
+      "ecosystem": "cargo",
+      "name": "pyo3",
+      "version": "0.30.1",
+      "license": "MIT OR Apache-2.0 (MIT elected)",
+      "source": "https://crates.io/api/v1/crates/pyo3/0.30.1/download",
+      "source_digest": "sha256:229ca13b8a15bb0d1487b81ab975bfcd97513416499a8312011b6036e42e0de4",
+      "shipped_as": "statically linked into utteran_native_fs (.pyd)",
+      "files": {
+        "rust/pyo3-0.30.1-LICENSE-MIT": "afcbe3b2e6b37172b5a9ca869ee4c0b8cdc09316e5d4384864154482c33e5af6"
+      }
+    },
+    {
+      "id": "cargo:pyo3-ffi",
+      "group": "native_fs",
+      "ecosystem": "cargo",
+      "name": "pyo3-ffi",
+      "version": "0.30.1",
+      "license": "MIT OR Apache-2.0 (MIT elected)",
+      "source": "https://crates.io/api/v1/crates/pyo3-ffi/0.30.1/download",
+      "source_digest": "sha256:5e7ff73c555c286d212d4ce7e5fbda845a973c4f61bd5f160f5f2c3c2a04d1c4",
+      "shipped_as": "statically linked into utteran_native_fs (.pyd)",
+      "files": {
+        "rust/pyo3-ffi-0.30.1-LICENSE-MIT": "afcbe3b2e6b37172b5a9ca869ee4c0b8cdc09316e5d4384864154482c33e5af6"
+      }
+    },
+    {
+      "id": "cargo:libc",
+      "group": "native_fs",
+      "ecosystem": "cargo",
+      "name": "libc",
+      "version": "0.2.191",
+      "license": "MIT OR Apache-2.0 (MIT elected)",
+      "source": "https://crates.io/api/v1/crates/libc/0.2.191/download",
+      "source_digest": "sha256:65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
+      "shipped_as": "statically linked into utteran_native_fs (.pyd)",
+      "files": {
+        "rust/libc-0.2.191-LICENSE-MIT": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e"
+      }
+    },
+    {
+      "id": "cargo:once_cell",
+      "group": "native_fs",
+      "ecosystem": "cargo",
+      "name": "once_cell",
+      "version": "1.21.4",
+      "license": "MIT OR Apache-2.0 (MIT elected)",
+      "source": "https://crates.io/api/v1/crates/once_cell/1.21.4/download",
+      "source_digest": "sha256:9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
+      "shipped_as": "statically linked into utteran_native_fs (.pyd)",
+      "files": {
+        "rust/once_cell-1.21.4-LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    {
+      "id": "cargo:windows-sys",
+      "group": "native_fs",
+      "ecosystem": "cargo",
+      "name": "windows-sys",
+      "version": "0.61.2",
+      "license": "MIT OR Apache-2.0 (MIT elected)",
+      "source": "https://crates.io/api/v1/crates/windows-sys/0.61.2/download",
+      "source_digest": "sha256:ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc",
+      "shipped_as": "statically linked into utteran_native_fs (.pyd)",
+      "files": {
+        "rust/windows-sys-0.61.2-license-mit": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+      }
+    },
+    {
+      "id": "cargo:windows-link",
+      "group": "native_fs",
+      "ecosystem": "cargo",
+      "name": "windows-link",
+      "version": "0.2.1",
+      "license": "MIT OR Apache-2.0 (MIT elected)",
+      "source": "https://crates.io/api/v1/crates/windows-link/0.2.1/download",
+      "source_digest": "sha256:f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5",
+      "shipped_as": "statically linked into utteran_native_fs (.pyd)",
+      "files": {
+        "rust/windows-link-0.2.1-license-mit": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+      }
+    },
+    {
+      "id": "rust:std",
+      "group": "native_fs",
+      "ecosystem": "rust-toolchain",
+      "name": "Rust standard library",
+      "version": "1.97.0",
+      "license": "MIT OR Apache-2.0 (MIT elected)",
+      "source": "https://github.com/rust-lang/rust/tree/1.97.0",
+      "source_digest": "git:eca4cdea45792600b4275e9d4c64fd827d575a24",
+      "shipped_as": "statically linked into utteran_native_fs (.pyd)",
+      "files": {
+        "rust/rust-std-1.97.0-LICENSE-MIT": "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1",
+        "rust/rust-std-1.97.0-COPYRIGHT": "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af"
+      },
+      "license_source": "LICENSE-MIT and COPYRIGHT: rust-std-1.97.0-x86_64-pc-windows-msvc.tar.xz (identical to the tag tree). COPYRIGHT-library.html (third-party crates and in-tree files of the standard library) is copied at build time from the sysroot of the pinned toolchain that builds utteran_native_fs (rustup installs it from the rustc component) and must match the sha256 in sysroot_files; it is not kept in git because it lists upstream contributor e-mail addresses. Same bytes as rustc/share/doc/rust/ in https://static.rust-lang.org/dist/2026-07-09/rustc-1.97.0-x86_64-pc-windows-msvc.tar.xz (sha256 32f62b4162c729c080d0f5fddc8386ae6d160bd493016e850c1dba26aa20a196, channel-rust-1.97.0.toml; git-commit-hash 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3 = tag 1.97.0^{}) and in a rustup 1.97.0 x86_64-unknown-linux-gnu minimal install",
+      "sysroot_files": {
+        "share/doc/rust/COPYRIGHT-library.html": "0a65bb747c49c7bb816cbc7188319bd6e4e8d08091c1190b8a3c0971c47968ed"
+      }
+    },
+    {
+      "id": "npm:vue",
+      "group": "web_next",
+      "ecosystem": "npm",
+      "name": "vue",
+      "version": "3.5.44",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/vue/-/vue-3.5.44.tgz",
+      "source_digest": "sha512-dvvmaOCG7lAMkJTPqPwWeGMsPS6DIsFsfZDUgBp9V6mHf9b3+/wyVwYR4Es+WV6uJC0FKRxp81Obcq0ZwUcGFQ==",
+      "shipped_as": "minified into src/utteran_gui/web-next (Vite bundle)",
+      "files": {
+        "web-next/vue-3.5.44-LICENSE": "1bb85cc9b13b81ef41c81c51866172fc345e0503c86726a6755b796590b70175"
+      }
+    },
+    {
+      "id": "npm:@vue/reactivity",
+      "group": "web_next",
+      "ecosystem": "npm",
+      "name": "@vue/reactivity",
+      "version": "3.5.44",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@vue/reactivity/-/reactivity-3.5.44.tgz",
+      "source_digest": "sha512-u+QJdKeBBEADkPdevsL+6E12QlYVfBD8Zcw5qjDQKtamI6l14KyqazJMobhCKelhWN5zpyKUiEDoTyHE93cqWw==",
+      "shipped_as": "minified into src/utteran_gui/web-next (Vite bundle)",
+      "files": {
+        "web-next/vue-3.5.44-LICENSE": "1bb85cc9b13b81ef41c81c51866172fc345e0503c86726a6755b796590b70175"
+      }
+    },
+    {
+      "id": "npm:@vue/runtime-core",
+      "group": "web_next",
+      "ecosystem": "npm",
+      "name": "@vue/runtime-core",
+      "version": "3.5.44",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@vue/runtime-core/-/runtime-core-3.5.44.tgz",
+      "source_digest": "sha512-uEa/ndwjhrrhnOfb2p+sZy6zeoamJOISqaLSJGk/8R6nABT1ZldpzcJoPzKj+zHVomVBPcmQYyC2r4LtvDV6CQ==",
+      "shipped_as": "minified into src/utteran_gui/web-next (Vite bundle)",
+      "files": {
+        "web-next/vue-3.5.44-LICENSE": "1bb85cc9b13b81ef41c81c51866172fc345e0503c86726a6755b796590b70175"
+      }
+    },
+    {
+      "id": "npm:@vue/runtime-dom",
+      "group": "web_next",
+      "ecosystem": "npm",
+      "name": "@vue/runtime-dom",
+      "version": "3.5.44",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@vue/runtime-dom/-/runtime-dom-3.5.44.tgz",
+      "source_digest": "sha512-3fc4ARcXVhVBaJ3ujWiNZJARD6pkyRcwG+ZYhMzjKtKUp7MAY0HLwr7r3Smep3Li6ZaWT6ewdmx8XqdaD5oNZg==",
+      "shipped_as": "minified into src/utteran_gui/web-next (Vite bundle)",
+      "files": {
+        "web-next/vue-3.5.44-LICENSE": "1bb85cc9b13b81ef41c81c51866172fc345e0503c86726a6755b796590b70175"
+      }
+    },
+    {
+      "id": "npm:@vue/shared",
+      "group": "web_next",
+      "ecosystem": "npm",
+      "name": "@vue/shared",
+      "version": "3.5.44",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@vue/shared/-/shared-3.5.44.tgz",
+      "source_digest": "sha512-H82XLH0DjmSOdbEwO15x3QTo1f5PWEtv237eLpYKc0mqLu+B8hnq16lFWmuBmNurkeiG3wr+oM1FhOll/YVFRg==",
+      "shipped_as": "minified into src/utteran_gui/web-next (Vite bundle)",
+      "files": {
+        "web-next/vue-3.5.44-LICENSE": "1bb85cc9b13b81ef41c81c51866172fc345e0503c86726a6755b796590b70175"
+      }
+    },
+    {
+      "id": "npm:vuetify",
+      "group": "web_next",
+      "ecosystem": "npm",
+      "name": "vuetify",
+      "version": "4.3.1",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/vuetify/-/vuetify-4.3.1.tgz",
+      "source_digest": "sha512-Za1byYks0LyTwuXozHSI6P82j9NmzB0AJyLD+gRlfSUtj/wK0Lw7eiBVCUZLEcXehNY44CIovJjUKLtsVCN54g==",
+      "shipped_as": "minified into src/utteran_gui/web-next (Vite bundle)",
+      "files": {
+        "web-next/vuetify-4.3.1-LICENSE.md": "70bfef859a7eed41e630a7257ee3772cd98345d21219e3ae3c3e75f91ff55e9c"
+      }
+    },
+    {
+      "id": "npm:@vuetify/v0",
+      "group": "web_next",
+      "ecosystem": "npm",
+      "name": "@vuetify/v0",
+      "version": "1.3.1",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@vuetify/v0/-/v0-1.3.1.tgz",
+      "source_digest": "sha512-NilBnDvGotaP9CGIC+bK7YAcsaCvww9nOEWcPehAYqGqlOIp5xPXbDZUihK9FkoE+Jhz9ZIWUbd5plkMd43JDA==",
+      "shipped_as": "minified into src/utteran_gui/web-next (Vite bundle)",
+      "files": {
+        "web-next/vuetify-v0-1.3.1-LICENSE.md": "70bfef859a7eed41e630a7257ee3772cd98345d21219e3ae3c3e75f91ff55e9c"
+      }
+    },
+    {
+      "id": "npm:@mdi/js",
+      "group": "web_next",
+      "ecosystem": "npm",
+      "name": "@mdi/js",
+      "version": "7.4.47",
+      "license": "Apache-2.0",
+      "source": "https://registry.npmjs.org/@mdi/js/-/js-7.4.47.tgz",
+      "source_digest": "sha512-KPnNOtm5i2pMabqZxpUz7iQf+mfrYZyKCZ8QNz85czgEt7cuHcGorWfdzUMWYA0SD+a6Hn4FmJ+YhzzzjkTZrQ==",
+      "shipped_as": "minified into src/utteran_gui/web-next (Vite bundle)",
+      "files": {
+        "web-next/mdi-js-7.4.47-LICENSE": "f3bc8715bad84b26396bb42d2abd11f919cf58163be158eab79ecbaabf84cdf2",
+        "web-next/Apache-2.0.txt": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      }
+    },
+    {
+      "id": "npm:vite",
+      "group": "web_next",
+      "ecosystem": "npm",
+      "name": "vite",
+      "version": "8.4.4",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/vite/-/vite-8.4.4.tgz",
+      "source_digest": "sha512-UTXAyqEBRcwJNo562rfFirbxBDHRJg7RbYGBdSDsBp+UyZQqc3aOX39Mi0ga4gPT8T0/9w8lMTaDC/RTaJO+RQ==",
+      "shipped_as": "minified into src/utteran_gui/web-next (Vite bundle)",
+      "files": {
+        "web-next/vite-8.4.4-LICENSE": "692057af3d664cbb79ac38293eb50aa3c4987f8182e2a440136e59e08f1b4a54"
+      },
+      "license_source": "https://github.com/vitejs/vite/blob/v8.4.4/LICENSE (tag commit c88b7c42d606c79af71a43bb9275f72fdd1145ab); only Vite core (modulepreload polyfill) is in the bundle, so the bundled-dependency section of the npm LICENSE.md does not apply"
+    },
+    {
+      "id": "npm:@vitejs/plugin-vue",
+      "group": "web_next",
+      "ecosystem": "npm",
+      "name": "@vitejs/plugin-vue",
+      "version": "6.0.10",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@vitejs/plugin-vue/-/plugin-vue-6.0.10.tgz",
+      "source_digest": "sha512-b80aUQh3n+qEzzZm5oQp3rT2QImeCx58K6eFl/RkJ3d65KW0kTuv5lNsLRVAjbW9YRUpo/wzmvzMgV34bTAItA==",
+      "shipped_as": "minified into src/utteran_gui/web-next (Vite bundle)",
+      "files": {
+        "web-next/vitejs-plugin-vue-6.0.10-LICENSE": "29b68325fe026047d13e187b44c33b2acacf7dc647dec4583702e59f235e13b5"
+      }
+    },
+    {
+      "id": "pypi:proxy-tools",
+      "group": "python_fallback",
+      "ecosystem": "pypi",
+      "name": "proxy-tools",
+      "version": "0.1.0",
+      "license": "BSD-style (upstream repository LICENSE.txt, (c) 2013 Armin Ronacher, (c) 2014 Jonathan Tushman) + BSD-3-Clause (Werkzeug 0.9.4, source of the extracted Proxy code)",
+      "source": "https://files.pythonhosted.org/packages/f2/cf/77d3e19b7fabd03895caca7857ef51e4c409e0ca6b37ee6e9f7daa50b642/proxy_tools-0.1.0.tar.gz",
+      "source_digest": "sha256:ccb3751f529c047e2d8a58440d86b205303cf0fe8146f784d1cbcd94f0a28010",
+      "shipped_as": "pure-Python module in the PyInstaller archive",
+      "files": {
+        "python-fallback/proxy-tools-0.1.0.txt": "2764c6483a3b495561bfe689fbac5fcb4574a6cdb612fb62d2f1342fcf3de24c",
+        "python-fallback/proxy-tools-0.1.0-LICENSE.txt": "a428fb8a2e762af3eb0a6edbbb88e9b42ccfee80fd9b423958bcacf9b9abbfe4",
+        "python-fallback/werkzeug-0.9.4-LICENSE": "41fe7d01e6145b3df6e0652b23d0ea1cba050eab48209a99a1ecf3c70afd9e5f"
+      },
+      "license_source": "proxy-tools-0.1.0-LICENSE.txt: https://github.com/jtushman/proxy_tools/blob/db43f1e35d4f90a65c5a4d56d9e9af88212ec6e6/LICENSE.txt (git blob 078411c7399fbc0454f36cbe8c8cdbaaba7ebc95, unchanged since ccd35a5 which precedes the sdist upload); werkzeug-0.9.4-LICENSE: https://files.pythonhosted.org/packages/d8/5e/8abc95630f9c4248edffed30592468f884e845ba656a959a12e452fafcec/Werkzeug-0.9.4.tar.gz (sha256 c1baf7a3e8be70f34d931ee173283f406877bd3d17f372bbe82318a5b3c510cc)"
+    }
+  ]
+}

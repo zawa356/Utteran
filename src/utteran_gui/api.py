@@ -81,6 +81,10 @@ class TokenPayload(BaseModel):
     token: str = Field(min_length=1, max_length=4096)
 
 
+# Same shape as utteran.devices.CUDA_IDENTITY_PATTERN (the GUI never imports core utteran).
+_IDENTITY_PATTERN = r"^[0-9a-f]{16}$"
+
+
 class TranscriptionPayload(BaseModel):
     input_path: str = Field(min_length=1, max_length=32768)
     output_dir: str = Field(min_length=1, max_length=32768)
@@ -92,6 +96,10 @@ class TranscriptionPayload(BaseModel):
     diarization_backend: str = Field(default="pyannote", max_length=100)
     diarization_model: str = Field(default="", max_length=1000)
     diarization_device: str = Field(default="cpu", max_length=100)
+    # P1-2 (optional, backward compatible): the ``identity`` of the device option the user
+    # chose. Required, and must match, when the current option carries one.
+    asr_device_identity: str | None = Field(default=None, pattern=_IDENTITY_PATTERN)
+    diarization_device_identity: str | None = Field(default=None, pattern=_IDENTITY_PATTERN)
     num_speakers: int | None = Field(default=None, ge=1, le=100)
     min_speakers: int | None = Field(default=None, ge=1, le=100)
     max_speakers: int | None = Field(default=None, ge=1, le=100)
@@ -171,13 +179,16 @@ def create_app(
     v1_events_config: Any = None,
     enable_next_ui: bool = False,
     next_ui_root: Path | None = None,
+    v1_product: bool = False,
 ) -> FastAPI:
     """Create one session-scoped application without importing the CLI package.
 
     ``enable_next_ui`` (default off) additionally serves the UI-2 frontend under ``/next/``
     and makes ``/launch`` redirect there. It never enables any ``/api/v1`` surface. The page
     tells the frontend which API it may use (``legacy``, or ``v1-dev`` when the v1 settings
-    and jobs routes are mounted here, i.e. ``--next-ui-v1``).
+    and jobs routes are mounted here, i.e. ``--next-ui-v1``). ``v1_product`` (0.2.0 default
+    start) renders ``v1`` instead of ``v1-dev`` for the same mounted v1 routes: the same API
+    and safety checks, without the development labelling.
     """
     if not session_key:
         raise ValueError("session_key must not be empty")
@@ -285,7 +296,11 @@ def create_app(
     next_bundle = try_load_bundle(next_ui_root or DEFAULT_ASSET_ROOT) if enable_next_ui else None
     # S5-A: the Vue UI uses /api/v1 only when *this* app mounted the v1 settings and jobs
     # routes (the development-only --next-ui-v1). Never chosen by the browser.
-    next_ui_api_mode = "v1-dev" if enable_v1_settings and enable_v1_jobs else "legacy"
+    next_ui_api_mode = "legacy"
+    if enable_v1_settings and enable_v1_jobs:
+        next_ui_api_mode = "v1" if v1_product else "v1-dev"
+    elif v1_product:
+        raise ValueError("the product start requires the v1 settings and jobs applications")
     if next_bundle is not None and not isinstance(next_bundle, NextUiAssetsError):
         app.mount(
             f"{NEXT_UI_PREFIX}/assets",
@@ -618,9 +633,9 @@ def create_app(
     def start_job(payload: TranscriptionPayload) -> dict[str, object]:
         refuse_when_v1_owns_slot()
         snapshot = selected_environment.snapshot(payload.profile)
-        _validate_dynamic_selection(payload, snapshot)
+        identities = _validate_dynamic_selection(payload, snapshot)
         try:
-            result = selected_jobs.start(_to_options(payload))
+            result = selected_jobs.start(_to_options(payload, identities))
             try:
                 selected_settings.remember_directories(
                     input_path=payload.input_path,
@@ -793,12 +808,18 @@ def _default_job_runtime(
             # Presence only; the value is never read into the control store.
             return bool(tokens is not None and tokens.status().configured)
 
+        from utteran_gui.setup_diagnostics import SetupDiagnostics
+        from utteran_gui.setup_trace import SetupLog
+
         components = SetupComponents(
             observer=SetupObserver(
                 cli, models_root=paths.models, credential_present=credential_present
             ),
             adapter=ProductionStepAdapter(cli),
             runner=ProcessChildRunner(popen_factory),
+            diagnostics=SetupDiagnostics(cli),
+            # #101: <data root>/logs/setup (bounded, redacted, private; see setup_trace).
+            log=SetupLog.for_data_root(paths.logs),
         )
     return JobRuntime(
         store_path=paths.control_store,
@@ -821,8 +842,13 @@ def _logging_status(repo_root: Path) -> dict[str, object]:
     }
 
 
-def _to_options(payload: TranscriptionPayload) -> TranscriptionOptions:
+def _to_options(
+    payload: TranscriptionPayload,
+    identities: tuple[str | None, str | None] = (None, None),
+) -> TranscriptionOptions:
     return TranscriptionOptions(
+        asr_device_identity=identities[0],
+        diarization_device_identity=identities[1],
         input_path=payload.input_path,
         output_dir=payload.output_dir,
         profile=payload.profile,
@@ -848,8 +874,11 @@ def _to_options(payload: TranscriptionPayload) -> TranscriptionOptions:
 def _validate_dynamic_selection(
     payload: TranscriptionPayload,
     snapshot: dict[str, object],
-) -> None:
-    """Reject stale or forged choices that current detection did not advertise."""
+) -> tuple[str | None, str | None]:
+    """Reject stale or forged choices that current detection did not advertise.
+
+    Returns the GPU identity digests (ASR, diarization) the run must be bound to.
+    """
     options = snapshot.get("options")
     if not isinstance(options, dict):
         raise HTTPException(status_code=409, detail="Environment detection is unavailable")
@@ -860,6 +889,9 @@ def _validate_dynamic_selection(
         raise HTTPException(status_code=409, detail="ASR model is unavailable")
     if not _contains(asr.get("devices"), "id", payload.asr_device):
         raise HTTPException(status_code=409, detail="ASR device is unavailable")
+    asr_identity = _bound_identity(
+        asr.get("devices"), payload.asr_device, payload.asr_device_identity, "ASR"
+    )
     if (
         payload.asr_backend == "openvino-genai"
         and payload.diarization_enabled
@@ -880,6 +912,39 @@ def _validate_dynamic_selection(
             raise HTTPException(status_code=409, detail="Diarization model is unavailable")
         if not _contains(diarization.get("devices"), "id", payload.diarization_device):
             raise HTTPException(status_code=409, detail="Diarization device is unavailable")
+        diarization_identity = _bound_identity(
+            diarization.get("devices"),
+            payload.diarization_device,
+            payload.diarization_device_identity,
+            "Diarization",
+        )
+        return asr_identity, diarization_identity
+    return asr_identity, None
+
+
+def _bound_identity(
+    devices: object, device_id: str, submitted: str | None, target: str
+) -> str | None:
+    """P1-2: the chosen GPU must still be the same physical GPU; never re-mapped silently.
+
+    An option with an ``identity`` requires the same value from the client (the label the
+    user saw named that GPU). A submitted identity for an option without one cannot be
+    confirmed. Either way the user is told to re-select; values never enter the message.
+    """
+    option = _find_option(devices, device_id)
+    current = None if option is None else option.get("identity")
+    expected = current if isinstance(current, str) and current else None
+    if expected is None and submitted is None:
+        return None
+    if expected is None or submitted != expected:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{target} GPU changed or could not be confirmed as the selected GPU; "
+                "re-select the GPU (no other device is used automatically)"
+            ),
+        )
+    return expected
 
 
 def _find_option(value: object, identifier: str) -> dict[str, object] | None:

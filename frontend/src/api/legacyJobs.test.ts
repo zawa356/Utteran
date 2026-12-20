@@ -167,6 +167,13 @@ describe("TranscriptionPayload body", () => {
       resume_mode: "resume",
       recursive: false,
     });
+    expect(transcriptionBody(request)).not.toHaveProperty("asr_device_identity");
+  });
+
+  it("P1-2: echoes the chosen GPU's identity only when the choice carried one", () => {
+    const body = transcriptionBody({ ...request, asrDeviceIdentity: "0123456789abcdef" });
+    expect(body.asr_device_identity).toBe("0123456789abcdef");
+    expect(body.asr_device).toBe("cuda:0");
   });
 });
 
@@ -262,5 +269,26 @@ describe("submission projection of /api/environment options", () => {
     expect(options.asr[0]!.models).toEqual([{ id: "good", label: "<b>x</b>" }]);
     expect(options.incomplete).toBe(true);
     expect(options.languages).toEqual([]);
+  });
+
+  it("P1-2: keeps a well-formed device identity and drops malformed ones (choice stays ordinal)", () => {
+    const options = jobOptions({
+      asr: [
+        {
+          id: "faster-whisper",
+          models: [{ id: "m" }],
+          devices: [
+            { id: "cuda:0", label: "RTX Same (cuda:0)", identity: "0123456789abcdef" },
+            { id: "cuda:1", label: "CUDA 1 (名称未照合)", identity: "GPU-" + "aaaaaaaa" },
+            { id: "cuda:2", label: "CUDA 2 (名称未照合)" },
+          ],
+        },
+      ],
+    });
+    expect(options.asr[0]!.devices).toEqual([
+      { id: "cuda:0", label: "RTX Same (cuda:0)", identity: "0123456789abcdef" },
+      { id: "cuda:1", label: "CUDA 1 (名称未照合)" },
+      { id: "cuda:2", label: "CUDA 2 (名称未照合)" },
+    ]);
   });
 });

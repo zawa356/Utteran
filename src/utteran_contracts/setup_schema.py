@@ -10,7 +10,10 @@ from pathlib import Path
 from pydantic.json_schema import models_json_schema
 
 from utteran_contracts.schema import normalize_literals
-from utteran_contracts.setup import PUBLIC_MODELS
+from utteran_contracts.setup import PUBLIC_MODELS as SETUP_MODELS
+from utteran_contracts.setup_report import REPORT_MODELS
+
+PUBLIC_MODELS = (*SETUP_MODELS, *REPORT_MODELS)
 
 
 def schema_bytes() -> bytes:

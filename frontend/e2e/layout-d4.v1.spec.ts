@@ -1,9 +1,9 @@
-import { expect, isWorksetPath } from "./fixtures";
+import { expect, inspectorCategory, isWorksetPath, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 import { expectSplitterFeedback } from "./splitterStyle";
 
 test("D4-A Normal arranges input and execution by available width", async ({ app }) => {
-  const input = app.getByTestId("tx-input-path");
+  const input = app.getByTestId("normal-file");
   const run = app.getByTestId("v1-job");
   if (process.env.UI2_SCREENSHOTS) {
     await app.screenshot({ path: "test-results/d4/normal-1280-ja.png" });
@@ -60,7 +60,7 @@ test("D4-A keeps drafts and bounded separator widths through switches", async ({
     if (path.startsWith("/api/") && request.method() !== "GET" && !isWorksetPath(path)) writes.push(path);
   });
   await app.setViewportSize({ width: 1440, height: 900 });
-  const typed = app.getByTestId("tx-input-path").locator("input");
+  const typed = await pathInput(app);
   await typed.fill("/synthetic/draft.wav");
   await typed.evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, cancelable: true, bubbles: true })));
   await expect(typed).toHaveValue("/synthetic/draft.wav");
@@ -68,6 +68,15 @@ test("D4-A keeps drafts and bounded separator widths through switches", async ({
   await expect(typed).toHaveValue("/synthetic/draft.wav");
   const handle = app.getByTestId("resize-inputs");
   await expect(handle).toBeVisible();
+  // The sidebar slides in after the mode switch and narrows the pane area; key steps are measured
+  // against the settled width (the separator's range stops changing).
+  let previous = "";
+  await expect.poll(async () => {
+    const now = (await handle.getAttribute("aria-valuemax")) ?? "";
+    const stable = now !== "" && now === previous;
+    previous = now;
+    return stable;
+  }, { intervals: [150] }).toBe(true);
   await handle.press("Home");
   await expect(handle).toHaveAttribute("aria-valuenow", "260");
   await handle.press("ArrowRight");
@@ -83,6 +92,7 @@ test("D4-A keeps drafts and bounded separator widths through switches", async ({
   const sidebar = app.getByTestId("resize-sidebar");
   await sidebar.press("End");
   await expect(sidebar).toHaveAttribute("aria-valuenow", "360");
+  await inspectorCategory(app, "common", "advanced");
   await app.getByTestId("v1-policy-create-open").click();
   const name = app.getByTestId("v1-policy-name").locator("input");
   await name.fill("Synthetic draft");

@@ -3,9 +3,9 @@ import { createHttpClient } from "../../api/http";
 import { createV1ResourcesApi } from "../../api/v1Resources";
 import { json } from "../../test/fakeFetch";
 import { fakeV1Server, presetWire, V1_PRESET } from "../../test/v1Server";
-import { apiModeFrom, readApiMode } from "./apiMode";
+import { apiModeFrom, isV1, readApiMode } from "./apiMode";
 import { V1LibraryController } from "./library";
-import { commonOverrides, effectiveSettings, policyBody, presetBody, presetDraftIssues } from "./settings";
+import { commonOverrides, cudaPolicyBody, effectiveSettings, policyBody, presetBody, presetDraftIssues } from "./settings";
 
 function library(options: Parameters<typeof fakeV1Server>[0] = {}) {
   const server = fakeV1Server(options);
@@ -29,6 +29,16 @@ describe("API mode comes only from the server page", () => {
     expect(readApiMode(doc('<meta name="utteran-api-mode" content=" v1-dev">'))).toBe("legacy");
     expect(readApiMode(doc('<meta name="utteran-api-mode" content="legacy"><meta name="utteran-api-mode" content="v1-dev">'))).toBe("legacy");
     expect(apiModeFrom(null)).toBe("legacy");
+  });
+
+  it("0.2.0: exactly v1 is the product start (same v1 client), never inferred from look-alikes", () => {
+    expect(readApiMode(doc('<meta name="utteran-api-mode" content="v1">'))).toBe("v1");
+    for (const bad of ["V1", " v1", "v1 ", "product", "v1-product", "v2"]) {
+      expect(readApiMode(doc(`<meta name="utteran-api-mode" content="${bad}">`))).toBe("legacy");
+    }
+    expect(isV1("v1")).toBe(true);
+    expect(isV1("v1-dev")).toBe(true);
+    expect(isV1("legacy")).toBe(false);
   });
 });
 
@@ -55,6 +65,16 @@ describe("B5 helpers", () => {
     expect(body.settings.diarization!.enabled).toBe(false);
     expect(policyBody("cpu")).toEqual({ schema_version: 1, name: "cpu", mode: "auto", fixed_candidate_id: null, allowed_profile_ids: ["cpu"], objective: "balanced", max_memory_bytes: null, fallback: "none", execution_deadline_seconds: null });
     expect(presetDraftIssues({ name: "", model: "bad model", language: "xx", formats: [] })).toEqual(["name", "model", "language", "formats"]);
+  });
+
+  it("#127: a GPU Policy is a new CUDA-only Policy carrying the opaque reference, name and memory", () => {
+    const gpu = { ref: `gpu-${"a".repeat(24)}`, name: "NVIDIA Synthetic GPU", memoryBytes: null };
+    expect(cudaPolicyBody(` Setup cuda（${"x".repeat(200)}）`, gpu)).toMatchObject({
+      allowed_profile_ids: ["cuda"],
+      fallback: "none",
+      cuda_device: { ref: gpu.ref, name: gpu.name, memory_bytes: null },
+    });
+    expect((cudaPolicyBody(` ${"x".repeat(200)}`, gpu).name as string).length).toBe(120);
   });
 });
 

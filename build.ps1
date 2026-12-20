@@ -129,11 +129,51 @@ if ($LASTEXITCODE -ne 0) {
 }
 $PythonExe = Join-Path $BuildVenvDir "Scripts\python.exe"
 
+Write-BuildStep "Building the internal native wheel (utteran-native-fs, E-C2b)"
+# Rust is needed on the build machine only; the frozen GUI carries the compiled .pyd and
+# never needs a toolchain. native\rust-toolchain.toml pins the compiler, Cargo.lock the
+# dependencies. Without the module the GUI keeps Windows re-export disabled (fail closed),
+# so the build refuses to continue instead of shipping that silently.
+if ($null -eq (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw "cargo (Rust, rustup) was not found: install it from https://rustup.rs and re-run"
+}
+$NativeDist = Join-Path $BuildDir "native-wheel"
+uvx --from maturin==1.16.0 maturin build --release --locked `
+    -m (Join-Path $RepoRoot "native\safe-fs-py\Cargo.toml") -o $NativeDist -i $PythonExe
+if ($LASTEXITCODE -ne 0) {
+    throw "native wheel build failed (exit $LASTEXITCODE)"
+}
+$NativeWheel = Get-ChildItem -LiteralPath $NativeDist -Filter "utteran_native_fs-*.whl" |
+    Select-Object -First 1
+if ($null -eq $NativeWheel) {
+    throw "native wheel was not produced"
+}
+uv pip install --python $PythonExe --no-deps $NativeWheel.FullName
+if ($LASTEXITCODE -ne 0) {
+    throw "native wheel install failed (exit $LASTEXITCODE)"
+}
+
 Write-BuildStep "Validating Inno Setup constants"
 & $PythonExe (Join-Path $RepoRoot "scripts\validate_inno_constants.py") `
     (Join-Path $PackagingDir "installer.iss")
 if ($LASTEXITCODE -ne 0) {
     throw "Inno Setup constant validation failed (exit $LASTEXITCODE)"
+}
+
+# H7 (#125): packaging\gui.spec writes THIRD_PARTY_LICENSES\ (license originals of
+# every collected component) next to the exe; never ship a GUI shell without it.
+function Assert-ThirdPartyLicenses([string]$DistDir) {
+    $Index = Join-Path (Join-Path $DistDir "THIRD_PARTY_LICENSES") "INDEX.txt"
+    if (-not (Test-Path -LiteralPath $Index -PathType Leaf)) {
+        throw "PyInstaller output lacks THIRD_PARTY_LICENSES\INDEX.txt: $DistDir"
+    }
+    # #125 sprint 1: the Visual C++ runtime is not redistributed (the user installs
+    # Microsoft's official VC++ Redistributable); packaging/gui.spec drops it.
+    $VcRuntime = Get-ChildItem -LiteralPath $DistDir -Recurse -File |
+        Where-Object { $_.Name -match '^(vcruntime140|msvcp140|vcomp140|concrt140|vccorlib140|vcamp140|mfc140|mfcm140)(_[a-z0-9_]+)?\.dll$' }
+    if ($null -ne $VcRuntime) {
+        throw "PyInstaller output contains the Visual C++ runtime: $(($VcRuntime | ForEach-Object Name) -join ', ')"
+    }
 }
 
 Write-BuildStep "Running PyInstaller (onedir)"
@@ -149,6 +189,7 @@ $GuiExe = Join-Path $GuiDistDir "utteran-gui.exe"
 if (-not (Test-Path -LiteralPath $GuiExe -PathType Leaf)) {
     throw "PyInstaller did not produce $GuiExe"
 }
+Assert-ThirdPartyLicenses $GuiDistDir
 $GuiVersionInfo = (Get-Item -LiteralPath $GuiExe).VersionInfo
 foreach ($EmbeddedVersion in @($GuiVersionInfo.ProductVersion, $GuiVersionInfo.FileVersion)) {
     if ($EmbeddedVersion -ne $Version) {
@@ -207,6 +248,7 @@ $PortableExe = Join-Path $PortableDistDir "utteran-gui.exe"
 if (-not (Test-Path -LiteralPath $PortableExe -PathType Leaf)) {
     throw "Portable PyInstaller did not produce $PortableExe"
 }
+Assert-ThirdPartyLicenses $PortableDistDir
 $PortableVersionInfo = (Get-Item -LiteralPath $PortableExe).VersionInfo
 foreach ($EmbeddedVersion in @($PortableVersionInfo.ProductVersion, $PortableVersionInfo.FileVersion)) {
     if ($EmbeddedVersion -ne $Version) {
@@ -243,8 +285,40 @@ Write-Host $HashLine
 
 $PortablePath = Join-Path $ReleaseDir "utteran-portable-$Version.zip"
 Write-BuildStep "Creating portable ZIP"
-Compress-Archive -Path (Join-Path $PortableDistDir "*") -DestinationPath $PortablePath `
-    -CompressionLevel Optimal
+# Write the ZIP with System.IO.Compression instead of Compress-Archive: Windows PowerShell 5.1's
+# Compress-Archive (Microsoft.PowerShell.Archive 1.0.1.0) writes "\" separators, while the ZIP spec
+# (APPNOTE 4.4.17) requires "/". Same content as before: every file under the portable folder,
+# plus an entry for each empty folder, at Optimal compression.
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$PortableRoot = (Get-Item -LiteralPath $PortableDistDir).FullName.TrimEnd("\") + "\"
+$PortableItems = @(Get-ChildItem -LiteralPath $PortableDistDir -Recurse -Force)
+$PortableNames = @($PortableItems | ForEach-Object { $_.FullName.Substring($PortableRoot.Length) })
+[Array]::Sort($PortableNames, [StringComparer]::Ordinal)
+$PortableStream = [IO.File]::Open($PortablePath, [IO.FileMode]::CreateNew)
+try {
+    $PortableZip = New-Object System.IO.Compression.ZipArchive(
+        $PortableStream, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($RelativeName in $PortableNames) {
+            $SourcePath = Join-Path $PortableRoot $RelativeName
+            $EntryName = $RelativeName.Replace("\", "/")
+            if (Test-Path -LiteralPath $SourcePath -PathType Container) {
+                if (@(Get-ChildItem -LiteralPath $SourcePath -Force).Count -eq 0) {
+                    [void]$PortableZip.CreateEntry("$EntryName/")
+                }
+                continue
+            }
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $PortableZip, $SourcePath, $EntryName,
+                [System.IO.Compression.CompressionLevel]::Optimal)
+        }
+    } finally {
+        $PortableZip.Dispose()
+    }
+} finally {
+    $PortableStream.Dispose()
+}
 $Portable = Get-Item -LiteralPath $PortablePath
 $PortableHash = Get-FileHash -LiteralPath $Portable.FullName -Algorithm SHA256
 $PortableHashLine = "$($PortableHash.Hash.ToLowerInvariant())  $($Portable.Name)"

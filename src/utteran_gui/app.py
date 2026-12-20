@@ -23,10 +23,11 @@ from utteran_gui.instance_guard import (
     launch_mode,
     lock_directory,
     validate_dev_data_root,
+    validate_product_data_root,
 )
 from utteran_gui.logging_runtime import configure_gui_logging, log_stage
 from utteran_gui.settings import TokenStore
-from utteran_paths import DATA_ROOT_ENV, resolve_data_paths
+from utteran_paths import DATA_ROOT_ENV, DEV_MARKER_NAME, resolve_data_paths
 
 WINDOWS_APP_USER_MODEL_ID = "Utteran.Utteran"
 
@@ -210,17 +211,20 @@ def set_windows_app_user_model_id() -> bool:
 
 
 def next_ui_requested(argv: list[str]) -> bool:
-    """The experimental UI-2 frontend is shown only for the exact developer flag.
+    """The UI-2 frontend on the legacy API is shown only for the exact developer flag.
 
-    There is no setting, environment variable or automatic migration that selects it:
-    without ``--next-ui`` the window opens the legacy GUI exactly as before.
+    0.2.0: no argument starts the product v1-connected new UI instead; unknown arguments
+    are refused (``launch_mode`` raises), which this helper reports as not requested.
     """
-    return launch_mode(argv) == "next_ui"
+    try:
+        return launch_mode(argv) == "next_ui"
+    except StartupRefused:
+        return False
 
 
 V1_DEV_WINDOW_TITLE = "utteran [dev: next-ui-v1 - not a product acceptance mode]"
-# Legacy modes keep their original join bound; v1 waits for JobRuntime.shutdown (30 s).
-SERVER_JOIN_TIMEOUT = {"legacy": 5.0, "next_ui": 5.0, "next_ui_v1": 45.0}
+# Legacy modes keep their original join bound; v1 modes wait for JobRuntime.shutdown (30 s).
+SERVER_JOIN_TIMEOUT = {"legacy": 5.0, "next_ui": 5.0, "next_ui_v1": 45.0, "product": 45.0}
 
 
 def acquire_startup_guard(mode: LaunchMode) -> GuiInstanceLock:
@@ -236,11 +240,28 @@ def acquire_startup_guard(mode: LaunchMode) -> GuiInstanceLock:
         os.environ[DATA_ROOT_ENV] = str(root)
         return GuiInstanceLock(root).acquire()
     paths = resolve_data_paths(project_root())
-    return GuiInstanceLock(lock_directory(paths.root)).acquire(create_parent=True)
+    if mode == "product" and os.path.lexists(paths.marker_root / DEV_MARKER_NAME):
+        # Read-only check first, so a refused product start writes nothing into a dev root
+        # (validate_product_data_root re-checks under the lock).
+        raise StartupRefused("product_root_is_dev")
+    lock = GuiInstanceLock(lock_directory(paths.root)).acquire(create_parent=True)
+    if mode == "product":
+        # Under the lock: mark the root this build resolves as the product root (a G-09
+        # development root is refused). The canonical spelling of an explicit root is
+        # pinned for child processes as for --next-ui-v1; the default layout stays unset.
+        try:
+            root = validate_product_data_root()
+        except StartupRefused:
+            lock.release()
+            raise
+        if paths.root is not None:
+            os.environ[DATA_ROOT_ENV] = str(root)
+    return lock
 
 
 def create_mode_app(mode: LaunchMode, session_key: str, *, repo_root: Path, authority: str) -> Any:
-    """Build the FastAPI app for one launch mode. Only ``next_ui_v1`` enables ``/api/v1``."""
+    """Build the FastAPI app for one launch mode. ``product`` (default) and ``next_ui_v1``
+    (development) enable ``/api/v1``; ``legacy`` and ``next_ui`` never do."""
     if mode == "next_ui_v1":
         # Same create_app() boundary as the tests: B5 session/Host/Origin middleware and
         # the B7 activate() cutover are reused, never re-implemented or relaxed here.
@@ -253,6 +274,20 @@ def create_mode_app(mode: LaunchMode, session_key: str, *, repo_root: Path, auth
             enable_v1_setup=True,
             enable_v1_events=True,
             v1_authority=authority,
+        )
+    if mode == "product":
+        # 0.2.0 default: the same create_app() v1 boundary as --next-ui-v1 (session key,
+        # Host/Origin, B7 activate() cutover, one heavy slot), rendered as api mode "v1".
+        return create_app(
+            session_key,
+            repo_root=repo_root,
+            enable_next_ui=True,
+            enable_v1_settings=True,
+            enable_v1_jobs=True,
+            enable_v1_setup=True,
+            enable_v1_events=True,
+            v1_authority=authority,
+            v1_product=True,
         )
     if mode == "next_ui":
         return create_app(session_key, repo_root=repo_root, enable_next_ui=True)
@@ -310,9 +345,9 @@ def main() -> None:
         TokenStore().clear()
         return
     started = time.monotonic()
-    mode = launch_mode(sys.argv)
     set_windows_app_user_model_id()
     try:
+        mode = launch_mode(sys.argv)
         # Before logging, the app, the socket and every store: a refused second GUI
         # touches nothing that the running one owns.
         instance_lock = acquire_startup_guard(mode)

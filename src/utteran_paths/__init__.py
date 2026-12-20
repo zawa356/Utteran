@@ -24,6 +24,17 @@ DEV_MARKER_CONTENT = (
     )
     + "\n"
 )
+# 0.2.0 product data root marker. The default GUI (v1-connected new UI) writes it into the
+# data root it owns on first start; core B4 evidence is accepted in a product-marked or a
+# G-09-marked root only. A root never carries both: the product start refuses a dev root.
+PRODUCT_MARKER_NAME = ".utteran-product-data-root"
+PRODUCT_MARKER_CONTENT = (
+    json.dumps(
+        {"kind": "utteran-product-data-root", "purpose": "v1", "schema_version": 1},
+        sort_keys=True,
+    )
+    + "\n"
+)
 _MARKER_READ_LIMIT = 4096
 # Interrupted B4 evidence writers may leave ``.<scope>.<random>.tmp`` files behind.
 EVIDENCE_TEMP_PATTERN = r"^\.[a-f0-9]{64}\.[a-f0-9]{16}\.tmp$"
@@ -132,21 +143,36 @@ class DataPaths:
         )
 
     @property
-    def capability_evidence(self) -> Path | None:
-        """B4 private smoke evidence (0.1.50). Only below an explicit data root.
+    def marker_root(self) -> Path:
+        """Directory that holds this layout's data-root marker and GUI instance lock.
 
-        The platform default layout has no evidence location at all, so default
-        user installs can never read or write smoke evidence.
+        The explicit root, or the default user data directory (same as the lock).
         """
-        return self.root / "cache" / "capability-evidence-v1" if self.root else None
+        return self.root if self.root else Path(user_data_dir("utteran"))
+
+    @property
+    def capability_evidence(self) -> Path | None:
+        """B4 private smoke evidence (0.1.50; default layout since 0.2.0).
+
+        Resolving it never authorises use: ``evidence_directory`` returns it only for a
+        G-09-marked explicit root or a product-marked root (``is_marked_product_root``).
+        """
+        if self.root:
+            return self.root / "cache" / "capability-evidence-v1"
+        return Path(user_data_dir("utteran")) / "capability-evidence-v1"
 
     @property
     def memory_calibration(self) -> Path:
-        return (
-            self.root / "config" / "memory-calibration.json"
-            if self.root
-            else Path(user_data_dir("utteran")) / "memory-calibration.json"
-        )
+        """Schema-3 scoped calibration (H2-C P2-1); older profiles never write it."""
+        return self._memory_file("memory-calibration-v3.json")
+
+    @property
+    def legacy_memory_calibration(self) -> Path:
+        """File older profiles write; this version only reads it for display."""
+        return self._memory_file("memory-calibration.json")
+
+    def _memory_file(self, name: str) -> Path:
+        return self.root / "config" / name if self.root else Path(user_data_dir("utteran")) / name
 
 
 def resolve_data_paths(project_root: Path | None = None) -> DataPaths:
@@ -172,7 +198,19 @@ def is_marked_dev_root(root: Path) -> bool:
 
     Read-only: never creates the marker (that is ``validate_dev_data_root``'s job).
     """
-    marker = root / DEV_MARKER_NAME
+    return _has_marker(root, DEV_MARKER_NAME, DEV_MARKER_CONTENT)
+
+
+def is_marked_product_root(root: Path) -> bool:
+    """True only when ``root`` holds the exact 0.2.0 product marker (regular, non-link file).
+
+    Read-only: the default GUI start (``validate_product_data_root``) creates it.
+    """
+    return _has_marker(root, PRODUCT_MARKER_NAME, PRODUCT_MARKER_CONTENT)
+
+
+def _has_marker(root: Path, name: str, expected: str) -> bool:
+    marker = root / name
     try:
         info = os.lstat(marker)
         if not stat.S_ISREG(info.st_mode) or info.st_size > _MARKER_READ_LIMIT:
@@ -187,4 +225,4 @@ def is_marked_dev_root(root: Path) -> bool:
         return False
     # Same acceptance as G-09's validate_dev_data_root (Path.read_text translates
     # newlines), so a root G-09 accepts is never refused here, e.g. a CRLF marker.
-    return text.replace("\r\n", "\n").replace("\r", "\n") == DEV_MARKER_CONTENT
+    return text.replace("\r\n", "\n").replace("\r", "\n") == expected

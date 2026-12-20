@@ -27,10 +27,12 @@ these choices):
 
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -59,7 +61,9 @@ def _portable_cmake_flags(flags: Sequence[str]) -> tuple[str, ...]:
 
 WHISPER_CPP_TAG = "v1.9.2"
 WHISPER_CPP_COMMIT = "306c88f4d1286aec1bf96e544632897886af5501"
-WHISPER_CPP_PATCH_LEVEL = "utteran-token-json-original-timeline-v1"
+LEGACY_WHISPER_CPP_PATCH_LEVEL = "utteran-token-json-original-timeline-v1"
+PREVIOUS_PRIVATE_PATCH_LEVEL = "utteran-token-json-original-timeline-private-cli-v2"
+WHISPER_CPP_PATCH_LEVEL = "utteran-token-json-original-timeline-private-cli-v3"
 WHISPER_CPP_REPOSITORY = "https://github.com/ggml-org/whisper.cpp.git"
 
 _TOKEN_JSON_CURRENT_OLD = (
@@ -98,6 +102,11 @@ _BUILD_DIR_SLUGS: dict[str, str] = {
     "openvino_vulkan": "ovvk",
 }
 VARIANT_NAMES: tuple[str, ...] = ("cpu", "openvino", "vulkan", "openvino_vulkan")
+
+#: Distribution builds (#8 H7) must not inherit the CI runner's CPU: ggml's
+#: GGML_NATIVE=OFF keeps its default x86-64 baseline (SSE4.2/AVX/AVX2/BMI2/FMA/F16C).
+DIST_CPU_BASELINE = "x86-64-avx2"
+DIST_CMAKE_FLAGS: tuple[str, ...] = ("-DGGML_NATIVE=OFF",)
 
 _ENV_NATIVE_DIR = "UTTERAN_NATIVE_DIR"
 
@@ -204,21 +213,59 @@ def probe_vulkan_runtime(
     runner: ProcessRunner | None = None,
 ) -> tuple[PrerequisiteCheck, str | None]:
     """Check whether a Vulkan device is usable at runtime, and its name."""
+    check, device, _count = probe_vulkan_runtime_devices(runner)
+    return check, device
+
+
+def probe_vulkan_runtime_devices(
+    runner: ProcessRunner | None = None,
+) -> tuple[PrerequisiteCheck, str | None, int | None]:
+    """Vulkan runtime check, display label and number of non-CPU Vulkan devices.
+
+    vulkaninfo's order is not tied to any GPU selection and whisper.cpp is always given
+    ggml's ``--device 0``. With exactly one Vulkan GPU the label is its name; with more,
+    no specific GPU is claimed (H2C-ADD-02) because device 0 is not attested to any of them.
+    Software (CPU-type) Vulkan devices are not counted.
+    """
     executable = shutil.which("vulkaninfo") or shutil.which("vulkaninfo.exe")
     if executable is None:
-        return PrerequisiteCheck(False, "vulkaninfo が見つかりません。"), None
+        return PrerequisiteCheck(False, "vulkaninfo が見つかりません。"), None, None
     result = (runner or ProcessRunner()).run([executable, "--summary"], timeout=15)
     if result.returncode != 0:
         return (
             PrerequisiteCheck(False, f"vulkaninfo が失敗しました (exit={result.returncode})"),
             None,
+            None,
         )
-    device = None
+    # vulkaninfo --summary prints deviceType *before* deviceName inside each "GPUn:"
+    # block, so keys are grouped per device record, never attached to a neighbour.
+    records: list[dict[str, str]] = []
     for line in result.stdout.splitlines():
-        if "deviceName" in line and "=" in line:
-            device = line.split("=", 1)[1].strip()
-            break
-    return PrerequisiteCheck(True), device
+        if re.match(r"^\s*GPU\d+\s*:\s*$", line):
+            records.append({})
+            continue
+        key, separator, value = line.partition("=")
+        key = key.strip()
+        if not separator or key not in {"deviceName", "deviceType"}:
+            continue
+        if not records or key in records[-1]:
+            records.append({})  # no headers: a repeated key starts the next device
+        records[-1][key] = value.strip()
+    devices = [record for record in records if "deviceName" in record]
+    if len(devices) != len([record for record in records if record]):
+        # A device without a name: the listing is ambiguous, so claim nothing.
+        return PrerequisiteCheck(True), None, None
+    names = [record["deviceName"] for record in devices]
+    cpu_type = [record.get("deviceType", "").upper().endswith("TYPE_CPU") for record in devices]
+    gpus = [name for name, is_cpu in zip(names, cpu_type, strict=True) if not is_cpu]
+    if not names:
+        return PrerequisiteCheck(True), None, 0
+    if len(gpus) == 1:
+        return PrerequisiteCheck(True), gpus[0], 1
+    if not gpus:
+        # Only software devices: keep the historical first-name report, never a GPU claim.
+        return PrerequisiteCheck(True), names[0], 0
+    return PrerequisiteCheck(True), f"Vulkan GPU 0 (個体未確認, {len(gpus)}台検出)", len(gpus)
 
 
 def probe_openvino_gpu() -> tuple[PrerequisiteCheck, str | None]:
@@ -239,6 +286,13 @@ def probe_openvino_gpu() -> tuple[PrerequisiteCheck, str | None]:
         return PrerequisiteCheck(True), full_name
     except Exception as exc:  # report any OpenVINO init failure as unavailable
         return PrerequisiteCheck(False, f"OpenVINO初期化に失敗しました: {exc}"), None
+
+
+def _probe_openvino_package() -> PrerequisiteCheck:
+    """Compile-only check: the openvino package is importable (no device needed)."""
+    if importlib.util.find_spec("openvino") is None:
+        return PrerequisiteCheck(False, "openvino パッケージがありません。")
+    return PrerequisiteCheck(True)
 
 
 def resolve_openvino_cmake_dir() -> Path | None:
@@ -306,6 +360,241 @@ def _patch_whisper_cpp_token_json(source_dir: Path) -> None:
         raise NativeBuildError(f"whisper.cpp token JSON patchを書き込めません: {exc}") from exc
 
 
+_PRIVATE_CLI_ANCHOR = "    if (whisper_params_parse(argc, argv, params) == false) {"
+_PRIVATE_CLI_CODE = r"""    // Bounded NUL-delimited UTF-8 arguments through the worker pipe.
+    std::vector<std::string> utteran_args;
+    std::vector<char *> utteran_argv;
+    const bool utteran_private = argc == 2 && std::string(argv[1]) == "--utteran-stdin";
+    if (utteran_private) {
+        size_t gpus = 0;
+        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+            auto * device = ggml_backend_dev_get(i);
+            auto type = ggml_backend_dev_type(device);
+            if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                ++gpus;
+                fprintf(stderr, "utteran device %s|%s\n",
+                    ggml_backend_dev_name(device), ggml_backend_dev_description(device));
+            }
+        }
+        fprintf(stderr, "utteran gpu count %zu\n", gpus);
+#if defined(_WIN32)
+        if (_setmode(_fileno(stdin), _O_BINARY) == -1) {
+            return 1;
+        }
+#endif
+        utteran_args.emplace_back(argv[0]);
+        std::string arg;
+        size_t bytes = 0;
+        int ch;
+        while ((ch = fgetc(stdin)) != EOF) {
+            if (++bytes > 1024 * 1024 || utteran_args.size() > 128) {
+                return 1;
+            }
+            if (ch == 0) {
+                utteran_args.push_back(std::move(arg));
+                arg.clear();
+            } else {
+                arg.push_back(static_cast<char>(ch));
+            }
+        }
+        if (ferror(stdin) || !arg.empty() || utteran_args.size() < 2) {
+            return 1;
+        }
+        for (auto & value : utteran_args) {
+            utteran_argv.push_back(&value[0]);
+        }
+        argc = static_cast<int>(utteran_argv.size());
+        utteran_argv.push_back(nullptr);
+        argv = utteran_argv.data();
+    }
+
+"""
+
+
+def _patch_whisper_cpp_private_cli(source_dir: Path) -> None:
+    cli_path = source_dir / "examples" / "cli" / "cli.cpp"
+    source = cli_path.read_text(encoding="utf-8")
+    if _PRIVATE_CLI_CODE in source:
+        return
+    if source.count(_PRIVATE_CLI_ANCHOR) != 1:
+        raise NativeBuildError("whisper.cpp private CLI patch anchor mismatch")
+    headers = "#if defined(_WIN32)\n#include <fcntl.h>\n#include <io.h>\n#endif\n"
+    patched = headers + source.replace(_PRIVATE_CLI_ANCHOR, _PRIVATE_CLI_CODE + _PRIVATE_CLI_ANCHOR)
+    cli_path.write_text(patched, encoding="utf-8", newline="\n")
+
+
+def _replace_source(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    if new in text:
+        return
+    if text.count(old) != 1:
+        raise NativeBuildError("whisper.cpp route patch anchor mismatch")
+    path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+
+
+def _patch_whisper_cpp_build_layout(source_dir: Path) -> None:
+    # ExternalProject's default prefix nests the shader compiler's own MSVC
+    # try-compile under ggml/src/ggml-vulkan. FileTracker still has a path limit
+    # even when Python/CMake accept the managed data root's longer path.
+    anchor = "    ExternalProject_Add(\n        vulkan-shaders-gen\n"
+    _replace_source(
+        source_dir / "ggml" / "src" / "ggml-vulkan" / "CMakeLists.txt",
+        anchor,
+        anchor + "        PREFIX ${CMAKE_BINARY_DIR}/sg\n",
+    )
+
+
+def _patch_whisper_cpp_routes(source_dir: Path) -> None:
+    # The selected backend can fail or leave heavy operations on the CPU.
+    # Observe the graph output's scheduled backend after successful execution.
+    core = source_dir / "src" / "whisper.cpp"
+    for tensor, anchor, label in (
+        ("wstate.embd_enc", "    }\n\n    // cross\n", "encoder"),
+        ("logits", "    }\n\n    logits_out.resize(n_tokens*n_vocab);", "decoder"),
+    ):
+        old = (
+            "        if (!ggml_graph_compute_helper(sched, gf, n_threads)) {\n"
+            "            return false;\n        }\n" + anchor
+        )
+        new = (
+            "        if (!ggml_graph_compute_helper(sched, gf, n_threads, false)) {\n"
+            "            return false;\n        }\n"
+            '        if (getenv("UTTERAN_PRIVATE_NATIVE")) {\n'
+            "            auto * route = ggml_backend_sched_get_tensor_backend(\n"
+            f"                sched, {tensor});\n"
+            "            bool mixed = false;\n"
+            "            for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {\n"
+            "                auto * node = ggml_graph_node(gf, i);\n"
+            "                if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) {\n"
+            "                    auto * actual = ggml_backend_sched_get_tensor_backend(\n"
+            "                        sched, node);\n"
+            "                    mixed |= actual != route;\n"
+            "                }\n"
+            "            }\n"
+            f'            WHISPER_LOG_INFO("utteran {label} %s\\n",\n'
+            '                route && !mixed ? ggml_backend_name(route) : "unknown");\n'
+            "        }\n"
+            "        ggml_backend_sched_reset(sched);\n" + anchor
+        )
+        _replace_source(core, old, new)
+    _replace_source(
+        core,
+        "            whisper_openvino_encode(wstate.ctx_openvino, mel, wstate.embd_enc);",
+        "            if (!whisper_openvino_encode(wstate.ctx_openvino, mel, wstate.embd_enc)) {\n"
+        "                return false;\n            }",
+    )
+    ov = source_dir / "src" / "openvino" / "whisper-openvino-encoder.cpp"
+    _replace_source(
+        ov,
+        "    ov::InferRequest inferRequest;",
+        "    ov::InferRequest inferRequest;\n    bool gpu = false;",
+    )
+    previous_route_check = (
+        '        if (const char * expected = getenv("UTTERAN_PRIVATE_NATIVE")) {\n'
+        "            const auto routes = compiledModel.get_property(ov::execution_devices);\n"
+        "            const auto devices = core.get_available_devices();\n"
+        "            size_t gpu_count = 0;\n"
+        "            for (const auto & candidate : devices) {\n"
+        '                if (candidate == "GPU" || candidate.rfind("GPU.", 0) == 0) {\n'
+        "                    ++gpu_count;\n"
+        "                }\n"
+        "            }\n"
+        "            context->gpu = gpu_count == 1 && routes.size() == 1 &&\n"
+        '                (routes[0] == "GPU" || routes[0] == "GPU.0") &&\n'
+        "                core.get_property(routes[0], ov::device::full_name) == expected;\n"
+        "        }\n"
+        "        context->inferRequest = compiledModel.create_infer_request();"
+    )
+    route_check = previous_route_check.replace(
+        "            context->gpu = gpu_count == 1 && routes.size() == 1 &&\n"
+        '                (routes[0] == "GPU" || routes[0] == "GPU.0") &&\n'
+        "                core.get_property(routes[0], ov::device::full_name) == expected;\n",
+        "            if (gpu_count == 1 && routes.size() == 1 &&\n"
+        '                (routes[0] == "GPU" || routes[0] == "GPU.0")) {\n'
+        '                const char * expected_luid = getenv("UTTERAN_PRIVATE_NATIVE_LUID");\n'
+        "                const auto luid = core.get_property(routes[0], ov::device::luid);\n"
+        "                std::string actual_luid;\n"
+        '                const char * hex = "0123456789abcdef";\n'
+        "                for (auto byte : luid.luid) {\n"
+        "                    actual_luid += hex[byte >> 4];\n"
+        "                    actual_luid += hex[byte & 15];\n"
+        "                }\n"
+        "                context->gpu = expected_luid && actual_luid == expected_luid &&\n"
+        "                    core.get_property(routes[0], ov::device::full_name) == expected;\n"
+        "            }\n",
+    )
+    _replace_source(
+        ov,
+        previous_route_check
+        if previous_route_check in ov.read_text(encoding="utf-8")
+        else "        context->inferRequest = compiledModel.create_infer_request();",
+        route_check,
+    )
+    _replace_source(
+        ov,
+        "        ctx->inferRequest.infer();",
+        "        ctx->inferRequest.infer();\n"
+        '        if (getenv("UTTERAN_PRIVATE_NATIVE")) {\n'
+        '            const char * route = ctx->gpu ? "OpenVINO-GPU" : "unknown";\n'
+        '            fprintf(stderr, "utteran encoder %s\\n", route);\n'
+        "        }",
+    )
+
+
+DIST_MANIFEST_NAME = "manifest.json"
+
+
+def _sha256_path(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def distribution_tree_intact(directory: Path, files: Any, manifest_sha256: Any) -> bool:
+    """True only if ``directory`` holds exactly the listed files (plus the archive manifest).
+
+    Every entry must be a regular file (no link, junction or extra folder) with the
+    recorded size and SHA-256. Anything missing, changed or added makes it False.
+    """
+    if not isinstance(files, list) or not files or not isinstance(manifest_sha256, str):
+        return False
+    expected: dict[str, tuple[Any, Any]] = {DIST_MANIFEST_NAME: (None, manifest_sha256)}
+    for item in files:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            return False
+        expected[item["path"]] = (item.get("size"), item.get("sha256"))
+    try:
+        if directory.is_symlink() or not directory.is_dir():
+            return False
+        found: set[str] = set()
+        for root, folders, names in os.walk(directory, followlinks=False):
+            base = Path(root)
+            for name in folders:
+                folder = base / name
+                if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+                    return False
+            for name in names:
+                path = base / name
+                if path.is_symlink() or not path.is_file():
+                    return False
+                found.add(path.relative_to(directory).as_posix())
+        if found != set(expected):
+            return False
+        for name, (size, sha256) in expected.items():
+            path = directory / name
+            if size is not None and path.stat().st_size != size:
+                return False
+            if _sha256_path(path) != sha256:
+                return False
+    except OSError:
+        return False
+    return True
+
+
 class NativeBuilder:
     """Fetch whisper.cpp once and build the requested variants beside it."""
 
@@ -336,19 +625,73 @@ class NativeBuilder:
         if (
             not isinstance(whisper_cpp, dict)
             or whisper_cpp.get("commit") != WHISPER_CPP_COMMIT
-            or whisper_cpp.get("patch_level") != WHISPER_CPP_PATCH_LEVEL
+            or whisper_cpp.get("patch_level")
+            not in {
+                LEGACY_WHISPER_CPP_PATCH_LEVEL,
+                PREVIOUS_PRIVATE_PATCH_LEVEL,
+                WHISPER_CPP_PATCH_LEVEL,
+            }
         ):
             return {}
         return data
+
+    def local_executable(self, manifest: Mapping[str, Any], variant: str) -> Path | None:
+        """The recorded binary when its path/patch level fit; no prebuilt trust check."""
+        if variant not in VARIANT_NAMES:
+            return None
+        backends = manifest.get("backends")
+        entry = backends.get(variant) if isinstance(backends, dict) else None
+        if not isinstance(entry, dict) or entry.get("patch_level") != WHISPER_CPP_PATCH_LEVEL:
+            return None
+        path = Path(str(entry.get("executable", "")))
+        if (
+            not path.is_absolute()
+            or not path.is_file()
+            or not path.resolve().is_relative_to(self.build_dir(variant).resolve())
+            or path.name not in {"whisper-cli.exe", "whisper-cli"}
+        ):
+            return None
+        return path
+
+    def worker_executable(self, manifest: Mapping[str, Any], variant: str) -> Path | None:
+        """Resolve a runnable binary; the single entry check for every run path.
+
+        A local build keeps its existing checks. A prebuilt entry (#8 H7) is used only
+        when it is exactly the asset pinned in the shipped catalog: pinned archive and
+        manifest digests, the exact file set, the executable and this host's
+        compatibility (AVX2, OpenVINO version). A developer fixture catalog is never
+        trusted here, so a fixture install is not runnable (fail closed).
+        """
+        path = self.local_executable(manifest, variant)
+        if path is None:
+            return None
+        entry = manifest["backends"][variant]
+        if "distribution" not in entry:
+            return path
+        from utteran import native_dist
+        from utteran_contracts.native_catalog import native_asset
+
+        asset = native_asset(self.platform, variant)
+        if asset is None or not native_dist.distribution_runnable(self, variant, entry, asset):
+            return None
+        return path
 
     def build_all(
         self,
         *,
         variants: Sequence[str] = VARIANT_NAMES,
         force: bool = False,
+        distribution: bool = False,
     ) -> dict[str, Any]:
-        """Build every requested, prerequisite-satisfying variant; skip the rest."""
+        """Build every requested, prerequisite-satisfying variant; skip the rest.
+
+        ``distribution`` is the explicit developer/CI compile-only path (#8 H7):
+        it skips the build-time OpenVINO *GPU* probe (CI has no GPU; the package
+        and its CMake config are still required) and builds for the portable CPU
+        baseline. Runtime device/route/readiness checks are untouched.
+        """
         self._ensure_source(force=force)
+        extra = DIST_CMAKE_FLAGS if distribution else ()
         cmake = self._find_cmake()
         existing = self.load_manifest()
         results: dict[str, BuildResult] = {}
@@ -360,7 +703,7 @@ class NativeBuilder:
                 results["cpu"] = self._build_variant(
                     "cpu",
                     cmake,
-                    ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=OFF"),
+                    ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=OFF", *extra),
                     force=force,
                     existing=existing,
                 )
@@ -369,7 +712,7 @@ class NativeBuilder:
 
         openvino_ok = False
         if "openvino" in requested or "openvino_vulkan" in requested:
-            check, _device = probe_openvino_gpu()
+            check = _probe_openvino_package() if distribution else probe_openvino_gpu()[0]
             openvino_dir = resolve_openvino_cmake_dir() if check.available else None
             if not check.available:
                 errors["openvino"] = check.detail or "OpenVINOが利用できません。"
@@ -384,6 +727,7 @@ class NativeBuilder:
                             "-DWHISPER_OPENVINO=ON",
                             "-DGGML_VULKAN=OFF",
                             f"-DOpenVINO_DIR={openvino_dir}",
+                            *extra,
                         ),
                         force=force,
                         existing=existing,
@@ -407,7 +751,7 @@ class NativeBuilder:
                     results["vulkan"] = self._build_variant(
                         "vulkan",
                         cmake,
-                        ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=ON"),
+                        ("-DWHISPER_OPENVINO=OFF", "-DGGML_VULKAN=ON", *extra),
                         force=force,
                         existing=existing,
                         requires=("vulkan",),
@@ -428,6 +772,7 @@ class NativeBuilder:
                             "-DWHISPER_OPENVINO=ON",
                             "-DGGML_VULKAN=ON",
                             f"-DOpenVINO_DIR={openvino_dir}",
+                            *extra,
                         ),
                         force=force,
                         existing=existing,
@@ -443,6 +788,7 @@ class NativeBuilder:
             {
                 name: {
                     **entry,
+                    "patch_level": entry.get("patch_level", existing["whisper_cpp"]["patch_level"]),
                     "cmake_flags": list(
                         _portable_cmake_flags(
                             tuple(str(flag) for flag in entry.get("cmake_flags", []))
@@ -459,6 +805,7 @@ class NativeBuilder:
             {
                 name: {
                     "executable": str(result.executable),
+                    "patch_level": WHISPER_CPP_PATCH_LEVEL,
                     "cmake_flags": list(_portable_cmake_flags(result.cmake_flags)),
                     "requires": list(result.requires),
                 }
@@ -496,6 +843,9 @@ class NativeBuilder:
         if isinstance(backends, dict):
             for name, entry in backends.items():
                 if not isinstance(entry, dict):
+                    continue
+                if "distribution" in entry:
+                    runnable[name] = self.worker_executable(manifest, name) is not None
                     continue
                 executable = entry.get("executable")
                 runnable[name] = bool(executable) and Path(str(executable)).is_file()
@@ -543,6 +893,9 @@ class NativeBuilder:
             result = self.runner.run([git, "-C", str(self.source_dir), "rev-parse", "HEAD"])
             if result.returncode == 0 and result.stdout.strip() == WHISPER_CPP_COMMIT and not force:
                 _patch_whisper_cpp_token_json(self.source_dir)
+                _patch_whisper_cpp_private_cli(self.source_dir)
+                _patch_whisper_cpp_routes(self.source_dir)
+                _patch_whisper_cpp_build_layout(self.source_dir)
                 return
             fetch = self.runner.run(
                 [
@@ -586,6 +939,9 @@ class NativeBuilder:
         if verify.returncode != 0 or verify.stdout.strip() != WHISPER_CPP_COMMIT:
             raise NativeBuildError("取得したwhisper.cppのコミットが期待値と一致しません。")
         _patch_whisper_cpp_token_json(self.source_dir)
+        _patch_whisper_cpp_private_cli(self.source_dir)
+        _patch_whisper_cpp_routes(self.source_dir)
+        _patch_whisper_cpp_build_layout(self.source_dir)
 
     def _build_variant(
         self,
@@ -604,9 +960,12 @@ class NativeBuilder:
             if isinstance(current, dict):
                 executable = Path(str(current.get("executable", "")))
                 current_flags = tuple(str(flag) for flag in current.get("cmake_flags", []))
-                if executable.is_file() and _portable_cmake_flags(
-                    current_flags
-                ) == _portable_cmake_flags(flags):
+                if (
+                    current.get("patch_level", existing.get("whisper_cpp", {}).get("patch_level"))
+                    == WHISPER_CPP_PATCH_LEVEL
+                    and executable.is_file()
+                    and _portable_cmake_flags(current_flags) == _portable_cmake_flags(flags)
+                ):
                     return BuildResult(name, executable, flags, requires)
 
         build_dir = self.build_dir(name)
@@ -721,7 +1080,8 @@ class NativeBuilder:
         log_dir.mkdir(parents=True, exist_ok=True)
         path = log_dir / f"native-build-{variant}-{step}-{int(time.time())}.log"
         path.write_text(
-            "command: " + subprocess.list2cmdline(list(command)) + "\n\n"
+            "command: " + subprocess.list2cmdline(list(command)) + "\n"
+            f"exit_code: {result.returncode}\n\n"
             "stdout:\n" + result.stdout + "\n\nstderr:\n" + result.stderr + "\n",
             encoding="utf-8",
         )

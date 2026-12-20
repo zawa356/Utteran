@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { mdiArrowRight, mdiInformationOutline, mdiRefresh } from "@mdi/js";
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted } from "vue";
 import { fileName } from "../../api/legacyJobs";
 import ErrorAlert from "../../components/ErrorAlert.vue";
+import JobStateChip from "../../components/job/JobStateChip.vue";
 import { useCore } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
 import { useCodeText } from "../../composables/v1";
@@ -50,39 +52,38 @@ function place(g: LogicalJob): string {
 </script>
 
 <template>
+  <!-- #96: the prototype's short queue (expert/QueuePane.vue, `.p-mini`) on the real board. -->
   <section class="u-stack" aria-labelledby="v1-board-heading" data-testid="v1-board" :data-phase="s.phase">
-    <h2 id="v1-board-heading" class="u-subheading">{{ t("v1.board.title") }}</h2>
+    <div class="u-row">
+      <h3 id="v1-board-heading" class="text-body-large font-weight-medium">{{ t("v1.board.title") }}</h3>
+      <span v-if="s.phase === 'done'" class="text-body-medium">{{ t("ui3.queue.count", { count: s.queue.length }) }}</span>
+      <v-spacer />
+      <v-btn variant="text" :icon="mdiRefresh" :loading="s.phase === 'pending'" :aria-label="t('v1.board.refresh')" :title="t('v1.board.refresh')" data-testid="v1-board-refresh" @click="board.refresh()" />
+    </div>
     <ErrorAlert v-if="s.phase === 'error' && s.error" :error="s.error" testid="v1-board-error" @retry="board.refresh()" />
 
-    <v-alert
-      v-if="s.action"
-      :type="s.action.phase === 'done' ? 'success' : s.action.phase === 'pending' ? 'info' : 'warning'"
-      density="compact"
-      role="status"
-      data-testid="v1-board-action"
-      :data-kind="s.action.kind"
-      :data-action-phase="s.action.phase"
+    <div
+      v-if="s.action && (s.action.phase === 'pending' || s.action.phase === 'done')" class="p-feedback" role="status"
+      data-testid="v1-board-action" :data-kind="s.action.kind" :data-action-phase="s.action.phase"
     >
+      <v-icon :icon="mdiInformationOutline" size="small" aria-hidden="true" />
+      <span>{{ t(`v1.board.action.${s.action.phase}` as MessageKey) }}</span>
+      <v-btn v-if="s.action.phase === 'done'" variant="text" color="primary" density="compact" data-testid="v1-board-action-close" @click="board.dismissAction()">{{ t("v1.board.action.close") }}</v-btn>
+    </div>
+    <v-alert v-else-if="s.action" type="warning" variant="outlined" role="status" data-testid="v1-board-action" :data-kind="s.action.kind" :data-action-phase="s.action.phase">
       {{ t(`v1.board.action.${s.action.phase}` as MessageKey) }}
-      <span v-if="s.action.error?.code" class="text-caption"> ({{ reason(s.action.error.code) }})</span>
-      <template #append>
-        <v-btn v-if="s.action.phase === 'unknown'" variant="text" size="small" data-testid="v1-board-recheck" @click="board.recheck()">{{ t("v1.unknown.recheck") }}</v-btn>
-        <v-btn v-if="s.action.phase !== 'pending' && s.action.phase !== 'unknown'" variant="text" size="small" data-testid="v1-board-action-close" @click="board.dismissAction()">{{ t("v1.board.action.close") }}</v-btn>
-      </template>
+      <span v-if="s.action.error?.code" class="text-body-small"> ({{ reason(s.action.error.code) }} <code>{{ s.action.error.code }}</code>)</span>
+      <div>
+        <v-btn v-if="s.action.phase === 'unknown'" class="ml-n2" variant="text" color="primary" data-testid="v1-board-recheck" @click="board.recheck()">{{ t("v1.unknown.recheck") }}</v-btn>
+        <v-btn v-else class="ml-n2" variant="text" data-testid="v1-board-action-close" @click="board.dismissAction()">{{ t("v1.board.action.close") }}</v-btn>
+      </div>
     </v-alert>
 
-    <div class="u-row">
-      <v-btn variant="text" size="small" :loading="s.phase === 'pending'" data-testid="v1-board-refresh" @click="board.refresh()">{{ t("v1.board.refresh") }}</v-btn>
-      <v-btn variant="text" size="small" data-testid="v1-board-open-queue" @click="core.shell.navigate('queue')">{{ t("section.queue") }}</v-btn>
-      <v-btn variant="text" size="small" data-testid="v1-board-open-results" @click="core.shell.navigate('results')">{{ t("results.open") }}</v-btn>
-    </div>
-
     <div data-testid="v1-board-queue" :data-count="s.queue.length">
-      <p v-if="summary.length < s.queue.length" class="text-caption">{{ t("v1.board.summaryCount", { shown: summary.length, total: s.queue.length }) }}</p>
-      <p v-if="s.phase === 'idle' || s.phase === 'pending'" role="status" class="text-body-2">{{ t("queue.loading") }}</p>
-      <p v-if="s.phase === 'done' && s.queue.length === 0" class="text-body-2">{{ t("v1.board.emptyQueue") }}</p>
-      <v-list v-if="s.queue.length > 0" density="compact" lines="three">
-        <v-list-item
+      <p v-if="s.phase === 'idle' || s.phase === 'pending'" role="status" class="text-body-medium">{{ t("queue.loading") }}</p>
+      <p v-if="s.phase === 'done' && s.queue.length === 0" class="text-body-medium">{{ t("v1.board.emptyQueue") }}</p>
+      <ul v-if="s.queue.length > 0" class="p-mini">
+        <li
           v-for="g in summary"
           :key="g.rootId"
           data-testid="v1-board-row"
@@ -92,28 +93,38 @@ function place(g: LogicalJob): string {
           :data-attempts="g.attempts.length"
           :data-open="g.open.length"
         >
-          <v-list-item-title class="u-break" data-testid="v1-board-row-title">{{ t("v1.board.row", { status: status(shown(g).status), label: label(g) }) }}</v-list-item-title>
-          <v-list-item-subtitle class="u-break">
-            {{ t("v1.board.rowMeta", { attempts: g.attempts.length, model: shown(g).spec.modelId, profile: shown(g).spec.profileId, created: g.attempts[0]!.createdAt }) }}
-          </v-list-item-subtitle>
-          <div class="text-caption" data-testid="v1-board-row-place">{{ place(g) }}</div>
-          <div class="text-caption u-break">{{ t("v1.board.rowJob", { id: shown(g).id }) }}</div>
-          <div v-if="shown(g).errorCode" class="text-caption" data-testid="v1-board-row-error">{{ reason(shown(g).errorCode!) }}</div>
-          <div v-if="shown(g).blockReason" class="text-caption" data-testid="v1-board-row-block">{{ reason(shown(g).blockReason!) }}</div>
-          <!-- A branched chain: every unfinished internal job is listed and cancelled by its own id. -->
-          <v-alert v-if="g.open.length > 1" type="warning" density="compact" class="mt-1" data-testid="v1-board-row-branches">
-            {{ t("v1.board.branches", { count: g.open.length }) }}
-            <ul class="u-notes">
-              <li v-for="branch in g.open" :key="branch.id" class="u-break" data-testid="v1-board-branch" :data-job="branch.id" :data-status="branch.status">
-                {{ status(branch.status) }} · {{ branch.id }}
-              </li>
-            </ul>
-          </v-alert>
-          <div v-else-if="g.branched" class="text-caption" data-testid="v1-board-row-branched">{{ t("v1.board.branched") }}</div>
-          <div v-if="g.rerunOfRootId" class="text-caption">{{ t("v1.board.rerunOf", { id: g.rerunOfRootId }) }}</div>
-          <div v-if="g.incomplete" class="text-caption" data-testid="v1-board-row-incomplete">{{ t("v1.board.incomplete") }}</div>
-        </v-list-item>
-      </v-list>
+          <span class="p-mini__name" data-testid="v1-board-row-title">
+            <span class="p-ellipsis p-line" :title="label(g)">{{ label(g) }}</span>
+            <span class="p-ellipsis p-line text-body-medium" :title="shown(g).id">{{ shown(g).id }} · {{ shown(g).spec.modelId }}</span>
+          </span>
+          <JobStateChip :status="shown(g).status" :label="status(shown(g).status)" />
+          <span aria-hidden="true"></span>
+          <div class="p-mini__sub">
+            <span data-testid="v1-board-row-place">{{ place(g) }}</span>
+            <span v-if="g.attempts.length > 1"> · {{ t("queue.attempts", { count: g.attempts.length }) }}</span>
+            <div v-if="shown(g).errorCode" class="text-error" data-testid="v1-board-row-error">{{ reason(shown(g).errorCode!) }}</div>
+            <div v-if="shown(g).blockReason" data-testid="v1-board-row-block">{{ reason(shown(g).blockReason!) }}</div>
+            <!-- A branched chain: every unfinished internal job is listed (it is cancelled by its own id on the queue page). -->
+            <div v-if="g.open.length > 1" class="text-warning" data-testid="v1-board-row-branches">
+              {{ t("v1.board.branches", { count: g.open.length }) }}
+              <ul class="p-bullets">
+                <li v-for="branch in g.open" :key="branch.id" class="p-break" data-testid="v1-board-branch" :data-job="branch.id" :data-status="branch.status">
+                  {{ status(branch.status) }} · {{ branch.id }}
+                </li>
+              </ul>
+            </div>
+            <div v-else-if="g.branched" data-testid="v1-board-row-branched">{{ t("v1.board.branched") }}</div>
+            <div v-if="g.rerunOfRootId" class="p-break">{{ t("v1.board.rerunOf", { id: g.rerunOfRootId }) }}</div>
+            <div v-if="g.incomplete" data-testid="v1-board-row-incomplete">{{ t("v1.board.incomplete") }}</div>
+          </div>
+        </li>
+      </ul>
+    </div>
+    <div class="p-links">
+      <v-btn variant="text" color="primary" :append-icon="mdiArrowRight" data-testid="v1-board-open-queue" @click="core.shell.navigate('queue')">
+        {{ summary.length < s.queue.length ? t("v1.board.openMore", { count: s.queue.length - summary.length }) : t("section.queue") }}
+      </v-btn>
+      <v-btn variant="text" color="primary" :append-icon="mdiArrowRight" data-testid="v1-board-open-results" @click="core.shell.navigate('results')">{{ t("results.open") }}</v-btn>
     </div>
   </section>
 </template>

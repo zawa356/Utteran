@@ -4,6 +4,8 @@ Short rules only. Long specifications live in the linked documents; do not dupli
 
 ## Read first
 
+0. [Roadmap #17](https://github.com/zawa356/Utteran/issues/17) and [Stabilization #105](https://github.com/zawa356/Utteran/issues/105) — current order, scope, and next task. Check the target SHA and open PRs before work. GitHub Issues are the durable task/decision ledger; keep the issue body current, record PR/CI/real-hardware evidence, and do not leave decisions only in chat. Code/schema describe observed behavior, not necessarily the approved target specification. Older phase documents and AISTATE entries are historical unless confirmed current. Do not publish private evidence.
+
 1. [docs/architecture/README.md](docs/architecture/README.md) — which documents are current vs. historical.
 2. [docs/architecture/backend/README.md](docs/architecture/backend/README.md) — current backend state and limits.
 3. [AISTATE.md](AISTATE.md) top section — latest work state. [docs/リリース手順.md](docs/リリース手順.md) — versioning.
@@ -14,14 +16,19 @@ Priority when sources disagree: code → offline schemas (`docs/architecture/b*/
 
 ## Execution boundaries (do not break)
 
-- Default GUI/CLI startup (`utteran_gui/app.py` → `create_app(session_key, repo_root=...)`) must stay legacy-only:
-  no `/api/v1`, no control/settings v1 DB, no heavy imports. v1 (B5–B9) is explicit opt-in only.
-- The next UI (`/next/`, `docs/architecture/ui2/`) is shown only with `utteran-gui --next-ui` (`enable_next_ui`);
-  it never enables v1, and the legacy CSP/`/launch` stay unchanged by default. Never relax `script-src` or add `unsafe-*`.
-- `--next-ui-v1` (G-09) is a temporary development-only flag: exact argv match, a marked dedicated `UTTERAN_DATA_ROOT` only,
-  socket bound before `create_app()`. Every GUI mode takes the per-data-root OS lock before building the app; never weaken it.
-- The Vue UI's API mode comes only from the server-rendered `<meta name="utteran-api-mode">` (`legacy` | `v1-dev`, S5-A);
-  never from URL, storage or input. In `v1-dev` transcription goes through B5/B7 only (no legacy start, no fallback).
+- 0.2.0 ([#105 sprint 2](https://github.com/zawa356/Utteran/issues/105#issuecomment-7869244858), owner decision 2026-12-20):
+  `utteran-gui` without arguments is the **product** start: the v1-connected new UI (`/next/`, api mode `v1`) through the
+  same `create_app()` v1 boundary as `--next-ui-v1` (session key, Host/Origin, B7 `activate()` cutover, one heavy slot,
+  shutdown order). Its data root is the one the build resolves (`UTTERAN_DATA_ROOT`/portable, else the platform default);
+  it receives a fixed product marker under the GUI lock, a G-09 dev root is refused, and nothing is migrated, deleted or
+  reinitialised. Unknown start arguments are refused (never rounded to a mode). The CLI is unchanged.
+- Explicit non-default GUI modes: `--legacy-ui` (legacy UI + legacy API, no `/api/v1`, no v1 DB), `--next-ui`
+  (Vue + legacy API, never v1), and `--next-ui-v1` (G-09, development only: exact argv, a marked dedicated
+  `UTTERAN_DATA_ROOT`, refused for distributions). Every GUI mode takes the per-data-root OS lock before building
+  the app and binds its socket before `create_app()`; never weaken it. Never relax `script-src` or add `unsafe-*`.
+- B4 smoke evidence is read/written only below a G-09-marked dev root or a product-marked root (`evidence_directory`).
+- The Vue UI's API mode comes only from the server-rendered `<meta name="utteran-api-mode">` (`legacy` | `v1-dev` | `v1`);
+  never from URL, storage or input. In `v1-dev`/`v1` transcription goes through B5/B7 only (no legacy start, no fallback).
 - `utteran_contracts` must not import `utteran`, `utteran_gui`, or inference libraries.
   The GUI process never imports core `utteran`; it talks to profile venvs via subprocesses.
 - Fail closed: no silent fallback to an unsupported backend or the legacy CLI; unknown store schema is refused;
@@ -57,3 +64,13 @@ An audit exception exists only as an owner-approved, ≤31-day, single-advisory 
 - Bump the patch version per work unit (`pyproject.toml`, `uv.lock`, `変更履歴.md`); no tags or releases.
 - Do not push to `main`, force-push, rebase shared branches, merge, or mark PRs ready unless the owner asks.
 - Record real numbers (CI run URL, HEAD SHA, pass/fail/skip) and say plainly what was not verified on real hardware.
+- UI changes: capture representative before/after PNGs of the real bundle with Playwright (synthetic data only), push them to a
+  separate review branch (never the product PR), and link them in the PR at a fixed commit with the code SHA they show.
+- Avoid over-engineering ([#17](https://github.com/zawa356/Utteran/issues/17)): fix concrete safety/function problems (P0/P1) and approved UX;
+  take other P2 only when cheap; defer P3 and unproven ideas with a one-line reason. No full audits, abstraction for its own sake,
+  endless visual polish, or new coverage targets. Stop when no concrete serious issue remains and the existing CI passes; zero
+  findings is not the exit condition. Unverified is never PASS.
+- Agents: give subagents an explicit model — `sonnet` for normal implementation/review, `haiku` for lookup, extraction and routine
+  edits; keep `opus` for overall design, shared contracts/safety boundaries, hard debugging and final integration. Escalate only
+  when the cheaper model is not enough. Start only the agents a task needs (about 2–3 at a time), scope their context, and avoid
+  duplicate investigation or reviews. Model choice never relaxes a quality gate.

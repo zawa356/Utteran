@@ -675,7 +675,7 @@ def test_resolution_replay_is_keyed(env: Env) -> None:
 @pytest.mark.parametrize(
     "updates, status",
     [
-        (lambda s: s["diarization"].update(enabled=True), 422),
+        (lambda s: s["diarization"].update(enabled=True), 409),
         (
             lambda s: s["asr"].update(
                 extra_arguments={
@@ -691,7 +691,7 @@ def test_resolution_replay_is_keyed(env: Env) -> None:
                 s["asr"].update(backend="whisper-cpp", faster_whisper=None)
                 or s["asr"].pop("faster_whisper")
             ),
-            422,
+            409,
         ),
     ],
 )
@@ -702,7 +702,7 @@ def test_worker_unsupported_settings_are_refused_declaratively(
     with pytest.raises(AdmissionError) as excinfo:
         env.resolution(env.session(env.file("a.wav")))
     assert excinfo.value.status == status
-    assert env.provider.calls == 0  # never resolved, never routed to the legacy CLI
+    assert (env.provider.calls == 0) == (status == 422)
 
 
 @pytest.mark.parametrize(
@@ -978,6 +978,12 @@ class FakeRunner:
             raise WorkerClientError(WorkerErrorCode.CANCELLED)
         if self.mode == "crash":
             raise WorkerClientError(WorkerErrorCode.WORKER_CRASH)
+        if self.mode == "descendant_unconfirmed":
+            raise WorkerClientError(
+                WorkerErrorCode.WORKER_CRASH,
+                child_exit_unconfirmed=True,
+                descendants_unverified=True,
+            )
         if self.mode == "artifact_invalid":
             raise WorkerClientError(WorkerErrorCode.ARTIFACT_INVALID)
         artifact = WorkerArtifact(path=str(self.env.output / "a.srt"), size=1, sha256="a" * 64)
@@ -1204,6 +1210,25 @@ def test_unobserved_child_exit_keeps_slot_and_requires_recovery(env: Env) -> Non
             child.wait()
 
 
+def test_descendant_uncertainty_survives_worker_and_owner_exit(env: Env) -> None:
+    job = env.submit(env.file("a.wav")).batch.jobs[0]
+    runner = FakeRunner(env)
+    runner.mode = "descendant_unconfirmed"
+    assert dispatcher(env, runner).run_once()
+    assert runner.children and runner.children[0].poll() == 0
+    before = env.store.get_job(job.id)
+    assert before.status == "running" and before.recovery_required == "recovery_launch_unconfirmed"
+
+    class Verifier:
+        def check(self, _identity):
+            return Liveness.GONE
+
+    restarted = JobControlStore(env.store.path)
+    assert job.id in restarted.recover(Verifier()).recovery_required
+    assert restarted.get_job(job.id).revision == before.revision
+    assert restarted.active_job() is not None
+
+
 def test_stale_fencing_token_is_rejected(env: Env) -> None:
     job = env.submit(env.file("a.wav")).batch.jobs[0]
     grant = env.store.begin_attempt(job.id, 1, current_owner())
@@ -1305,6 +1330,34 @@ def test_shutdown_cancels_cooperatively(env: Env) -> None:
     assert runner.started.wait(10)
     assert d.stop(10)
     assert env.store.get_job(job.id).status == "cancelled" and env.store.active_job() is None
+
+
+def test_shutdown_during_job_prestart_does_not_claim_or_launch(env: Env) -> None:
+    job = env.submit(env.file("a.wav")).batch.jobs[0]
+    runner = FakeRunner(env)
+    prepared, release = threading.Event(), threading.Event()
+
+    def prestart(_snapshot: JobSnapshot) -> None:
+        prepared.set()
+        assert release.wait(10)
+
+    dispatcher = JobDispatcher(
+        env.store,
+        prestart=prestart,
+        runner=runner,
+        owner=current_owner(),
+        job_dir=env.tmp / "jobs",
+    )
+    dispatcher.start()
+    try:
+        assert prepared.wait(10)
+        assert not dispatcher.stop(0)
+    finally:
+        release.set()
+        assert dispatcher.stop(10)
+    queued = env.store.get_job(job.id)
+    assert queued.status == "queued" and queued.attempts == ()
+    assert env.store.active_job() is None and runner.requests == []
 
 
 def test_plan_request_refuses_unsupported_snapshots(env: Env) -> None:

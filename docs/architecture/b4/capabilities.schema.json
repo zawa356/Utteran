@@ -301,7 +301,8 @@
             "gpu",
             "npu",
             "openvino-gpu",
-            "unknown"
+            "unknown",
+            "vulkan"
           ],
           "title": "Encoder Observed",
           "type": "string"
@@ -595,6 +596,42 @@
       "title": "CapabilityRecipe",
       "type": "object"
     },
+    "CudaDeviceSelection": {
+      "additionalProperties": false,
+      "description": "One explicitly chosen CUDA GPU: opaque reference plus its attested display facts.\n\n``name``/``memory_bytes`` are what the person saw; the B4 smoke re-checks both against\nNVML for the referenced GPU, so a label can never name another device. Unknown total\nmemory stays ``null`` (never guessed).",
+      "properties": {
+        "memory_bytes": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Memory Bytes"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "pattern": "^gpu-[0-9a-f]{24}$",
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "name",
+        "memory_bytes"
+      ],
+      "title": "CudaDeviceSelection",
+      "type": "object"
+    },
     "DeploymentInventory": {
       "additionalProperties": false,
       "properties": {
@@ -620,6 +657,32 @@
             }
           ],
           "default": null
+        },
+        "diarization_available_memory_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diarization Available Memory Bytes"
+        },
+        "diarization_required_memory_bytes": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diarization Required Memory Bytes"
         },
         "identity": {
           "$ref": "#/$defs/ExecutionIdentity"
@@ -1236,7 +1299,10 @@
           "title": "Runtime Fingerprint"
         },
         "smoke_version": {
-          "const": 1,
+          "enum": [
+            1,
+            2
+          ],
           "title": "Smoke Version",
           "type": "integer"
         }
@@ -1729,6 +1795,9 @@
           "title": "Allowed Profile Ids",
           "type": "array"
         },
+        "cuda_device": {
+          "$ref": "#/$defs/CudaDeviceSelection"
+        },
         "execution_deadline_seconds": {
           "anyOf": [
             {
@@ -2032,7 +2101,8 @@
             "gpu",
             "npu",
             "openvino-gpu",
-            "selected-device"
+            "selected-device",
+            "vulkan"
           ],
           "title": "Encoder",
           "type": "string"
@@ -2550,6 +2620,15 @@
           "minimum": 0,
           "title": "Vad Threshold",
           "type": "number"
+        },
+        "variant": {
+          "enum": [
+            "openvino",
+            "openvino_vulkan",
+            "vulkan"
+          ],
+          "title": "Variant",
+          "type": "string"
         }
       },
       "title": "WhisperCppSettings",

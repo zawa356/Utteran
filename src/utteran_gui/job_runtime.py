@@ -40,6 +40,10 @@ class SetupComponents:
     adapter: Any
     runner: Any
     work_dir: Path | None = None
+    # F-B: read-only diagnostics (OS / VC++ / runtime probe). Optional: tests may omit it.
+    diagnostics: Any = None
+    # #101: private per-attempt setup diagnostics (setup_trace.SetupLog). Optional.
+    log: Any = None
 
 
 class RuntimeStateError(Exception):
@@ -88,6 +92,10 @@ class JobRuntime:
         self.last_compaction: Any = None
         self.state: Literal["inactive", "active"] = "inactive"
         self.store: JobControlStore | None = None
+        from utteran_gui.execution_gate import ExecutionGate
+
+        # 束F: one gate for the dispatcher and the setup diagnostics' runtime probe.
+        self.execution_gate = ExecutionGate()
         self.admission: JobAdmission | None = None
         self.dispatcher: JobDispatcher | None = None
         # C2c: deletion plans/executions, only on a layout v8 store (None otherwise).
@@ -165,6 +173,7 @@ class JobRuntime:
                         runner=self.setup.runner,
                         lease_seconds=self.lease_seconds,
                         work_dir=self.setup.work_dir,
+                        diagnostics=self.setup.log,
                     )
                 dispatcher = JobDispatcher(
                     store,
@@ -175,6 +184,7 @@ class JobRuntime:
                     lease_seconds=self.lease_seconds,
                     poll_interval=self.poll_interval,
                     setup=executor,
+                    gate=self.execution_gate,
                 )
                 deletion = None
                 if hasattr(store, "complete_deletion"):

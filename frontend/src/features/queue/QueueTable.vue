@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
+import JobStateChip from "../../components/job/JobStateChip.vue";
 import { useCodeText } from "../../composables/v1";
-import V1StatusChip from "../../components/V1StatusChip.vue";
 import { isHeld, placeOfRow, type QueueRow } from "./queueRows";
 
 /**
- * Bundle D2-A: the queue table. One row per logical job (key = root id). The order column shows
- * B7's own place (running / waiting N / unknown), never the row's index on screen. The stage
- * column says "not provided": B7 publishes no stage or progress. Rows select on click, Enter or
- * Space; the arrow keys move the focus (roving tabindex). Selecting only changes what is shown.
+ * Bundle D2-A, #96 Design Freeze port of the prototype's queue table (`sections/QueueSection.vue`):
+ * one row per logical job (key = root id). The first column shows B7's own place (running /
+ * waiting N / unknown), never the row's index on screen. The stage column says "not provided":
+ * B7 publishes no stage or progress. Rows select on click, Enter or Space; the arrow keys move the
+ * focus (roving tabindex). Selecting only changes what is shown. Reordering stays in the detail
+ * (it needs one explicitly chosen internal job and the unfiltered B7 order).
  */
 const props = defineProps<{ rows: readonly QueueRow[]; selected: string | null }>();
 const emit = defineEmits<{ select: [rootId: string] }>();
-const { t } = useCodeText();
+const { t, status } = useCodeText();
 
 const body = ref<HTMLElement | null>(null);
 const focused = ref<string | null>(null);
@@ -37,30 +39,23 @@ function placeText(row: QueueRow): string {
   if (place.kind === "waiting") return t("queue.place.waiting", { position: place.position! });
   return t("queue.place.unknown");
 }
-
 </script>
 
 <template>
-  <v-table density="compact" fixed-header class="u-queue-table" role="grid" :aria-label="t('queue.tableLabel')" aria-readonly="true" data-testid="queue-table">
-    <colgroup>
-      <col class="u-queue-table__order" />
-      <col />
-      <col class="u-queue-table__status" />
-      <col class="u-queue-table__stage" />
-    </colgroup>
+  <v-table density="compact" class="p-table u-queue-table" role="grid" :aria-label="t('queue.tableLabel')" aria-readonly="true" data-testid="queue-table">
     <thead>
       <tr>
-        <th scope="col">{{ t("queue.col.order") }}</th>
+        <th scope="col" class="p-col-order">{{ t("queue.col.order") }}</th>
         <th scope="col">{{ t("queue.col.name") }}</th>
-        <th scope="col">{{ t("queue.col.status") }}</th>
-        <th scope="col">{{ t("queue.col.stage") }}</th>
+        <th scope="col" class="p-col-state">{{ t("queue.col.status") }}</th>
+        <th scope="col" class="u-col-stage">{{ t("queue.col.stage") }}</th>
       </tr>
     </thead>
     <tbody ref="body">
       <tr
         v-for="(row, index) in rows"
         :key="row.rootId"
-        :class="{ 'u-queue-row': true, 'u-queue-row--selected': row.rootId === selected }"
+        :class="{ 'p-row--selected': row.rootId === selected }"
         :tabindex="row.rootId === tabRoot ? 0 : -1"
         :aria-selected="row.rootId === selected ? 'true' : 'false'"
         data-testid="queue-row"
@@ -80,23 +75,39 @@ function placeText(row: QueueRow): string {
         @keydown.home.prevent="move(index, -rows.length)"
         @keydown.end.prevent="move(index, rows.length)"
       >
-        <td data-testid="queue-row-place">
-          <span class="u-queue-place">{{ placeText(row) }}</span>
-          <v-chip v-if="isHeld(row)" size="x-small" label color="warning" variant="tonal" class="ml-1">{{ t("queue.place.held") }}</v-chip>
+        <td class="text-body-medium" data-testid="queue-row-place">
+          <span class="p-line">{{ placeText(row) }}</span>
+          <span v-if="isHeld(row)" class="p-line text-body-small text-warning">{{ t("queue.place.held") }}</span>
         </td>
-        <td class="u-queue-table__name">
-          <div class="u-ellipsis" :class="{ 'text-medium-emphasis': row.name === null }" :title="row.name ?? undefined" data-testid="queue-row-name">{{ row.name ?? t("queue.unknownName") }}</div>
-          <div class="u-ellipsis text-caption" :title="row.current.id">{{ t("queue.rowMeta", { id: row.current.id, model: row.current.spec.modelId, profile: row.current.spec.profileId }) }}</div>
-          <div v-if="row.group.attempts.length > 1 || row.group.open.length > 1" class="text-caption">
-            <span>{{ t("queue.attempts", { count: row.group.attempts.length }) }}</span>
-            <span v-if="row.group.open.length > 1" class="text-warning"> · {{ t("queue.branchCount", { count: row.group.open.length }) }}</span>
-          </div>
+        <td>
+          <span class="p-ellipsis p-line" :class="{ 'text-medium-emphasis': row.name === null }" :title="row.name ?? undefined" data-testid="queue-row-name">{{ row.name ?? t("queue.unknownName") }}</span>
+          <span class="p-ellipsis p-line text-body-medium" :title="row.current.id">{{ t("queue.rowMeta", { id: row.current.id, model: row.current.spec.modelId, profile: row.current.spec.profileId }) }}</span>
+          <span v-if="row.group.attempts.length > 1 || row.group.open.length > 1" class="p-ellipsis p-line text-body-small">
+            {{ t("queue.attempts", { count: row.group.attempts.length }) }}<span v-if="row.group.open.length > 1" class="text-warning"> · {{ t("queue.branchCount", { count: row.group.open.length }) }}</span>
+          </span>
         </td>
-        <td data-testid="queue-row-status">
-          <V1StatusChip :value="row.current.status" />
-        </td>
-        <td class="text-caption text-medium-emphasis" data-testid="queue-row-stage">{{ t("queue.stageUnavailable") }}</td>
+        <td data-testid="queue-row-status"><JobStateChip :status="row.current.status" :label="status(row.current.status)" /></td>
+        <td class="text-body-medium text-medium-emphasis" data-testid="queue-row-stage">{{ t("queue.stageUnavailable") }}</td>
       </tr>
     </tbody>
   </v-table>
 </template>
+
+<style scoped>
+/* Scoped: the shared `.p-table` has no hover / focus rule for selectable rows (the prototype's
+   `.p-explorer` rows have them). Selection itself is `.p-row--selected` (tint + left bar). */
+.u-queue-table tbody tr:hover {
+  background: rgba(var(--v-theme-on-surface), 0.04);
+}
+.u-queue-table tbody tr:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: -2px;
+}
+.u-queue-table td {
+  padding-block: 6px;
+  vertical-align: middle;
+}
+.u-queue-table th.u-col-stage {
+  width: 96px;
+}
+</style>

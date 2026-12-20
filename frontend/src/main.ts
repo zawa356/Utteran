@@ -4,11 +4,12 @@ import { aliases, mdi } from "vuetify/iconsets/mdi-svg";
 import "vuetify/styles";
 import "./styles/app.css";
 import "./styles/v1.css";
+import "./styles/freeze.css";
 import App from "./App.vue";
 import { CORE } from "./composables/core";
 import { createCore } from "./domain/core";
 import { browserEventSource } from "./domain/job";
-import { readApiMode } from "./domain/v1/apiMode";
+import { readApiMode, isV1 } from "./domain/v1/apiMode";
 import { createPywebviewHost } from "./host/pywebview";
 import { componentDefaults, darkTheme, lightTheme, v1Defaults } from "./styles/theme";
 import { blueDark, blueLight, greenDark, greenLight } from "./styles/palette";
@@ -19,7 +20,7 @@ const nonceMeta = document.querySelector<HTMLMetaElement>('meta[name="csp-nonce"
 const cspNonce = /^[A-Za-z0-9_-]{22}$/.test(nonceMeta) ? nonceMeta : undefined;
 
 const host = createPywebviewHost(window);
-// The API mode is whatever the server wrote into this page (legacy unless it is exactly "v1-dev").
+// The API mode is whatever the server wrote into this page (legacy unless exactly "v1-dev" or "v1").
 const core = createCore({ fetch: window.fetch.bind(window), host, eventSource: browserEventSource(), apiMode: readApiMode(document) });
 // Release the job poller/SSE when the page goes away (the server job itself keeps running).
 window.addEventListener("pagehide", () => core.dispose());
@@ -31,7 +32,7 @@ window.addEventListener("unhandledrejection", (event) => {
   host.reportError({ kind: "unhandledrejection", message: String(event.reason) });
 });
 
-const v1 = core.apiMode === "v1-dev";
+const v1 = isV1(core.apiMode);
 const themes: Record<string, ThemeDefinition> = v1 ? { light: blueLight, dark: blueDark, "green-light": greenLight, "green-dark": greenDark } : { light: lightTheme, dark: darkTheme };
 const vuetify = createVuetify({
   theme: { defaultTheme: "system", themes, cspNonce },

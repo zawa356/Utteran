@@ -1,6 +1,6 @@
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import type { APIRequestContext, Page, Request } from "@playwright/test";
-import { choose, expect, openSingleJobTools, SESSION, shot, isWorksetPath } from "./fixtures";
+import { choose, expect, openSingleJobTools, SESSION, shot, isWorksetPath, revealLibrary, fillOutput, inspectorCategory, pathInput } from "./fixtures";
 import { test } from "./isolatedV1";
 
 /**
@@ -38,7 +38,8 @@ async function api<T>(request: APIRequestContext, path: string): Promise<T> {
 }
 
 /** Rows of the auxiliary list "jobs on the server (v1)" that name one internal job id. */
-const recentItem = (page: Page, id: string) => page.getByTestId("v1-recent-item").filter({ hasText: id });
+// #100 UX-034: Normal lists file/state/time; the job id is the row's attribute, not its text.
+const recentItem = (page: Page, id: string) => page.locator(`[data-testid="v1-recent-item"][data-job-id="${id}"]`);
 
 /** Read the auxiliary list on request (the user's own button), and wait for the server's answer. */
 async function loadRecent(page: Page): Promise<void> {
@@ -48,11 +49,13 @@ async function loadRecent(page: Page): Promise<void> {
 }
 
 async function listsLoaded(page: Page): Promise<void> {
+  await revealLibrary(page);
   await expect(page.getByTestId("v1-settings")).toHaveAttribute("data-lists", "done/done");
 }
 
 /** Use this spec's own Preset/Policy, creating them once (explicitly) when they do not exist yet. */
 async function library(page: Page, request: APIRequestContext): Promise<void> {
+  await revealLibrary(page);
   await listsLoaded(page);
   const presets = await api<{ items: { name: string }[] }>(request, "/api/v1/presets");
   if (!presets.items.some((p) => p.name === PRESET)) {
@@ -80,14 +83,14 @@ async function library(page: Page, request: APIRequestContext): Promise<void> {
 }
 
 async function addInput(page: Page, path: string): Promise<void> {
-  await page.getByTestId("tx-input-path").locator("input").fill(path);
+  await (await pathInput(page)).fill(path);
   await page.getByTestId("tx-input-add-typed").click();
 }
 
 async function expert(page: Page, request: APIRequestContext, files: string[], root: string): Promise<void> {
   await page.getByTestId("mode-expert").click();
   await library(page, request);
-  await page.getByTestId("v1-output-path").locator("input").fill(`${root}/out`);
+  await fillOutput(page, `${root}/out`);
   for (const name of files) await addInput(page, input(root, name));
   await page.getByTestId("tx-list-select-all").click();
   await expect(page.getByTestId("v1-batch-count")).toContainText(String(files.length));
@@ -209,8 +212,8 @@ test("isolated teardown reaps a server even while a slow job occupies its slot",
 test("atomic batch: two files → one check, one submit, two jobs; the board shows them and their verified outputs", async ({ app, request, backend: { root } }) => {
   const seen = recordApi(app);
   await expert(app, request, ["meeting.wav", "other.wav"], root);
-  // Nothing is sent before the explicit check; submit is impossible before it.
-  await expect(app.getByTestId("v1-batch-submit")).toBeDisabled();
+  // Nothing is sent before a check; a separate submit does not exist before it.
+  await expect(app.getByTestId("v1-batch-submit")).toHaveCount(0);
   const ids = await submitBatch(app, seen);
   expect(ids).toHaveLength(2);
   for (const id of ids) expect(await api(request, `/api/v1/jobs/${id}`)).toMatchObject({ id, retry_of: null });
@@ -333,7 +336,9 @@ test("retry is the same row: cancel a running job, retry it, the row returns to 
   // Same row key (the first internal job), now with two attempts, back in the queue.
   await expect(row(app, "queue", id!)).toHaveAttribute("data-attempts", "2", { timeout: 20_000 });
   // The newest internal job of the row is the retry, linked to the job it retries.
-  const internal = ((await row(app, "queue", id!).textContent()) ?? "").match(/job_[0-9a-f]{32}/)![0];
+  // #96: the short queue shows names and places; the job a row stands for is its `data-job`.
+  const internal = (await row(app, "queue", id!).getAttribute("data-job"))!;
+  expect(internal).toMatch(/^job_[0-9a-f]{32}$/);
   expect(internal).not.toBe(id);
   expect(await api(request, `/api/v1/jobs/${internal}`)).toMatchObject({ retry_of: id });
   // B7 contract kept: the retried job itself is unchanged, the retry is a new internal job.
@@ -468,9 +473,10 @@ test("D3-B Expert results and history share explicit rerun and verified artifact
   await expert(app, request, ["meeting.wav"], root);
   const [id] = await submitBatch(app, seen);
   await ensureQueueRunning(app);
-  await app.getByTestId("tx-ov-output-custom").click();
-  await app.getByTestId("tx-ov-output-path").locator("input").fill(customOutput);
-  await app.getByTestId("tx-ov-apply").click();
+  await inspectorCategory(app, "selection", "output");
+  // #96: per-file output folder applies at once (no staged "Apply").
+  await app.getByTestId("row-output-custom").click();
+  await app.getByTestId("row-output-path").locator("input").fill(customOutput);
   await app.getByTestId("nav-results").click();
   const result = app.getByTestId("results-table-results").locator(`[data-root="${id}"]`);
   await expect(result).toHaveAttribute("data-status", "succeeded", { timeout: 30_000 });

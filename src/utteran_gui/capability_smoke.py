@@ -37,6 +37,8 @@ from typing import Any, BinaryIO, TextIO
 from pydantic import ValidationError
 
 from utteran_contracts import ProcessingSettings
+from utteran_contracts.diagnostics import WORKER_CHILD_EXIT_UNCONFIRMED
+from utteran_contracts.setup import NATIVE_VERIFICATION_RECIPES
 from utteran_gui.capability_inventory import Runner
 from utteran_gui.capability_transport import BridgeReadError, bridge_environment, read_bridge
 from utteran_gui.cli import CliAdapter, CliError
@@ -47,6 +49,7 @@ from utteran_gui.instance_guard import (
     lock_directory,
     validate_dev_data_root,
 )
+from utteran_gui.setup_trace import read_child_trace
 from utteran_paths import (
     DATA_ROOT_ENV,
     EVIDENCE_TEMP_PATTERN,
@@ -59,7 +62,7 @@ TIMEOUT_DEFAULT = 900.0
 TIMEOUT_MAX = 3600.0
 SETTINGS_LIMIT = 1024 * 1024
 PROFILES = ("cpu", "cuda", "intel", "vulkan")
-RECIPES = ("fw-cpu", "fw-cuda")
+RECIPES = ("fw-cpu", "fw-cuda", *NATIVE_VERIFICATION_RECIPES.values())
 
 # Child outcomes we are prepared to show (utteran.capabilities.smoke.SmokeOutcome).
 # Anything else is reported as smoke_invalid, never echoed.
@@ -79,11 +82,13 @@ CHILD_OUTCOMES = frozenset(
         "model_missing",
         "model_load_failed",
         "backend_unavailable",
+        "child_exit_unconfirmed",
         "out_of_memory",
         "inference_failed",
         "evidence_write_failed",
         "evidence_limit",
         "internal_error",
+        "gpu_selection_invalid",
     }
 )
 _TRANSPORT_CODES = {
@@ -113,6 +118,7 @@ class SmokeLauncher:
         settings: ProcessingSettings,
         timeout: float,
         environ: Mapping[str, str] | None = None,
+        diagnostics: Callable[[dict[str, Any] | None], None] | None = None,
     ) -> str:
         if not math.isfinite(timeout) or not 0 < timeout <= TIMEOUT_MAX:
             return "smoke_request_invalid"
@@ -126,6 +132,7 @@ class SmokeLauncher:
         source = dict(os.environ if environ is None else environ)
         source[DATA_ROOT_ENV] = str(root)
         work = Path(tempfile.mkdtemp(prefix="utteran-smoke-"))
+        child_exit_unconfirmed = False
         try:
             body = json.dumps(
                 {
@@ -144,16 +151,27 @@ class SmokeLauncher:
                 input=body,
                 timeout=timeout,
             )
+            if completed.returncode == WORKER_CHILD_EXIT_UNCONFIRMED:
+                child_exit_unconfirmed = True
+                return "child_exit_unconfirmed"
             return _outcome(completed.stdout)
         except BridgeReadError as exc:
+            if exc.returncode == WORKER_CHILD_EXIT_UNCONFIRMED:
+                child_exit_unconfirmed = True
+                return "child_exit_unconfirmed"
             return _TRANSPORT_CODES.get(exc.code, "smoke_unavailable")
         except subprocess.TimeoutExpired:
             return "smoke_timeout"
         except (CliError, OSError, subprocess.SubprocessError):
             return "smoke_unavailable"
         finally:
-            shutil.rmtree(work, ignore_errors=True)
-            _remove_writer_temporaries(DataPaths(root=root, project_root=root))
+            if diagnostics is not None:
+                # #101: the child's private record, validated and redacted again (never raw).
+                with contextlib.suppress(Exception):
+                    diagnostics(read_child_trace(work))
+            if not child_exit_unconfirmed:
+                shutil.rmtree(work, ignore_errors=True)
+                _remove_writer_temporaries(DataPaths(root=root, project_root=root))
 
 
 def _outcome(stdout: bytes) -> str:
@@ -209,6 +227,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--recipe", required=True, choices=RECIPES)
     parser.add_argument("--model", required=True)
     parser.add_argument("--timeout", type=float, default=TIMEOUT_DEFAULT)
+    parser.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="also print the child's validated, redacted diagnostic record (one JSON line)",
+    )
     return parser
 
 
@@ -228,6 +251,14 @@ def main(
     def report(code: str) -> None:
         # Fixed code only: no path, digest, settings, stderr or transcript.
         out.write(f"utteran capability smoke: [{code}]\n")
+
+    def diagnostic(trace: dict[str, Any] | None) -> None:
+        body = {"trace_present": trace is not None, **(trace or {})}
+        out.write(
+            "utteran capability smoke diagnostic: "
+            + json.dumps(body, ensure_ascii=True, sort_keys=True)
+            + "\n"
+        )
 
     try:
         root = development_root(env)
@@ -257,6 +288,7 @@ def main(
             settings=settings,
             timeout=args.timeout,
             environ=env,
+            **({"diagnostics": diagnostic} if args.diagnostics else {}),
         )
     finally:
         lock.release()

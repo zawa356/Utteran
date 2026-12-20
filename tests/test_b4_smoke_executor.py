@@ -44,6 +44,7 @@ from utteran.models.catalog import get_model
 from utteran.models.manager import ModelManager
 from utteran.profiles import PROFILE_EXTRAS
 from utteran_contracts import ProcessingSettings
+from utteran_contracts.diagnostics import WORKER_CHILD_EXIT_UNCONFIRMED
 from utteran_gui import capability_smoke
 from utteran_gui.capability_smoke import SmokeLauncher, main
 from utteran_gui.capability_transport import BridgeReadError, read_bridge
@@ -398,7 +399,7 @@ def test_pending_record_is_written_before_inference(settings, tmp_path) -> None:
         ("model_missing", "model_missing"),
         ("model_incomplete", "model_missing"),
         ("lock_changed", "profile_incompatible"),
-        ("diarization", "settings_unsupported"),
+        ("diarization", "model_missing"),
         ("extra_arguments", "settings_unsupported"),
         ("unknown_model", "recipe_unavailable"),
     ],
@@ -630,6 +631,26 @@ def run_main(settings, environ, *, launcher=FakeLauncher, argv=None):
     return code, out.getvalue()
 
 
+@pytest.mark.parametrize(
+    "variant,recipe",
+    [("vulkan", "wc-vulkan"), ("openvino_vulkan", "wc-ov-vk"), ("openvino", "wc-ov")],
+)
+def test_launcher_accepts_implemented_native_recipes(settings, tmp_path, variant, recipe):
+    root = marked_root(tmp_path)
+    data = settings.to_wire()
+    data["asr"].update(backend="whisper-cpp", model="base", whisper_cpp={"variant": variant})
+    native = ProcessingSettings.model_validate(data)
+    code, output = run_main(
+        native,
+        {"UTTERAN_DATA_ROOT": str(root)},
+        argv=["--profile", "intel", "--recipe", recipe, "--model", "base"],
+    )
+    assert code == 0 and "[passed]" in output
+    call = FakeLauncher.instances[-1].calls[-1]
+    assert (call["profile"], call["recipe"], call["model"]) == ("intel", recipe, "base")
+    assert call["settings"] == native
+
+
 def no_distribution(env: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in env.items() if k != "UTTERAN_DISTRIBUTION"}
 
@@ -791,6 +812,12 @@ def test_launcher_command_environment_and_cleanup(settings, tmp_path, profile_cl
         (BridgeReadError("bridge_stdout_limit"), "smoke_output_limit"),
         (BridgeReadError("bridge_stderr_limit"), "smoke_output_limit"),
         (BridgeReadError("bridge_unavailable"), "smoke_unavailable"),
+        (
+            BridgeReadError("bridge_unavailable", returncode=WORKER_CHILD_EXIT_UNCONFIRMED),
+            "child_exit_unconfirmed",
+        ),
+        # A native abort() on Windows exits with 3: an ordinary bridge failure.
+        (BridgeReadError("bridge_unavailable", returncode=3), "smoke_unavailable"),
         (subprocess.TimeoutExpired("PRIVATE", 1), "smoke_timeout"),
         (b'{"schema_version":1,"outcome":"PRIVATE","evidence":"none"}', "smoke_invalid"),
         (b"not json PRIVATE", "smoke_invalid"),
@@ -913,7 +940,13 @@ assert not any(n in sys.modules for n in (
 
 
 def test_smoke_is_reachable_only_from_the_explicit_entry() -> None:
-    """GUI startup, APIs, B7 and the metadata bridge never reference the smoke paths."""
+    """GUI startup, APIs, B7 and the metadata bridge never reference the smoke paths.
+
+    束F (0.1.71): besides the development entry, only an *approved* B8 setup step
+    (``capability_smoke``, executed in the shared heavy slot by the setup executor) may start
+    the smoke child; the contract and planner name that step kind. No route handler, B7
+    module, GUI startup or the bridge does.
+    """
     hits = []
     for path in sorted((ROOT / "src").rglob("*.py")):
         relative = path.relative_to(ROOT / "src").as_posix()
@@ -921,6 +954,9 @@ def test_smoke_is_reachable_only_from_the_explicit_entry() -> None:
             "utteran/capabilities/smoke.py",
             "utteran/capabilities/evidence.py",  # the record format/writer itself
             "utteran_gui/capability_smoke.py",
+            "utteran_gui/setup_executor.py",  # the approved B8 step (heavy slot, journal)
+            "utteran_gui/setup_planner.py",  # plans the step kind (pure)
+            "utteran_contracts/setup.py",  # declares the step kind name
         }:
             continue
         text = path.read_text(encoding="utf-8")
@@ -934,3 +970,80 @@ def test_child_outcomes_match_the_launcher_allowlist() -> None:
     from utteran.capabilities.smoke import SMOKE_OUTCOMES
 
     assert SMOKE_OUTCOMES == capability_smoke.CHILD_OUTCOMES
+
+
+def test_reviewed_speech_resource_is_available_without_a_tests_tree(tmp_path, monkeypatch):
+    from utteran.capabilities.smoke import write_speech_fixture
+
+    monkeypatch.chdir(tmp_path)
+    assert not (tmp_path / "tests").exists()
+    fixture = tmp_path / "smoke.wav"
+    digest = write_speech_fixture(fixture)
+    assert fixture.stat().st_size == 826446
+    assert digest == hashlib.sha256(fixture.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "data", [b"corrupt waveform", b"x" * (1024 * 1024 + 1)], ids=["corrupt", "oversized"]
+)
+def test_product_speech_resource_rejects_wrong_bytes_without_writing(tmp_path, monkeypatch, data):
+    from utteran.capabilities import smoke
+
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    (fixtures / "japanese_reference.wav").write_bytes(data)
+    monkeypatch.setattr(smoke, "files", lambda _package: tmp_path)
+    output = tmp_path / "out.wav"
+    with pytest.raises(ValueError, match="speech fixture"):
+        smoke.write_speech_fixture(output)
+    assert not output.exists()
+
+
+def test_diarization_smoke_measures_increment_after_asr(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from test_b4_smoke_evidence import base_deployment
+    from utteran.capabilities.smoke import RuntimeReport, _diarization_smoke
+
+    config = json.loads(
+        (ROOT / "frontend/src/domain/v1/presetTemplate.json").read_text(encoding="utf-8")
+    )
+    config["diarization"]["enabled"] = True
+    settings = ProcessingSettings.model_validate(config)
+    identity = base_deployment(
+        diarization_device="cpu",
+        diarization_device_index=0,
+        diarization_model=settings.diarization.model,
+        diarization_fingerprint=digest("synthetic diarization"),
+    ).identity
+    monkeypatch.setattr("utteran.capabilities.fingerprints.available_memory", lambda _: 300)
+    monkeypatch.setattr("utteran.memory.read_process_tree_memory", lambda _: 100)
+    monkeypatch.setattr(
+        "utteran.memory.measure_peak", lambda: nullcontext(SimpleNamespace(peak_bytes=150))
+    )
+
+    class Backend:
+        def __init__(self, *, offline):
+            assert offline
+
+        def load(self, _path, device):
+            assert device == "cpu"
+
+        def diarize(self, _audio, _options):
+            return SimpleNamespace(turns=[1], exclusive_turns=[1], device="cpu")
+
+        def unload(self):
+            pass
+
+    monkeypatch.setattr("utteran.diarization.pyannote.PyannoteBackend", Backend)
+    asr = RuntimeReport("cpu", (), "int8", 1.0, 80, 400)
+    result = _diarization_smoke(asr, identity, tmp_path / "smoke.wav", settings, tmp_path)
+    assert (result.required_memory_bytes, result.available_memory_bytes) == (80, 400)
+    assert (
+        result.diarization_required_memory_bytes,
+        result.diarization_available_memory_bytes,
+    ) == (
+        50,
+        300,
+    )

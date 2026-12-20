@@ -339,16 +339,20 @@ def execution_context(job_id: str) -> Iterator[None]:
 
 
 def write_raw_subprocess_log(name: str, content: str) -> Path | None:
-    """Write redacted subprocess output only when the explicit opt-in is active."""
+    """Best-effort explicit opt-in. Record I/O failure without changing the child result."""
     runtime = _RUNTIME
     job_id = _JOB_ID.get()
     if runtime is None or not runtime.raw_enabled or not job_id:
         return None
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "-", name)
     target = runtime.log_dir / "raw" / job_id / f"{safe_name}.stderr.log"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("a", encoding="utf-8", newline="\n") as file:
-        file.write(mask_secrets(content))
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8", newline="\n") as file:
+            file.write(mask_secrets(content))
+    except (OSError, UnicodeError):
+        structured_event("raw_subprocess_log_unavailable", level=logging.WARNING)
+        return None
     return target
 
 
@@ -448,7 +452,11 @@ def job_log(path: Path, level: str = "info") -> Iterator[None]:
     previous_level = root.level
     if previous_level > selected_level:
         root.setLevel(selected_level)
-    handler = logging.FileHandler(path, encoding="utf-8")
+    # Opened on the first record: the v1 profile worker disables logging for the whole
+    # process (raw third-party records are not safe to keep), and an eagerly opened file
+    # left a misleading 0-byte utteran.log in every job directory (H6-D). The worker's
+    # attempt facts are typed diagnostics in the GUI app.log (worker_attempt_diagnostic).
+    handler = logging.FileHandler(path, encoding="utf-8", delay=True)
     handler.setLevel(selected_level)
     handler.setFormatter(JsonFormatter())
     root.addHandler(handler)

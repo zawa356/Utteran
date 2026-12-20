@@ -9,6 +9,9 @@
  * the reducer cursor. EventSource exposes no status code, so a stream that fails before
  * `open` (400 cursor_invalid, 410 event_cursor_expired, 503 limit) falls back to `/sync`.
  * Reconnecting or resyncing never starts or retries any job/setup.
+ *
+ * Status: UI-2/B9 test asset. Consumers are `sync.test.ts` only; the product does not use it
+ * (it polls via `domain/v1/jobBoard.ts`). Do not wire it into production without a new decision.
  */
 import { parseEventEnvelope, parseResyncRequired, type SyncSnapshot } from "../api/v1";
 import { type GapPolicy, EventReducer, type ReducerStats } from "./reducer";

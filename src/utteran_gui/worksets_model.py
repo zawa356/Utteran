@@ -15,7 +15,19 @@ from __future__ import annotations
 import json
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    model_validator,
+)
+
+from utteran_contracts.editing import SettingOverride
 
 SCHEMA_VERSION = 1
 
@@ -73,6 +85,42 @@ class _Model(BaseModel):
         return data
 
 
+#: Leaves that keep their dedicated fields, so one state has exactly one representation. The
+#: common glossary belongs to the Preset revision (E-A); rows also have model/backend fields.
+COMMON_DEDICATED = frozenset(["/asr/language", "/output/formats", "/asr/glossary"])
+ROW_DEDICATED = COMMON_DEDICATED | {"/asr/model", "/asr/backend"}
+#: Every further registered B5 leaf at most once (B5 has fewer than 100 leaves).
+MAX_SETTINGS = 100
+
+
+class Setting(_Model):
+    """#96: one further registered B5 settings leaf (validated exactly like a B5 override)."""
+
+    path: Annotated[StrictStr, Field(min_length=2, max_length=200)]
+    value: JsonValue
+
+    @model_validator(mode="after")
+    def _registered_leaf(self) -> Setting:
+        try:
+            SettingOverride(path=self.path, value=self.value)
+        except ValidationError:
+            raise ValueError("not a valid registered settings leaf") from None
+        return self
+
+
+Settings = Annotated[tuple[Setting, ...], Field(max_length=MAX_SETTINGS)]
+
+
+def _canonical_settings(items: tuple[Setting, ...] | None, dedicated: frozenset[str]) -> None:
+    if items is None:
+        return
+    paths = [item.path for item in items]
+    if paths != sorted(set(paths)):
+        raise ValueError("settings must be unique and sorted by path")
+    if any(path in dedicated for path in paths):
+        raise ValueError("this leaf has its own field")
+
+
 class Ref(_Model):
     id: Short
     revision: Annotated[StrictInt, Field(ge=1, le=10**18)]
@@ -85,11 +133,14 @@ class Common(_Model):
     formats: Formats | None
     output_dir: Annotated[StrictStr, Field(max_length=MAX_PATH)]
     output_source: OutputSource | None
+    #: #96: further common leaf differences (absent = none; older states have none).
+    settings: Settings = ()
 
     @model_validator(mode="after")
     def _unique_formats(self) -> Common:
         if self.formats is not None and len(set(self.formats)) != len(self.formats):
             raise ValueError("formats must be unique")
+        _canonical_settings(self.settings, COMMON_DEDICATED)
         return self
 
 
@@ -114,11 +165,16 @@ class Overrides(_Model):
     formats: Formats | None = None
     #: Index into ``WorksetState.glossaries`` (an explicit, possibly empty, list).
     glossary: Annotated[StrictInt, Field(ge=0, lt=MAX_INPUTS)] | None = None
+    #: #96: further leaves this row changes (absent = none; an empty list is not canonical).
+    settings: Settings | None = None
 
     @model_validator(mode="after")
     def _unique_formats(self) -> Overrides:
         if self.formats is not None and len(set(self.formats)) != len(self.formats):
             raise ValueError("formats must be unique")
+        if self.settings is not None and len(self.settings) == 0:
+            raise ValueError("an empty settings list is written as absent")
+        _canonical_settings(self.settings, ROW_DEDICATED)
         return self
 
 
@@ -186,6 +242,8 @@ def canonical(value: Any) -> str:
 def wire_state(state: WorksetState) -> dict[str, Any]:
     """The stored/served form: absent overrides stay absent, nullable fields stay explicit."""
     data = state.model_dump(mode="json")
+    if not data["common"]["settings"]:
+        del data["common"]["settings"]
     for item in data["inputs"]:
         item["overrides"] = {k: v for k, v in item["overrides"].items() if v is not None}
         if item["output"]["path"] is None:

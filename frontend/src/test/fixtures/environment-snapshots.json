@@ -297,6 +297,8 @@
           {
             "compute_types": [],
             "error": null,
+            "identity_digest": "0000000000000000",
+            "identity_verified": true,
             "index": 0,
             "memory_bytes": null,
             "name": "Synthetic CUDA GPU 0",
@@ -369,6 +371,8 @@
           {
             "compute_types": [],
             "error": null,
+            "identity_digest": "0000000000000000",
+            "identity_verified": true,
             "index": 0,
             "memory_bytes": null,
             "name": "Synthetic CUDA GPU 0",
@@ -493,6 +497,7 @@
             },
             {
               "id": "cuda:0",
+              "identity": "0000000000000000",
               "label": "Synthetic CUDA GPU 0"
             }
           ],
@@ -528,6 +533,7 @@
             },
             {
               "id": "cuda:0",
+              "identity": "0000000000000000",
               "label": "Synthetic CUDA GPU 0"
             }
           ],
@@ -628,6 +634,8 @@
           {
             "compute_types": [],
             "error": null,
+            "identity_digest": "0000000000000000",
+            "identity_verified": true,
             "index": 0,
             "memory_bytes": null,
             "name": "Synthetic CUDA GPU 0",
@@ -700,6 +708,8 @@
           {
             "compute_types": [],
             "error": null,
+            "identity_digest": "0000000000000000",
+            "identity_verified": true,
             "index": 0,
             "memory_bytes": null,
             "name": "Synthetic CUDA GPU 0",
@@ -903,6 +913,8 @@
           {
             "compute_types": [],
             "error": null,
+            "identity_digest": "0000000000000000",
+            "identity_verified": true,
             "index": 0,
             "memory_bytes": null,
             "name": "Synthetic Intel(R) Arc(TM) Graphics <b>XPU</b> with a deliberately very long device name 0",

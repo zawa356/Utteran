@@ -89,6 +89,24 @@ describe("choices come only from the current environment answer", () => {
     });
   });
 
+  it("P1-2: the request carries the identity of exactly the device choice the answer shows", () => {
+    const verified = environment("cuda");
+    const asr = verified.jobOptions.asr[0]!;
+    verified.jobOptions = { ...verified.jobOptions, asr: [{ ...asr, devices: [{ id: "cuda:0", label: "RTX", identity: "0123456789abcdef" }] }] };
+    const { env, form, draft } = harness(verified);
+    form.choose("asrModel", "synthetic-b");
+    expect(evaluate(withInput(draft()), env.get()).request?.asrDeviceIdentity).toBe("0123456789abcdef");
+    // The same ordinal now names another GPU: the request follows the new answer's identity, and
+    // the server/CLI refuse it unless it is still the GPU the shown label names.
+    const swapped = environment("cuda");
+    swapped.jobOptions = { ...swapped.jobOptions, asr: [{ ...asr, devices: [{ id: "cuda:0", label: "RTX", identity: "fedcba9876543210" }] }] };
+    env.set(envState(swapped));
+    expect(evaluate(withInput(draft()), env.get()).request?.asrDeviceIdentity).toBe("fedcba9876543210");
+    // An ordinal-only choice sends no identity at all.
+    env.set(envState(environment("cuda")));
+    expect(evaluate(withInput(draft()), env.get()).request).not.toHaveProperty("asrDeviceIdentity");
+  });
+
   it("a new environment answer removes choices it no longer offers (never keeps a stale id)", () => {
     const { env, form, draft } = harness();
     form.choose("asrModel", "synthetic-b");

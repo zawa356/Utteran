@@ -103,9 +103,15 @@ function restoreFocus(): void {
           <template v-if="state.step === 'resolved'">
             <p v-if="rerun.isStale()" role="status">{{ t("v1.batch.stale") }}</p>
             <p v-else-if="expired" role="status">{{ t("v1.batch.expired") }}</p>
-            <p v-else-if="state.prepared?.resolution?.files[0]?.spec">
-              {{ state.prepared.resolution.files[0].spec.modelId }} · {{ state.prepared.resolution.files[0].spec.device }}
-            </p>
+            <template v-else-if="state.prepared?.resolution?.files[0]?.spec">
+              <p data-testid="rerun-route">{{ state.prepared.resolution.files[0].spec.modelId }} · {{ state.prepared.resolution.files[0].spec.device }}</p>
+              <!-- #96 P2-1: resolution warnings stay visible; the person submits explicitly -->
+              <v-alert v-if="state.prepared.resolution.files[0].spec.warnings.length" type="warning" density="compact" data-testid="rerun-resolution-warnings">
+                <ul class="u-notes">
+                  <li v-for="w in state.prepared.resolution.files[0].spec.warnings" :key="w.path + w.code">{{ issue(w) }}</li>
+                </ul>
+              </v-alert>
+            </template>
           </template>
           <v-alert v-if="state.step === 'rejected'" type="warning" density="compact" role="status">
             <p>{{ sourceGone ? t("results.rerunSourceChanged") : state.error?.code ? reason(state.error.code) : t("v1.batch.mismatch") }}</p>

@@ -6,8 +6,14 @@ utteranは、音声・動画から話者別の文字起こしをローカル生�
 会議・インタビュー・講演を、SRT / VTT / JSON / TXT / Markdownへ出力します。
 入力音声をクラウド文字起こしAPIへ送信しません。
 
-> 現在の開発版: `0.1.69`（未release）。API・設定は1.0まで変更されます。
+> 現在の開発版: `0.2.0`（公開候補、未release）。API・設定は1.0まで変更されます。
+> **0.2.0 の既定GUI**: 引数なしの`utteran-gui`（インストーラー版・ポータブル版の起動を含む）は、v1接続の新UIを製品用の起動経路で開きます（セッション鍵、Host/Origin検証、データルートごとの排他ロック、終了順序は開発用`--next-ui-v1`と同じ境界）。旧資産の移行は行いません。旧UIは`--legacy-ui`、旧API版の新UIは`--next-ui`で明示的に起動できます。Windows実機での起動は未確認です。
 > 開発専用 v1 の名前付き作業セット（自動保存・復元）は [E-B の仕様](docs/architecture/ui3/e-b-worksets.md) を参照してください。
+> **0.1.73（#96 Design Freeze UI 移植・未リリース）**: `--next-ui-v1` の表示層を Design Freeze 第5案へ移植（初回専用シェル、Setup、Normal、Expert、キュー、結果と履歴、設定）。Windows 実機は未確認です。[移植記録](docs/architecture/ui3/design-freeze-port.md)
+>
+> **0.1.72（束F・未リリース）**: `--next-ui-v1` の［セットアップ］ページで、環境の確認（GPU・ドライバー・VC++・GPUランタイム）、標準/カスタムのセットアップ（計画の確認→開始→進捗・取消・再試行・再開）、実行の検証（B4 証拠）と「実行の可否」の確認ができます。CUDA の ready は実機で未確認です。[束F の仕様](docs/architecture/ui3/f-setup.md)
+> **0.1.70（E-C2b・未リリース）**: 再出力の Windows 対応（ローカル NTFS のみ）。安全なファイル操作を Rust の共通基盤（内部 wheel）で行い、Git リポジトリ内への出力は Windows では常に拒否します。Windows 実機の受入は未完了です。[E-C2a ADR](docs/architecture/ui3/e-c2a-rust-safe-fs.md)
+>
 > **0.1.69（束 E-C・未リリース）**: Expert の結果・履歴から、成功したジョブの検証済み JSON だけを使って、音声の再認識なしに別の形式・表示設定で新しいフォルダへ再出力できます（`--next-ui-v1` のみ、Linux/macOS。Windows は安全な書込みを証明できないため現時点では利用不可）。[E-C の仕様](docs/architecture/ui3/e-c-reexport.md)
 > 開発専用 v1 の案件別 Preset 管理・用語集は [E-A の製品仕様](docs/architecture/ui3/e-a-presets-glossary.md) を参照してください。
 
@@ -20,12 +26,12 @@ utteranは、音声・動画から話者別の文字起こしをローカル生�
 > **0.1.57（PR #58でmain統合、未リリース）**: 終了した内部ジョブ1件の「履歴のみ削除（墓標化）」を確認付きで行えます（`--next-ui-v1`のみ）。完全消去ではなく、backup等に残ります。**成果物ファイルの削除は、安全に削除できることを証明できないため全環境で無効**です。C2cの機能はWindows 11・実WebView2で固定HEADにおいて受入6/6 PASS（[#56の記録](https://github.com/zawa356/Utteran/issues/56#issuecomment-6996368194)）。ただしその後の監査・文書のみの差分はWindowsで再受入していません（[C2c設計](docs/architecture/program/c2c-deletion-design.md)）。
 > **0.1.58（Draft、未統合）**: 新UIのシェルを、通常モード＝上部の3項目（文字起こし／セットアップ／設定）、Expert＝6項目の管理サイドバーに分けました。入力・設定・ジョブは両モードで共有し、切替で投入・取消・削除は起きません。キュー専用画面・結果と履歴・外観の仕上げは後続です（[束D1](docs/architecture/ui3/d1-shell-navigation.md)）。
 > **0.1.63（D3-B・未リリース）**。Expert の結果・履歴から現在の設定で再実行できます。成果物の外部閲覧は安全性を確認できるまで保留し、再出力は束Eへ移しました。 [D3-B](docs/architecture/ui3/d3b-artifacts-rerun.md)
-> `--next-ui`は従来の旧APIへの順次投入、引数なしは旧GUIのままです。v1は専用data rootでの明示opt-inに限ります。実機証拠とmain CIは[PR #53](https://github.com/zawa356/Utteran/pull/53#issuecomment-6940939036)に記録しています。
+> `--next-ui`は従来の旧APIへの順次投入です（0.2.0以前の記録。0.2.0 から引数なしはv1接続の新UI）。実機証拠とmain CIは[PR #53](https://github.com/zawa356/Utteran/pull/53#issuecomment-6940939036)に記録しています。
 > 0.1.50の開発用`python -m utteran_gui.capability_smoke`は、同じ専用rootでB4のready証拠を明示的に1回だけ作る**開発専用の入口**です。
 > 通常の起動・APIはsmokeを実行せず、Windows fw-cpu実モデルsmokeは専用VMで成功していますが、CUDA等のGPU実機検証は別課題です（[B4 smoke](docs/architecture/b4/smoke.md)）。
 
 > 次期GUI（UI-2、試験版）: Vue 3 + Vuetify 4の新frontend基盤は、`frontend/`をbuildしたうえで開発者flag
-> `utteran-gui --next-ui`を付けたときだけ開きます。既定のGUIは従来の旧UIのままです。移行済みは文字起こし（UI-3 S3-A/S3-B1:
+> `utteran-gui --next-ui`を付けたときだけ開きます。（当時の記録。0.2.0 から既定はv1接続の新UIです。）移行済みは文字起こし（UI-3 S3-A/S3-B1:
 旧`/api/jobs`への投入・進捗・取消、複数ファイルの一覧とファイル別設定・1件ずつの順次投入。話者分離なし、複数ジョブの進行表示・結果閲覧は旧画面）、実行環境の表示（UI-3 S2:
 > 旧画面の環境stripの4項目と詳細、検出結果は「実行可否は未検証」として表示）と設定画面（UI-3 S1: テーマ・表示言語・既定プロファイル・
 > 既定入出力フォルダとOSのフォルダ選択・Hugging Faceトークンの登録/削除・ログ保存先の表示）です。セットアップウィザードは旧画面へ案内します
@@ -156,6 +162,10 @@ Python やuvを知らなくても、これだけで使い始められます。�
 GUIはMicrosoft Edge WebView2ランタイムを使用します。Windows 11には標準搭載されています。
 Windows 10で起動時に画面が表示されない場合は、
 [WebView2ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/)を導入してください。
+
+installer／portable版はMicrosoft Visual C++ランタイムを同梱しません（再頒布の条件を確認できないため）。
+事前にMicrosoft公式の[Visual C++ 再頒布可能パッケージ（x64）](https://aka.ms/vs/17/release/vc_redist.x64.exe)を導入してください。
+whisper.cppのnative版も同じランタイムを使います。
 
 アンインストールは「アプリと機能」から行えます。アプリ本体、プロファイル環境（`.venvs`）、
 ダウンロード済みモデル、OpenVINO／デバイスキャッシュ、native build、ffmpegは再構築可能なため
@@ -521,11 +531,15 @@ pyannoteのメモリは固定的な基礎量が大きく、音声を短くして
 CUDAはGTX 1070 Tiの139分1点（7.31 GiB）だけで、傾向を推定できません。いずれも保証値ではなく、
 他のhardware、driver、model、同時実行processでは外れます。
 
-既定の`memory_guard = "auto"`は、CUDAなら空き専用VRAM、XPUならGPU上限と空きsystem RAMの
-小さい方、CPUなら空きsystem RAMから安全率を差し引きます。推定が予算に近い場合、deviceも
-`auto`なら安全と確認できたCPUへ退避します。明示deviceは変更せず警告し、基礎量すら入らない
-場合は処理前に停止します。取得APIが使えない場合は「不明」と警告し、十分とはみなしません。
-実行中のOOMもautoではCPUへ1回だけ再試行し、音声抽出とASR中間結果を再利用します。
+上記の値はプロセスのworking set（RAM）の測定値で、CUDA/XPUのVRAM使用量ではありません。
+予算は、CUDAなら空き専用VRAM、XPUならGPU上限と空きsystem RAMの小さい方、CPUなら空き
+system RAMから安全率を差し引いた値です。指標の異なる推定（CUDA/XPUに対するworking set）は
+参考値として「不明」の警告にとどめます。推定値はすべて経験的な推定で、必要量の下限を
+証明するものではないため、どの`memory_guard`でも処理前に停止したり、CPUへ事前退避したり
+しません。安全マージンは「危険」の警告に使います（`auto`と`warn`の事前判定は同じで、
+`off`は推定による事前判定を行いません）。取得APIが使えない場合は「不明」と警告し、十分とは
+みなしません。実行中に実際のOOMが起きた場合だけ、deviceが`auto`（guardはautoかoff）なら
+CPUへ1回だけ再試行し、音声抽出とASR中間結果を再利用します。明示deviceは変更しません。
 
 ```toml
 [diarization]
@@ -533,9 +547,13 @@ memory_guard = "auto"       # auto | warn | off
 memory_safety_margin = 0.0  # 0ならCUDA 10% / XPU 30% / CPU 20%
 ```
 
-実測peakは音声長と構成・日時だけをprofile共通領域へ蓄積し、同一構成3点以上かつ5分以上の
-音声長spanが得られてからローカル式を
-優先します。音声名、path、認識内容は保存しません。
+実測peakは音声長、構成、指標（working set／CUDA・XPUで段階開始時から増えたallocator
+予約量）、日時と、GPU個体・モデルから作った非公開のscope digestだけを
+profile共通領域の`memory-calibration-v3.json`へ蓄積します。GPU個体（torchのdevice UUID）を
+確認できない場合は記録しません。同じscope・同じ指標で3点以上、かつ5分以上の音声長spanが
+得られてからローカル式を優先します。別のGPUや別のモデルの記録は使いません。旧版が書く
+`memory-calibration.json`は読み取り専用の参考扱いで、書き換え・削除しません
+（`memory reset`も新しいファイルだけを削除します）。音声名、path、認識内容、UUIDは保存しません。
 
 ```console
 uv run utteran memory show

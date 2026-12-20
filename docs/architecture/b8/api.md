@@ -39,3 +39,11 @@ request_id, retryable, issues}}`、`Cache-Control: no-store`。
 
 `/api/wizard/*`・`/api/models/actions`は維持。v1 runtime有効中は旧OperationQueueが閉じるため、旧wizardの
 実行系は409（既存`V1_OWNS_SLOT`）。旧wizardの`completed_stages`等はv1へ移行・信用しない。
+
+## #101 追補（2026-11-30）: private failure report
+
+`GET /api/v1/setup-operations/{id}/report[?attempt_id=att_…]` → `SetupFailureReport`（schema は `setup.schema.json`）。
+読取専用（書込・子の起動・probe なし）、session 認証、`Cache-Control: no-store`、他 operation の attempt・不正/未知 ID は 404。
+B8 journal と `<data root>/logs/setup` の秘匿化済み記録から、失敗工程・cause・元の B4 outcome・stage・exit code・例外型・
+秘匿化済みメッセージ・出力要約を返す。`SetupOperation` と B9 diagnostics は不変。詳細は [ui3/setup-diagnostics](../ui3/setup-diagnostics.md)。
+
