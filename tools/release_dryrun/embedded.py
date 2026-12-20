@@ -28,7 +28,10 @@ CRCs and the 5 props bytes in between). An LZMA2 stream is a run of chunks (``.x
 ``0x01``/``0x02`` uncompressed chunks hold literal bytes, ``0x80``..``0xFF`` LZMA chunks hold
 range-coded packed data, ``0x00`` ends it. The chunk walk must end exactly where the decoder
 ended; a match entirely inside the packed data of one LZMA chunk cannot be a stored copy of
-anything. Anywhere else (an uncompressed chunk, a chunk header) the decoded-bytes rule holds.
+anything. The data of an uncompressed chunk is a literal copy of the decoded bytes, that is
+of the files compiled into the installer: a value there is explained only when the same
+value was found and attributed in the scan of exactly those files (the installer payload
+mirror of the same build). Anywhere else (a chunk header) the decoded-bytes rule holds.
 
 Only fixed kind codes and integer offsets leave this module; never names or values.
 """
@@ -38,7 +41,7 @@ from __future__ import annotations
 import lzma
 import struct
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 
 PYI_COOKIE = b"MEI\x0c\x0b\x0a\x0b\x0e"
@@ -66,12 +69,13 @@ class Region:
     family: str
     decode: Callable[[], bytes | None] | None = None
     range_coded: bool = False
+    literal: bool = False
     _decoded: bytes | None = field(default=None, repr=False)
     _done: bool = field(default=False, repr=False)
 
     @property
     def stored(self) -> bool:
-        return self.decode is None and not self.range_coded
+        return self.decode is None and not self.range_coded and not self.literal
 
     def decoded(self) -> bytes | None:
         if self.decode is None:
@@ -294,7 +298,8 @@ def _range_coded_block(start: int, end: int) -> Region:
 
 
 def _lzma2_packed(data: bytes, start: int, end: int) -> list[Region] | None:
-    """Packed-data ranges of the LZMA chunks of the LZMA2 stream in ``data[start:end]``.
+    """Packed-data ranges of the LZMA chunks (and literal data ranges of the uncompressed
+    chunks) of the LZMA2 stream in ``data[start:end]``.
 
     ``None`` unless the chunk walk is well formed and its end marker is the last byte."""
     packed: list[Region] = []
@@ -307,7 +312,9 @@ def _lzma2_packed(data: bytes, start: int, end: int) -> list[Region] | None:
             if position + 3 > end:
                 return None
             (size,) = struct.unpack_from(">H", data, position + 1)
-            position += 3 + size + 1
+            first = position + 3
+            position = first + size + 1
+            packed.append(Region("inno-lzma2-stored", first, position, "inno-setup", literal=True))
         elif control >= 0x80:
             header = 6 if control >= 0xC0 else 5
             if position + header > end:
@@ -474,14 +481,19 @@ def occurrences(data: bytes, needle: bytes) -> list[int]:
     return found
 
 
-def explain(layout: Layout, data: bytes, needle: bytes) -> tuple[str, list[tuple[str, int]]]:
+def explain(
+    layout: Layout, data: bytes, needle: bytes, attributed: Container[bytes] = ()
+) -> tuple[str, list[tuple[str, int]]]:
     """Bucket for one matched value and value-free evidence ``[(region kind, offset)]``.
 
     Every occurrence of the value must lie inside one region that proves it: range-coded
     LZMA bytes, a compressed stream that decodes completely without containing the value,
-    or a stored PyInstaller entry. One occurrence anywhere else makes the value unexplained;
-    the evidence then names the first failing occurrence with a fixed reason code
-    (``not-found``, ``outside-regions``, ``value-in-decoded:<kind>``, ``not-decodable:<kind>``).
+    a stored PyInstaller entry, or the literal data of an LZMA2 uncompressed chunk when
+    ``attributed`` (values found and explained in the scan of the very files compiled into
+    the installer) holds the value. One occurrence anywhere else makes the value
+    unexplained; the evidence then names the first failing occurrence with a fixed reason
+    code (``not-found``, ``outside-regions``, ``literal-not-attributed:<kind>``,
+    ``value-in-decoded:<kind>``, ``not-decodable:<kind>``).
     """
     offsets = occurrences(data, needle)
     if not offsets:
@@ -494,6 +506,13 @@ def explain(layout: Layout, data: bytes, needle: bytes) -> tuple[str, list[tuple
         if coded is not None:
             buckets.add(f"compressed-coincidence:{coded.family}")
             evidence.append((coded.kind, offset))
+            continue
+        literal = next((r for r in inside if r.literal), None)
+        if literal is not None:
+            if needle not in attributed:
+                return "unexplained", [(f"literal-not-attributed:{literal.kind}", offset)]
+            buckets.add(f"stored-copy-of-attributed-payload:{literal.family}")
+            evidence.append((literal.kind, offset))
             continue
         region = inside[0] if inside else None
         if region is None:

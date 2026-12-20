@@ -326,11 +326,27 @@ def test_inno_lzma2_packed_data_proves_a_match_but_an_uncompressed_chunk_does_no
     assert layout.findings == []
     bucket, evidence = embedded.explain(layout, data, _mail())
     assert bucket == "unexplained"
-    assert evidence[0][0] == "value-in-decoded:inno-setup1-chunk"
+    assert evidence[0][0] == "literal-not-attributed:inno-lzma2-stored"
     counts = attribution.attribute_file(
         ctx, data, name=None, kind="raw-installer", flavor="installer"
     )
     assert {b for _d, b in counts} == {"unexplained"}
+    # The same literal is explained only when the scan of the files compiled into the
+    # installer found and attributed exactly this value.
+    assert embedded.explain(layout, data, _mail(), {_mail()}) == (
+        "stored-copy-of-attributed-payload:inno-setup",
+        [("inno-lzma2-stored", data.find(_mail()))],
+    )
+    assert embedded.explain(layout, data, _mail(), {_mail("other")})[0] == "unexplained"
+    counts = attribution.attribute_file(
+        ctx,
+        data,
+        name=None,
+        kind="raw-installer",
+        flavor="installer",
+        attributed=frozenset({_mail()}),
+    )
+    assert {b for _d, b in counts} == {"stored-copy-of-attributed-payload:inno-setup"}
 
     text = b"payload file bytes, numbered " + b" ".join(b"%d" % i for i in range(3000))
     data = inno_installer(setup1=_setup1(text))
@@ -347,7 +363,9 @@ def test_inno_lzma2_packed_data_proves_a_match_but_an_uncompressed_chunk_does_no
     chunk = next(r for r in layout.regions if r.kind == "inno-setup1-chunk")
     chunk._decoded, chunk._done = text + needle, True
     assert embedded.explain(layout, data, needle)[0] == "compressed-coincidence:inno-setup"
-    without_packed = embedded.Layout([r for r in layout.regions if not r.range_coded], [])
+    without_packed = embedded.Layout(
+        [r for r in layout.regions if not (r.range_coded or r.literal)], []
+    )
     assert embedded.explain(without_packed, data, needle)[1][0][0] == (
         "value-in-decoded:inno-setup1-chunk"
     )
@@ -358,3 +376,32 @@ def test_unexplained_evidence_names_the_reason_without_the_value() -> None:
     layout = embedded.pyinstaller_layout(data)
     assert embedded.explain(layout, data, b"absent-bytes") == ("unexplained", [("not-found", -1)])
     assert embedded.explain(layout, data, b"MZ")[1][0][0] == "outside-regions"
+
+
+def test_payload_values_accept_only_attributed_values_or_zip_compressed_bytes(
+    tmp_path: Path,
+) -> None:
+    """Literal installer data is explained only by what the payload mirror proves."""
+    import io
+    import zipfile as zf
+
+    mirror = tmp_path / "mirror"
+    text = b"module text " + b" ".join(b"%d" % i for i in range(4000))
+    buffer = io.BytesIO()
+    with zf.ZipFile(buffer, "w", zf.ZIP_DEFLATED) as archive:
+        archive.writestr("lib.pyc", text)
+    zipped = buffer.getvalue()
+    (mirror / "_internal").mkdir(parents=True)
+    (mirror / "_internal" / "base_library.zip").write_bytes(zipped)
+    (mirror / "notes.txt").write_bytes(b"plain " + _mail("plain"))
+    needle = next(
+        zipped[i : i + 6]
+        for i in range(60, len(zipped) - 200)
+        if zipped[i : i + 6] not in text and zipped.count(zipped[i : i + 6]) == 1
+    )
+    values = attribution.PayloadValues(mirror, frozenset({_mail("known")}))
+    assert _mail("known") in values  # attributed by the mirror scan
+    assert needle in values  # only inside a deflated member's compressed bytes
+    assert _mail("plain") not in values  # raw text of a scanned file, never attributed
+    assert _mail("absent") not in values
+    assert needle not in attribution.PayloadValues(None, frozenset())

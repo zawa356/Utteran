@@ -36,7 +36,13 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from .attribution import Context, attribute_file, attribute_tree, review_labels
+from .attribution import (
+    Context,
+    PayloadValues,
+    attribute_file,
+    attribute_tree,
+    review_labels,
+)
 from .notices import check_notices
 from .verify import (
     BUILD_SITE_PACKAGES,
@@ -186,6 +192,8 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
     attributed: dict[str, dict[str, int]] = {}
     embedded: dict[str, dict[str, Any]] = {}
     zip_identity: dict[str, int | None] = {}
+    # (needle, bucket) of each explained hit in the installer payload mirror, in memory only.
+    payload_explained: set[tuple[bytes, str]] = set()
     for label, (path, _digest) in inputs.items():
         record = records.get(label)
         if record is None or not record["blocking"]:
@@ -205,13 +213,34 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
         evidence: dict[str, Any] = {}
         if label in {"installer", "installer-exe", "portable-exe"}:
             kind = "raw-installer" if label == "installer" else "raw-exe"
+            attributed = PayloadValues(
+                mirror,
+                frozenset(
+                    needle
+                    for needle, bucket in payload_explained
+                    if bucket != "license-notice" or notices_verified
+                ),
+            )
             per = attribute_file(
-                ctx, path.read_bytes(), name=None, kind=kind, flavor=flavor, evidence=evidence
+                ctx,
+                path.read_bytes(),
+                name=None,
+                kind=kind,
+                flavor=flavor,
+                evidence=evidence,
+                attributed=attributed if label == "installer" else (),
             )
             name_hits = 0
         else:
             kind = "payload" if label.endswith("-pyinstaller") else "staging"
-            per, name_hits = attribute_tree(ctx, path, kind=kind, flavor=flavor, evidence=evidence)
+            per, name_hits = attribute_tree(
+                ctx,
+                path,
+                kind=kind,
+                flavor=flavor,
+                evidence=evidence,
+                explained_out=payload_explained if label == "installer-payload" else None,
+            )
         if evidence:
             embedded[label] = evidence
             if evidence.get("layout_findings"):

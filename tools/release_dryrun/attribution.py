@@ -22,7 +22,10 @@ run:
   stream of the exact embedded layout (``embedded.py``) that decodes completely and whose
   decoded bytes do not contain the value, so the match is an accident of compressed bytes;
 * ``pyinstaller-stored-entry``: inside a stored PyInstaller entry, whose decoded copy is
-  scanned and attributed in the same gate (``pyinstaller_payload.py``).
+  scanned and attributed in the same gate (``pyinstaller_payload.py``);
+* ``stored-copy-of-attributed-payload:inno-setup``: inside the literal data of an LZMA2
+  uncompressed chunk of the installer, and the installer payload mirror (exactly the files
+  the installer compiles) explains the same value (:class:`PayloadValues`).
 
 Anything else, any match in the repository's own code and any mismatch between this count
 and the scanner's blocking count is ``unexplained`` and fails the gate. Labels are fixed
@@ -42,12 +45,12 @@ import subprocess
 import sys
 import zipfile
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any
 
-from .embedded import Layout, explain, inno_layout, pyinstaller_layout
+from .embedded import Layout, explain, inno_layout, occurrences, pyinstaller_layout
 
 _LABEL = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 _PAYLOAD_NAME = re.compile(r"^\d{5}-[A-Za-z0-9_]-(?P<module>.+)$")
@@ -320,6 +323,74 @@ def _values_in(
     return True
 
 
+class PayloadValues:
+    """Values the installer payload mirror explains, for literal LZMA2 data (#145 review P1).
+
+    A value is in this set when the scan of the mirror found and attributed it, or when it
+    occurs in mirror files only inside the compressed data of deflated ZIP members whose
+    decoded bytes lack it (an accident of compressed bytes in a file the installer
+    compiles; the scanner reads ZIP members, not their compressed bytes). In memory only.
+    """
+
+    def __init__(self, base: Path | None, attributed: frozenset[bytes]) -> None:
+        self.base = base
+        self.attributed = attributed
+        self._cache: dict[bytes, bool] = {}
+
+    def __contains__(self, needle: object) -> bool:
+        if not isinstance(needle, bytes):
+            return False
+        if needle in self.attributed:
+            return True
+        if needle not in self._cache:
+            self._cache[needle] = self._zip_coincidence(needle)
+        return self._cache[needle]
+
+    def _zip_coincidence(self, needle: bytes) -> bool:
+        if self.base is None:
+            return False
+        found = False
+        for path in sorted(self.base.rglob("*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            data = path.read_bytes()
+            offsets = occurrences(data, needle)
+            if not offsets:
+                continue
+            if data[:4] not in {b"PK\x03\x04", b"PK\x05\x06"}:
+                return False  # raw-scanned file whose value was not attributed
+            ranges = _deflated_ranges(data, needle)
+            if ranges is None or not all(
+                any(start <= o and o + len(needle) <= end for start, end in ranges) for o in offsets
+            ):
+                return False
+            found = True
+        return found
+
+
+def _deflated_ranges(data: bytes, needle: bytes) -> list[tuple[int, int]] | None:
+    """Compressed-data ranges of deflated members whose decoded bytes lack ``needle``."""
+    ranges: list[tuple[int, int]] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in archive.infolist():
+                if info.compress_type != zipfile.ZIP_DEFLATED:
+                    continue
+                header = data[info.header_offset : info.header_offset + 30]
+                if len(header) < 30 or header[:4] != b"PK\x03\x04":
+                    return None
+                name_length, extra_length = (
+                    int.from_bytes(header[26:28], "little"),
+                    int.from_bytes(header[28:30], "little"),
+                )
+                start = info.header_offset + 30 + name_length + extra_length
+                if needle not in archive.read(info):
+                    ranges.append((start, start + info.compress_size))
+    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError, EOFError):
+        return None
+    return ranges
+
+
 def _needle(value: bytes, view: str) -> bytes:
     return value if view == "content" else value.decode("utf-8", "replace").encode("utf-16-le")
 
@@ -329,6 +400,7 @@ def _embedded(
     hits: list[tuple[str, bytes, str]],
     layout: Layout,
     evidence: dict[str, Any] | None,
+    attributed: Container[bytes] = (),
 ) -> Counter[tuple[str, str]]:
     """Explain raw exe/installer hits only by the exact embedded layout (#145 review P1)."""
     counts: Counter[tuple[str, str]] = Counter()
@@ -336,7 +408,7 @@ def _embedded(
     for detector, value, view in hits:
         needle = _needle(value, view)
         if needle not in explained:
-            explained[needle] = explain(layout, data, needle)
+            explained[needle] = explain(layout, data, needle, attributed)
         bucket, where = explained[needle]
         if layout.findings:
             bucket = "unexplained"
@@ -369,8 +441,14 @@ def attribute_file(
     kind: str,
     flavor: str,
     evidence: dict[str, Any] | None = None,
+    attributed: Container[bytes] = (),
+    explained_out: set[tuple[bytes, str]] | None = None,
 ) -> Counter[tuple[str, str]]:
     """Counter of (detector, bucket) for one file's blocking content matches.
+
+    ``explained_out`` collects (stored needle, bucket) of each explained hit, in memory only;
+    ``attributed`` is such a set of needles from the installer payload mirror, handed to the
+    raw installer's layout proof.
 
     ``kind``: ``staging`` (relative name inside a GUI staging tree or installer payload),
     ``payload`` (a pyinstaller_payload.py output file name), ``raw-exe`` or ``raw-installer``.
@@ -383,7 +461,7 @@ def attribute_file(
     if kind == "raw-exe" or (kind == "staging" and name and name.endswith("utteran-gui.exe")):
         return _embedded(data, hits, pyinstaller_layout(data), evidence)
     if kind == "raw-installer":
-        return _embedded(data, hits, inno_layout(data), evidence)
+        return _embedded(data, hits, inno_layout(data), evidence, attributed)
     if kind == "payload" and name:
         match = _PAYLOAD_NAME.match(PurePosixPath(name).name)
         source = ctx.module_source(flavor, match.group("module")) if match else None
@@ -407,8 +485,14 @@ def attribute_file(
             bucket = ctx.original_identical("/".join(parts[1:]), data) or "unexplained"
         elif ctx.repo_identical(rel, data):
             bucket = "repo-tracked"
-    for detector, _value, _view in hits:
+    for detector, value, view in hits:
         counts[(detector, bucket)] += 1
+        if (
+            explained_out is not None
+            and not bucket.startswith("unexplained")
+            and bucket != ("own-code")
+        ):
+            explained_out.add((_needle(value, view), bucket))
     return counts
 
 
@@ -442,6 +526,7 @@ def attribute_tree(
     kind: str,
     flavor: str,
     evidence: dict[str, Any] | None = None,
+    explained_out: set[tuple[bytes, str]] | None = None,
 ) -> tuple[Counter[tuple[str, str]], int]:
     """Attribute every file of a staging/payload tree. Returns (counts, name-level hits)."""
     counts: Counter[tuple[str, str]] = Counter()
@@ -462,7 +547,15 @@ def attribute_tree(
             except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
                 counts[("archive", "unexplained")] += 1
             continue
-        counts += attribute_file(ctx, data, name=rel, kind=kind, flavor=flavor, evidence=evidence)
+        counts += attribute_file(
+            ctx,
+            data,
+            name=rel,
+            kind=kind,
+            flavor=flavor,
+            evidence=evidence,
+            explained_out=explained_out,
+        )
     return counts, name_hits
 
 
