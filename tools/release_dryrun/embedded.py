@@ -22,6 +22,14 @@ Layouts, read with the standard library only (no extractor, nothing is run):
   bytes + raw stream); ``setup-1`` is a run of ``zlb\\x1a`` chunks holding LZMA2 (1 props
   byte + raw stream) up to ``TotalSize``.
 
+Inside LZMA data the proof can also be structural. LZMA1 has no stored form, so the bytes of
+an Inno compressed block after its header are range-coder output (with the block's chunk
+CRCs and the 5 props bytes in between). An LZMA2 stream is a run of chunks (``.xz`` format):
+``0x01``/``0x02`` uncompressed chunks hold literal bytes, ``0x80``..``0xFF`` LZMA chunks hold
+range-coded packed data, ``0x00`` ends it. The chunk walk must end exactly where the decoder
+ended; a match entirely inside the packed data of one LZMA chunk cannot be a stored copy of
+anything. Anywhere else (an uncompressed chunk, a chunk header) the decoded-bytes rule holds.
+
 Only fixed kind codes and integer offsets leave this module; never names or values.
 """
 
@@ -57,12 +65,13 @@ class Region:
     end: int
     family: str
     decode: Callable[[], bytes | None] | None = None
+    range_coded: bool = False
     _decoded: bytes | None = field(default=None, repr=False)
     _done: bool = field(default=False, repr=False)
 
     @property
     def stored(self) -> bool:
-        return self.decode is None
+        return self.decode is None and not self.range_coded
 
     def decoded(self) -> bytes | None:
         if self.decode is None:
@@ -279,6 +288,43 @@ def _lzma1(payload: bytes, expected: int | None) -> bytes | None:
     return out or None
 
 
+def _range_coded_block(start: int, end: int) -> Region:
+    """The bytes of an LZMA1 compressed block after its header, first chunk CRC and props."""
+    return Region("inno-lzma1-range-coded", start + 13 + 4 + 5, end, "inno-setup", range_coded=True)
+
+
+def _lzma2_packed(data: bytes, start: int, end: int) -> list[Region] | None:
+    """Packed-data ranges of the LZMA chunks of the LZMA2 stream in ``data[start:end]``.
+
+    ``None`` unless the chunk walk is well formed and its end marker is the last byte."""
+    packed: list[Region] = []
+    position = start
+    while position < end:
+        control = data[position]
+        if control == 0x00:
+            return packed if position + 1 == end else None
+        if control in (0x01, 0x02):
+            if position + 3 > end:
+                return None
+            (size,) = struct.unpack_from(">H", data, position + 1)
+            position += 3 + size + 1
+        elif control >= 0x80:
+            header = 6 if control >= 0xC0 else 5
+            if position + header > end:
+                return None
+            (size,) = struct.unpack_from(">H", data, position + 3)
+            first = position + header
+            position = first + size + 1
+            packed.append(
+                Region("inno-lzma2-packed", first, position, "inno-setup", range_coded=True)
+            )
+        else:
+            return None
+        if position > end:
+            return None
+    return None
+
+
 def _lzma2_dict(prop: int) -> int | None:
     if prop > 40:
         return None
@@ -375,6 +421,8 @@ def inno_layout(data: bytes) -> Layout:
                 lambda payload=block[2], size=size_exe: _lzma1(payload, size),
             )
         )
+        if regions[-1].decoded() is not None:
+            regions.append(_range_coded_block(offset_exe, block[0]))
     if data[offset0 : offset0 + len(INNO_SETUP_ID)] != INNO_SETUP_ID:
         findings.append("inno_setup0_invalid")
     else:
@@ -393,6 +441,8 @@ def inno_layout(data: bytes) -> Layout:
                     lambda payload=block[2]: _lzma1(payload, None),
                 )
             )
+            if regions[-1].decoded() is not None:
+                regions.append(_range_coded_block(position, block[0]))
             position = block[0]
     position, setup1_end = offset1, limit(offset1)
     while position < setup1_end:
@@ -403,6 +453,11 @@ def inno_layout(data: bytes) -> Layout:
         regions.append(
             Region("inno-setup1-chunk", position, chunk[0], "inno-setup", _cached(chunk[1]))
         )
+        packed = _lzma2_packed(data, position + 5, chunk[0])
+        if packed is None:
+            findings.append("inno_setup1_chunks_invalid")
+        else:
+            regions += packed
         position = chunk[0]
     return Layout(regions, findings)
 
@@ -422,28 +477,35 @@ def occurrences(data: bytes, needle: bytes) -> list[int]:
 def explain(layout: Layout, data: bytes, needle: bytes) -> tuple[str, list[tuple[str, int]]]:
     """Bucket for one matched value and value-free evidence ``[(region kind, offset)]``.
 
-    Every occurrence of the value must lie inside one region: a compressed stream that
-    decodes completely without containing the value, or a stored PyInstaller entry. One
-    occurrence anywhere else makes the value unexplained.
+    Every occurrence of the value must lie inside one region that proves it: range-coded
+    LZMA bytes, a compressed stream that decodes completely without containing the value,
+    or a stored PyInstaller entry. One occurrence anywhere else makes the value unexplained;
+    the evidence then names the first failing occurrence with a fixed reason code
+    (``not-found``, ``outside-regions``, ``value-in-decoded:<kind>``, ``not-decodable:<kind>``).
     """
     offsets = occurrences(data, needle)
     if not offsets:
-        return "unexplained", []
+        return "unexplained", [("not-found", -1)]
     evidence: list[tuple[str, int]] = []
     buckets: set[str] = set()
     for offset in offsets:
-        region = next(
-            (r for r in layout.regions if r.start <= offset and offset + len(needle) <= r.end),
-            None,
-        )
+        inside = [r for r in layout.regions if r.start <= offset and offset + len(needle) <= r.end]
+        coded = next((r for r in inside if r.range_coded), None)
+        if coded is not None:
+            buckets.add(f"compressed-coincidence:{coded.family}")
+            evidence.append((coded.kind, offset))
+            continue
+        region = inside[0] if inside else None
         if region is None:
-            return "unexplained", []
+            return "unexplained", [("outside-regions", offset)]
         if region.stored:
             buckets.add("pyinstaller-stored-entry")
         else:
             decoded = region.decoded()
-            if decoded is None or needle in decoded:
-                return "unexplained", []
+            if decoded is None:
+                return "unexplained", [(f"not-decodable:{region.kind}", offset)]
+            if needle in decoded:
+                return "unexplained", [(f"value-in-decoded:{region.kind}", offset)]
             buckets.add(f"compressed-coincidence:{region.family}")
         evidence.append((region.kind, offset))
     bucket = buckets.pop() if len(buckets) == 1 else "unexplained"

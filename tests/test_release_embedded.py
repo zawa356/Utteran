@@ -119,7 +119,10 @@ def test_an_accidental_match_in_compressed_bytes_is_explained_only_there() -> No
     # The same bytes in the PE image itself are not inside any embedded region.
     image = bytearray(data)
     image[SECTION_AT : SECTION_AT + 6] = needle
-    assert embedded.explain(layout, bytes(image), needle) == ("unexplained", [])
+    assert embedded.explain(layout, bytes(image), needle) == (
+        "unexplained",
+        [("outside-regions", SECTION_AT)],
+    )
 
 
 @pytest.fixture
@@ -248,14 +251,17 @@ def test_inno_layout_covers_setup1_setup0_and_the_loader_exactly() -> None:
     data = inno_installer(setup1=_setup1(b"payload file bytes " * 500))
     layout = embedded.inno_layout(data)
     assert layout.findings == []
-    assert [r.kind for r in layout.regions] == [
+    assert [r.kind for r in layout.regions if not r.range_coded] == [
         "inno-setup-e32",
         "inno-setup0-block",
         "inno-setup0-block",
         "inno-setup1-chunk",
     ]
+    coded = [r.kind for r in layout.regions if r.range_coded]
+    assert coded.count("inno-lzma1-range-coded") == 3 and "inno-lzma2-packed" in coded
     assert layout.regions[0].decoded() == b"setup.e32 " * 300
-    assert layout.regions[-1].decoded() == b"payload file bytes " * 500
+    chunk = next(r for r in layout.regions if r.kind == "inno-setup1-chunk")
+    assert chunk.decoded() == b"payload file bytes " * 500
     assert layout.regions[0].end == len(data)
 
 
@@ -263,15 +269,15 @@ def test_inno_accidental_match_is_bound_to_one_chunk_and_offset() -> None:
     plain = bytes(range(256)) * 60
     data = inno_installer(setup1=_setup1(plain))
     layout = embedded.inno_layout(data)
-    chunk = layout.regions[-1]
+    packed = next(r for r in layout.regions if r.kind == "inno-lzma2-packed")
     needle = next(
         data[i : i + 6]
-        for i in range(chunk.start + 8, chunk.end - 6)
+        for i in range(packed.start, packed.end - 6)
         if data[i : i + 6] not in plain and data.count(data[i : i + 6]) == 1
     )
     assert embedded.explain(layout, data, needle) == (
         "compressed-coincidence:inno-setup",
-        [("inno-setup1-chunk", data.find(needle))],
+        [("inno-lzma2-packed", data.find(needle))],
     )
 
 
@@ -305,3 +311,50 @@ def test_inno_plain_text_in_setup1_instead_of_lzma2_is_unexplained(
     )
     assert {bucket for _d, bucket in counts} == {"unexplained"}
     assert "inno_setup1_invalid" in evidence["layout_findings"]
+
+
+def test_inno_lzma2_packed_data_proves_a_match_but_an_uncompressed_chunk_does_not(
+    ctx: attribution.Context,
+) -> None:
+    """An LZMA2 uncompressed chunk holds literal bytes: a value there is the payload's own
+    text (also in the decoded bytes) and stays unexplained; packed LZMA data proves itself."""
+    import random
+
+    noise = random.Random(7).randbytes(20000)  # incompressible: stored in uncompressed chunks
+    data = inno_installer(setup1=_setup1(noise[:9000] + b" " + _mail() + b" " + noise[9000:]))
+    layout = embedded.inno_layout(data)
+    assert layout.findings == []
+    bucket, evidence = embedded.explain(layout, data, _mail())
+    assert bucket == "unexplained"
+    assert evidence[0][0] == "value-in-decoded:inno-setup1-chunk"
+    counts = attribution.attribute_file(
+        ctx, data, name=None, kind="raw-installer", flavor="installer"
+    )
+    assert {b for _d, b in counts} == {"unexplained"}
+
+    text = b"payload file bytes, numbered " + b" ".join(b"%d" % i for i in range(3000))
+    data = inno_installer(setup1=_setup1(text))
+    layout = embedded.inno_layout(data)
+    packed = [r for r in layout.regions if r.kind == "inno-lzma2-packed"]
+    assert packed and all(r.range_coded for r in packed)
+    needle = next(
+        data[i : i + 5]
+        for i in range(packed[0].start, packed[0].end - 5)
+        if data.count(data[i : i + 5]) == 1
+    )
+    # Even if the decoded text happened to contain the same bytes, a match inside the
+    # range-coded data of an LZMA chunk is not a stored copy.
+    chunk = next(r for r in layout.regions if r.kind == "inno-setup1-chunk")
+    chunk._decoded, chunk._done = text + needle, True
+    assert embedded.explain(layout, data, needle)[0] == "compressed-coincidence:inno-setup"
+    without_packed = embedded.Layout([r for r in layout.regions if not r.range_coded], [])
+    assert embedded.explain(without_packed, data, needle)[1][0][0] == (
+        "value-in-decoded:inno-setup1-chunk"
+    )
+
+
+def test_unexplained_evidence_names_the_reason_without_the_value() -> None:
+    data = gui_exe(carchive([(b"data.bin", True, b"x" * 500)]))
+    layout = embedded.pyinstaller_layout(data)
+    assert embedded.explain(layout, data, b"absent-bytes") == ("unexplained", [("not-found", -1)])
+    assert embedded.explain(layout, data, b"MZ")[1][0][0] == "outside-regions"
