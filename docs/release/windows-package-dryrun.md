@@ -10,7 +10,7 @@ Windows runner で再現し、生成物を検査する**開発用**の仕組み�
 
 | ファイル | 役割 |
 |---|---|
-| `.github/workflows/windows-package-dryrun.yml` | windows-2022 の1 job。frontend 監査とビルド、固定 Rust、`build.ps1`、検査 |
+| `.github/workflows/windows-package-dryrun.yml` | windows-2022 の1 job。frontend 監査とビルド、固定 Rust、`build.ps1`、検査、installer の実 install／照合／uninstall（スプリント3） |
 | `tools/release_dryrun/` | 生成物の検査（stdlib のみ）。値を含まない JSON report と固定 finding code を出す |
 | `tests/test_release_dryrun.py` | 合成データによる検査の回帰テストと workflow の静的検証 |
 
@@ -57,7 +57,13 @@ Windows runner で再現し、生成物を検査する**開発用**の仕組み�
 - **installer.iss 収録規則**: `GuiDistDir` が `dist/staging/installer-gui`、`OutputDir`、`OutputBaseFilename`、`ArchitecturesAllowed`、`VersionInfoVersion`、`[Run]` がないこと、`[Files]` の各 Source が存在すること。収録予定のファイル数とサイズを記録
 - **source／toolchain**: 期待 commit と HEAD の一致、作業ツリーが clean、Python 3.11／3.12、PyInstaller・Rust・Node の版
 
-installer の中身の展開（固定の安全な extractor による読み取り）は未実施です。
+installer の中身の展開（固定の安全な extractor による読み取り）は使いません。代わりに 0.2.0 スプリント3 から、
+build した installer を runner の使い捨てフォルダへ Inno Setup 自身のエンジンで無人 install し（`/VERYSILENT`）、
+installed tree の全ファイルを `installer.iss` [Files] の source と SHA-256 で照合します（`tools/release_dryrun/installed.py`、
+`installed-report.json`）。Inno が書く `unins000.exe`／`unins000.dat` 以外の過不足・内容差は失敗です。続けて、
+スタートメニューのショートカットが引数なしで `utteran-gui.exe` を指すこと、無人 uninstall でアプリのフォルダ・アンインストール登録・
+ショートカットが消え、事前に置いた利用者データの marker と共有の `uv.exe` が残り、管理 ffmpeg が消えることを確認します
+（`install-uninstall.json`）。runner 上の確認であり、実機での install／起動の代わりではありません。
 
 ### 0.2.0 スプリント2 で追加した検査
 

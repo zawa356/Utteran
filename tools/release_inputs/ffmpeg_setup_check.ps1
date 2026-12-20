@@ -216,8 +216,13 @@ else {
     }
     function Invoke-Install {
         $Before = @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter $TempPattern -ErrorAction SilentlyContinue).Count
+        # Install-Ffmpeg returns $true (usable) or $false (failed; setup.ps1 then exits 1).
         $Threw = $false
-        try { Install-Ffmpeg 6>&1 | Out-Null } catch { $Threw = $true }
+        try {
+            $Output = @(Install-Ffmpeg 6>$null)
+            $Threw = -not ($Output.Count -gt 0 -and $Output[-1] -eq $true)
+        }
+        catch { $Threw = $true }
         $After = @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter $TempPattern -ErrorAction SilentlyContinue).Count
         return [ordered]@{ threw = $Threw; temp_left = ($After -gt $Before) }
     }

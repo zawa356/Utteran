@@ -530,7 +530,13 @@ def test_workflow_uploads_only_the_redacted_report() -> None:
     options = uploads[0]["with"]
     paths = str(options["path"]).splitlines()
     # Sprint 2: the value-free privacy gate report travels with the dry-run report.
-    assert [Path(p).name for p in paths] == ["privacy-report.json", "report.json"]
+    # Sprint 3: plus the installed-tree comparison and the install/uninstall facts.
+    assert [Path(p).name for p in paths] == [
+        "privacy-report.json",
+        "report.json",
+        "installed-report.json",
+        "install-uninstall.json",
+    ]
     assert not re.search(r"\.(exe|zip|log)\b|dist|staging|pyi-", str(options["path"]))
     assert int(options["retention-days"]) <= 7
 
@@ -744,3 +750,76 @@ def test_path_match_running_into_marshal_bytes_is_explained_by_its_constant(
     assert attribution._values_in(source, [value], scanner, "absolute-user-path")
     other = ("C:" + "\\" + "Users" + "\\" + "Somebody").encode() + b"\x29"
     assert not attribution._values_in(source, [other], scanner, "absolute-user-path")
+
+
+def _install(root: Path, target: Path) -> None:
+    """What Inno Setup's engine writes: every [Files] source under its name, plus unins000.*."""
+    from release_dryrun.verify import installer_payload
+
+    text = (root / "packaging" / "installer.iss").read_text(encoding="utf-8-sig")
+    payload, problems, _rules = installer_payload(root, text)
+    assert not problems
+    for name, source in payload.items():
+        write(target / name, source.read_bytes())
+    write(target / "unins000.exe", make_pe())
+    write(target / "unins000.dat", b"uninstall log")
+
+
+def test_installed_tree_matches_installer_script_sources(
+    build: tuple[Path, dict], tmp_path: Path
+) -> None:
+    """Sprint 3: the installer's own installation is compared file by file with [Files]."""
+    from release_dryrun.installed import check_installed
+    from release_dryrun.installed import main as installed_main
+
+    root, _facts = build
+    target = tmp_path / "installed"
+    _install(root, target)
+    report = check_installed(root, target)
+    assert report["status"] == "PASS", report["findings"]
+    assert report["installed_files"] == report["payload_files"] + 2
+    assert report["identical"] == report["payload_files"] > 0
+    assert str(tmp_path) not in json.dumps(report)
+
+    out = tmp_path / "out" / "installed.json"
+    assert (
+        installed_main(["--root", str(root), "--install-dir", str(target), "--report", str(out)])
+        == 0
+    )
+    assert json.loads(out.read_text(encoding="utf-8"))["status"] == "PASS"
+
+
+def test_installed_tree_differences_fail(build: tuple[Path, dict], tmp_path: Path) -> None:
+    from release_dryrun.installed import check_installed
+
+    root, _facts = build
+    target = tmp_path / "installed"
+    _install(root, target)
+    (target / "LICENSE").unlink()
+    write(target / "setup.ps1", "tampered")
+    write(target / "unexpected.dll", b"extra")
+    (target / "unins000.dat").unlink()
+    report = check_installed(root, target)
+    assert report["status"] == "FAIL"
+    assert {(f["code"], f["subject"]) for f in report["findings"]} == {
+        ("installed_missing", "LICENSE"),
+        ("installed_content_mismatch", "setup.ps1"),
+        ("installed_extra", "unexpected.dll"),
+        ("installed_uninstaller_missing", "unins000.dat"),
+    }
+    assert check_installed(root, tmp_path / "absent")["status"] == "FAIL"
+
+
+def test_workflow_installs_compares_and_uninstalls_the_built_installer() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "python -m tools.release_dryrun.installed" in text
+    assert '"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"' in text
+    assert "unins000.exe" in text
+    for fact in (
+        "user_data_marker_kept",
+        "shared_uv_kept",
+        "managed_ffmpeg_removed",
+        "shortcut_has_no_arguments",
+        "uninstall_entry_removed",
+    ):
+        assert fact in text

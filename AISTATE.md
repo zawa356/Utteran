@@ -1,5 +1,10 @@
 # AI 作業状態
 
+## 0.2.0 公開準備スプリント3（2026-12-20 JST、版0.2.0据置）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/105#issuecomment-7880417961)。#145 `addcb54` に積む Draft #146。FFmpeg 9.1 固定版（`setup.ps1`、失敗時 exit 1）、`release-inputs.yml`（FFmpeg 実物と `Install-Ffmpeg` 6場面、Vulkan header byte照合）、dry run に installer の実 install／照合／uninstall を追加。案内（README英・portable README）。[記録](docs/release/release-inputs.md)
+- 実機受入（#105 B: S3-01〜S3-07）は NOT_RUN。Intel/CUDA 実機の Claude Code 向け手順は [docs/release/0.2.0-field-acceptance.md](docs/release/0.2.0-field-acceptance.md)。main merge・Ready・タグ・Release はオーナーの別承認待ち。
+
 ## H7 whisper.cpp ネイティブバイナリ配布（2026-12-17 JST、開発版0.1.81）
 
 - [正式指示](https://github.com/zawa356/Utteran/issues/8#issuecomment-7798428998)。基点 #130 `384cb5e`（stacked Draft #132）、#115 `c9ff4e4` を統合。S1：専用 workflow `native-dist.yml`（windows-2022、cpu/vulkan/openvino/openvino_vulkan、`native build --distribution` = compile-only・AVX2基準、pack→verify→PE import検査→clean PATH起動、CPUは短尺合成推論、開発用Artifacts）。S2：`utteran native install`（固定カタログ→取得→検証→原子的配置、`NativeBuilder` manifestへ記録）、Setup計画の `native_prebuilt`。[手順](docs/native配布資産手順.md)

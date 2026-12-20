@@ -178,6 +178,71 @@ jobs:
             --summary $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Sprint 3 (#105): Inno Setup's own engine (the installer just built with the pinned ISCC)
+      # reads its whole final payload into a disposable folder of this runner; every installed
+      # file is compared with its [Files] source by SHA-256. Then the silent uninstaller runs:
+      # the folder, the uninstall entry and the shortcut go, a seeded user-data marker stays.
+      - name: Install the built installer silently, compare, then uninstall (runner only)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "dryrun"
+          $dir = Join-Path $env:RUNNER_TEMP "inno-installed"
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{E370A3A9-7D2D-46FB-BD71-4BC429AC5FED}_is1"
+          $data = Join-Path $env:LOCALAPPDATA "utteran"
+          $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "utteran.lnk"
+          if ((Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $dir)) {
+            Write-Error "release-dryrun: runner_not_clean"; exit 1
+          }
+          # Seeds: user data (kept by a silent uninstall), the shared uv.exe (kept) and a managed ffmpeg (removed).
+          $marker = Join-Path $data "utteran\Cache\jobs\sprint3-marker.txt"
+          New-Item -ItemType Directory -Force -Path (Split-Path $marker), (Join-Path $data "bin") | Out-Null
+          "marker" | Set-Content -LiteralPath $marker
+          "stub" | Set-Content -LiteralPath (Join-Path $data "bin\uv.exe")
+          "stub" | Set-Content -LiteralPath (Join-Path $data "bin\ffmpeg.exe")
+          "stub" | Set-Content -LiteralPath (Join-Path $data "bin\ffmpeg-LICENSE.txt")
+          $installer = @(Get-ChildItem -LiteralPath dist\release -Filter "utteran-setup-*.exe")
+          if ($installer.Count -ne 1) { Write-Error "release-dryrun: installer_missing"; exit 1 }
+          $p = Start-Process -FilePath $installer[0].FullName -Wait -PassThru -ArgumentList @(
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=`"$dir`"")
+          if ($p.ExitCode -ne 0) { Write-Error "release-dryrun: installer_exit_$($p.ExitCode)"; exit 1 }
+          $failed = @()
+          $facts = [ordered]@{}
+          $version = (Get-Content pyproject.toml | Select-String '^version = "(.+)"').Matches[0].Groups[1].Value
+          $facts.registry_display_version = "$((Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).DisplayVersion)"
+          if ($facts.registry_display_version -ne $version) { $failed += "installed_version_mismatch" }
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+          $facts.shortcut_exists = Test-Path -LiteralPath $shortcut
+          $facts.shortcut_target_is_app_exe = ($link.TargetPath -ieq (Join-Path $dir "utteran-gui.exe"))
+          $facts.shortcut_has_no_arguments = [string]::IsNullOrEmpty($link.Arguments)
+          if (-not ($facts.shortcut_exists -and $facts.shortcut_target_is_app_exe -and $facts.shortcut_has_no_arguments)) {
+            $failed += "installed_shortcut_unexpected"
+          }
+          uv run --no-project python -m tools.release_dryrun.installed --root . --install-dir $dir `
+            --report (Join-Path $out "installed-report.json") --summary $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { $failed += "installed_tree_mismatch" }
+          $u = Start-Process -FilePath (Join-Path $dir "unins000.exe") -Wait -PassThru -ArgumentList @(
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+          # The uninstaller re-launches itself from a temporary copy; wait for its result.
+          for ($i = 0; $i -lt 120 -and ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath (Join-Path $dir "unins000.exe"))); $i++) {
+            Start-Sleep -Seconds 1
+          }
+          $facts.uninstaller_exit = $u.ExitCode
+          $facts.app_folder_removed = -not (Test-Path -LiteralPath $dir) -or -not (Get-ChildItem -LiteralPath $dir -Recurse -Force)
+          $facts.uninstall_entry_removed = -not (Test-Path -LiteralPath $key)
+          $facts.shortcut_removed = -not (Test-Path -LiteralPath $shortcut)
+          $facts.user_data_marker_kept = Test-Path -LiteralPath $marker
+          $facts.shared_uv_kept = Test-Path -LiteralPath (Join-Path $data "bin\uv.exe")
+          $facts.managed_ffmpeg_removed = -not (Test-Path -LiteralPath (Join-Path $data "bin\ffmpeg.exe")) -and
+            -not (Test-Path -LiteralPath (Join-Path $data "bin\ffmpeg-LICENSE.txt"))
+          foreach ($name in @("app_folder_removed", "uninstall_entry_removed", "shortcut_removed",
+              "user_data_marker_kept", "shared_uv_kept", "managed_ffmpeg_removed")) {
+            if (-not $facts[$name]) { $failed += "uninstall_$name" }
+          }
+          $facts.findings = $failed
+          $facts | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out "install-uninstall.json") -Encoding utf8
+          $facts | ConvertTo-Json | Write-Host
+          if ($failed) { Write-Error "release-dryrun: $($failed -join ', ')"; exit 1 }
+
       - name: Upload the redacted reports (no binaries, logs, payload or staging)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -186,5 +251,7 @@ jobs:
           path: |
             ${{ runner.temp }}/dryrun/privacy-report.json
             ${{ runner.temp }}/dryrun/report.json
+            ${{ runner.temp }}/dryrun/installed-report.json
+            ${{ runner.temp }}/dryrun/install-uninstall.json
           retention-days: 7
           if-no-files-found: ignore
