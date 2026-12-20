@@ -195,7 +195,9 @@ def test_missing_or_malformed_build_fails_closed(tmp_path: Path, variant: str) -
 def test_render_refuses_an_unknown_api_mode(tmp_path: Path) -> None:
     bundle = load_bundle(_bundle(tmp_path / "next"))
     assert 'content="v1-dev"' in bundle.render("n" * 22, "v1-dev")
-    for bad in ("v1", "V1-DEV", "", "legacy ", "v1-dev\n"):
+    # 0.2.0: "v1" is the product start's mode (same /api/v1 routes, no dev labelling).
+    assert 'content="v1"' in bundle.render("n" * 22, "v1")
+    for bad in ("V1", "V1-DEV", "", "legacy ", "v1-dev\n", "v1 ", "product"):
         with pytest.raises(NextUiAssetsError, match="next_ui_api_mode_invalid"):
             bundle.render("n" * 22, bad)
 
@@ -439,7 +441,8 @@ def test_native_startup_avoids_host_inline_style_only_for_next_ui(
     )
     monkeypatch.setattr(launcher, "create_app", Mock())
     monkeypatch.setattr(launcher, "log_stage", Mock())
-    monkeypatch.setattr(sys, "argv", ["utteran-gui"] + (["--next-ui"] if next_ui else []))
+    # 0.2.0: the legacy GUI is the explicit --legacy-ui (no argument is the product UI).
+    monkeypatch.setattr(sys, "argv", ["utteran-gui", "--next-ui" if next_ui else "--legacy-ui"])
     # main sets this for child processes; restore it after exercising the launcher.
     monkeypatch.setenv("UTTERAN_GUI_CHILD_LOG_DIR", str(tmp_path))
 

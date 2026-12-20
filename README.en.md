@@ -7,6 +7,7 @@ It exports SRT, VTT, JSON, plain text, and Markdown without sending the recordin
 transcription API.
 
 > Current development version: `0.2.0` (release candidate, unreleased).
+> **Default GUI in 0.2.0**: `utteran-gui` without arguments (including the installer and portable shortcuts) opens the v1-connected new UI through the product start path, with the same boundary as the development `--next-ui-v1` (session key, Host/Origin checks, per-data-root lock, shutdown order). Older data is not migrated. The legacy UI stays available with `--legacy-ui` and the legacy-API new UI with `--next-ui`. Not yet started on real Windows hardware.
 > The development-only v1 UI saves and restores named worksets automatically. See the [E-B specification](docs/architecture/ui3/e-b-worksets.md).
 > **0.1.73 (#96 Design Freeze UI port, unreleased)**: the `--next-ui-v1` display layer now follows the Design Freeze iteration 5 (first-run shell, Setup, Normal, Expert, queue, results and history, settings). Not yet checked on real Windows hardware. See the [port record](docs/architecture/ui3/design-freeze-port.md).
 >
@@ -26,13 +27,13 @@ transcription API.
 > **0.1.57 (merged to main via PR #58; unreleased)**: in `--next-ui-v1` only, the history record of one finished internal job can be deleted ("history only", a tombstone) after a confirmation. This is not complete erasure (backups and other places keep data). **Deleting output files is disabled on every platform**, because a safe deletion cannot be proven. The C2c feature passed Windows 11 / real WebView2 acceptance 6/6 on a fixed HEAD ([#56 record](https://github.com/zawa356/Utteran/issues/56#issuecomment-6996368194)); the later audit- and docs-only changes were not re-accepted on Windows ([C2c design](docs/architecture/program/c2c-deletion-design.md)).
 > **0.1.58 (Draft, not merged)**: the new UI shell is split into Normal mode (three destinations in the top bar: Transcribe / Setup / Settings) and Expert mode (a six-item management sidebar). Inputs, settings and jobs are shared by both modes; switching never submits, cancels or deletes anything. The queue page, results & history and the final look come later ([bundle D1](docs/architecture/ui3/d1-shell-navigation.md)).
 > **0.1.63 (D3-B, unreleased)**. Expert Results and History can rerun a job with current settings. External artifact actions are blocked pending a safe design. Re-export moved to bundle E. [D3-B](docs/architecture/ui3/d3b-artifacts-rerun.md)
-> The older `--next-ui` still submits sequentially to the legacy API, and default GUI/CLI launch is unchanged. See the [PR #53 merge and acceptance record](https://github.com/zawa356/Utteran/pull/53#issuecomment-6940939036).
+> The older `--next-ui` still submits sequentially to the legacy API, (record from before 0.2.0; since 0.2.0 the default GUI is the v1-connected new UI). See the [PR #53 merge and acceptance record](https://github.com/zawa356/Utteran/pull/53#issuecomment-6940939036).
 > The 0.1.50 developer entry `python -m utteran_gui.capability_smoke` explicitly runs one B4 smoke in the same dedicated
 > root to record ready evidence. Normal startup and APIs never run a smoke; the real fw-cpu smoke succeeded in a dedicated Windows VM; GPU hardware acceptance is
 > still pending ([B4 smoke](docs/architecture/b4/smoke.md)).
 
 > Next GUI (UI-2, preview): a Vue 3 + Vuetify 4 frontend foundation is opened only with the developer flag
-> `utteran-gui --next-ui` after building `frontend/`. The default GUI is unchanged (legacy UI). Migrated so far: transcription
+> `utteran-gui --next-ui` after building `frontend/`. (Record from that time; since 0.2.0 the default is the v1-connected new UI.) Migrated so far: transcription
 > (UI-3 S3-A/S3-B1: submit to the legacy `/api/jobs`, progress and cancel, plus a list of several files with per-file settings sent one by one;
 > no speaker diarization, multi-job progress view or results yet), the runtime
 > environment view (UI-3 S2: the legacy environment strip's four items plus details; detections are shown as "whether it runs is

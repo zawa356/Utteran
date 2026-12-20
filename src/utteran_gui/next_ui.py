@@ -9,8 +9,8 @@ Only ``style-src`` gains the nonce: ``script-src`` stays ``'self'``.
 
 The page also carries the API mode the *server* enabled (UI-3 S5-A): a static, non-secret
 ``<meta name="utteran-api-mode">`` whose placeholder :data:`API_MODE_PLACEHOLDER` is replaced by
-``legacy`` or ``v1-dev``. The frontend never chooses v1 by itself (URL, storage or input): a
-missing, unexpanded or unknown value keeps the legacy client.
+``legacy``, ``v1-dev`` or (0.2.0 default start) ``v1``. The frontend never chooses v1 by
+itself (URL, storage or input): a missing, unexpanded or unknown value keeps the legacy client.
 """
 
 from __future__ import annotations
@@ -24,7 +24,8 @@ NONCE_PLACEHOLDER = "__UTTERAN_CSP_NONCE__"
 API_MODE_PLACEHOLDER = "__UTTERAN_API_MODE__"
 # ``legacy``: the Vue UI talks to the legacy ``/api/*`` only (``--next-ui``).
 # ``v1-dev``: the development-only ``--next-ui-v1`` single-job path to ``/api/v1`` (S5-A).
-API_MODES = frozenset({"legacy", "v1-dev"})
+# ``v1``: the 0.2.0 default start (product): the same ``/api/v1`` routes and checks.
+API_MODES = frozenset({"legacy", "v1-dev", "v1"})
 NEXT_UI_PREFIX = "/next"
 DEFAULT_ASSET_ROOT = Path(__file__).with_name("web-next")
 # Vite emits content-hashed file names under assets/, so they may be cached long-term.

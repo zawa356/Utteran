@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../../domain/v1/apiMode";
 import { computed } from "vue";
 import type { EnvironmentIssue, LegacyEnvironment } from "../../api/legacy";
 import { useCore, useI18n } from "../../composables/core";
@@ -12,7 +13,7 @@ import { rebuildNeeded } from "../../domain/environmentSummary";
 const props = defineProps<{ data: LegacyEnvironment }>();
 const { t } = useI18n();
 // The v1 shape has a setup page; legacy keeps its "legacy screen" guidance.
-const v1Shape = useCore().apiMode === "v1-dev";
+const v1Shape = isV1(useCore().apiMode);
 
 function issueText(issue: EnvironmentIssue): string {
   const probe = t(`env.probeName.${issue.probe ?? "unknown"}` as MessageKey);

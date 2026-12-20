@@ -89,6 +89,7 @@ def build_app(
     port: int | None = None,
     hold_slow_launch: bool = False,
     setup_e2e: bool = False,
+    product: bool = False,
 ) -> Any:
     # Fix the log location inside the temporary directory so the harness never reads the real
     # core config (``config.toml``) or user log folders. Fallback/raw-log variants are tested by
@@ -124,6 +125,8 @@ def build_app(
             v1_jobs_runtime=runtime,
             enable_v1_events=True,
             enable_v1_setup=setup_e2e,
+            # 0.2.0: the default start's shape (api mode "v1", same routes and checks).
+            v1_product=product,
         )
     return create_app(
         SESSION,
@@ -151,6 +154,11 @@ def main() -> None:
         "--setup-e2e", action="store_true", help="束F: real B8 setup with a synthetic world"
     )
     parser.add_argument(
+        "--product",
+        action="store_true",
+        help="0.2.0: with --v1, render the default (product) start's api mode v1",
+    )
+    parser.add_argument(
         "--reuse-data-root",
         action="store_true",
         help="E-B restart test: serve an existing v1 data root of an earlier run of this harness",
@@ -159,6 +167,8 @@ def main() -> None:
     import uvicorn
 
     v1_root: Path | None = None
+    if args.product and not args.v1:
+        parser.error("--product needs --v1")
     if args.v1:
         if args.data_root is None:
             parser.error("--v1 needs --data-root")
@@ -180,6 +190,7 @@ def main() -> None:
             port=port,
             hold_slow_launch=args.hold_slow_launch,
             setup_e2e=args.setup_e2e,
+            product=args.product,
         )
         print(f"http://127.0.0.1:{port}/launch?session={SESSION}", flush=True)
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))

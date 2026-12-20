@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../../domain/v1/apiMode";
 import { watch } from "vue";
 import { useCore, useI18n } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
@@ -23,7 +24,7 @@ import NormalSettingsCard from "./NormalSettingsCard.vue";
  */
 const { t } = useI18n();
 const core = useCore();
-const v1 = core.apiMode === "v1-dev";
+const v1 = isV1(core.apiMode);
 const inputs = useStore(core.inputs.store);
 const shell = useStore(core.shell.store);
 // A file added in Normal takes over the settings of the file shown before it (iteration 4 #14).

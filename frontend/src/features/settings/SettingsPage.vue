@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../../domain/v1/apiMode";
 import { mdiCogOutline, mdiFileDocumentOutline, mdiKeyOutline, mdiStarOutline } from "@mdi/js";
 import { computed, ref } from "vue";
 import { type DefaultProfile, EDITABLE_FIELDS, type EditableField, type Language, PROFILES, type Theme } from "../../api/legacy";
@@ -25,7 +26,7 @@ const { settings, shell, apiMode } = useCore();
 const shellState = useStore(shell.store);
 const state = useStore(settings.store);
 const { t } = useI18n();
-const v1 = apiMode === "v1-dev";
+const v1 = isV1(apiMode);
 const expert = computed(() => shellState.value.mode === "expert");
 /**
  * #96 Design Freeze port (v1 only, prototype `sections/SettingsSection.vue`): Normal = one short page

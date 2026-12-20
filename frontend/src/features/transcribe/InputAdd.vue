@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../../domain/v1/apiMode";
 import { mdiFilePlusOutline } from "@mdi/js";
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted } from "vue";
 import { useI18n } from "../../composables/core";
@@ -14,7 +15,7 @@ import type { MessageKey } from "../../i18n";
  */
 const { core, list } = useTranscription();
 const { t } = useI18n();
-const v1 = core.apiMode === "v1-dev";
+const v1 = isV1(core.apiMode);
 
 let unsubscribe: (() => void) | null = null;
 function retainDrop() {

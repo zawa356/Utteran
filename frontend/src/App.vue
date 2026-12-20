@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "./domain/v1/apiMode";
 import { computed, onMounted, onScopeDispose, ref, watch } from "vue";
 import { useTheme } from "vuetify";
 import { useCore, useI18n } from "./composables/core";
@@ -10,7 +11,7 @@ const settings = useStore(core.settings.store);
 const theme = useTheme();
 const { language } = useI18n();
 
-const v1 = core.apiMode === "v1-dev";
+const v1 = isV1(core.apiMode);
 const shell = useStore(core.shell.store);
 const systemDark = ref(false);
 if (v1) {

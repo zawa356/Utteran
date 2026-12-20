@@ -179,13 +179,16 @@ def create_app(
     v1_events_config: Any = None,
     enable_next_ui: bool = False,
     next_ui_root: Path | None = None,
+    v1_product: bool = False,
 ) -> FastAPI:
     """Create one session-scoped application without importing the CLI package.
 
     ``enable_next_ui`` (default off) additionally serves the UI-2 frontend under ``/next/``
     and makes ``/launch`` redirect there. It never enables any ``/api/v1`` surface. The page
     tells the frontend which API it may use (``legacy``, or ``v1-dev`` when the v1 settings
-    and jobs routes are mounted here, i.e. ``--next-ui-v1``).
+    and jobs routes are mounted here, i.e. ``--next-ui-v1``). ``v1_product`` (0.2.0 default
+    start) renders ``v1`` instead of ``v1-dev`` for the same mounted v1 routes: the same API
+    and safety checks, without the development labelling.
     """
     if not session_key:
         raise ValueError("session_key must not be empty")
@@ -293,7 +296,11 @@ def create_app(
     next_bundle = try_load_bundle(next_ui_root or DEFAULT_ASSET_ROOT) if enable_next_ui else None
     # S5-A: the Vue UI uses /api/v1 only when *this* app mounted the v1 settings and jobs
     # routes (the development-only --next-ui-v1). Never chosen by the browser.
-    next_ui_api_mode = "v1-dev" if enable_v1_settings and enable_v1_jobs else "legacy"
+    next_ui_api_mode = "legacy"
+    if enable_v1_settings and enable_v1_jobs:
+        next_ui_api_mode = "v1" if v1_product else "v1-dev"
+    elif v1_product:
+        raise ValueError("the product start requires the v1 settings and jobs applications")
     if next_bundle is not None and not isinstance(next_bundle, NextUiAssetsError):
         app.mount(
             f"{NEXT_UI_PREFIX}/assets",

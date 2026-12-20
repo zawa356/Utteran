@@ -1,6 +1,6 @@
 import { type ExpertPane, type PaneRatios, clamp, HANDLE_PX, paneRange, ratiosFor, resolvePanes, SIDEBAR } from "./paneLayout";
 import { Store } from "./store";
-import type { ApiMode } from "./v1/apiMode";
+import { type ApiMode, isV1 } from "./v1/apiMode";
 
 /**
  * Information architecture (Design Freeze, iteration 5; bundle D1). The mode switches the whole
@@ -45,7 +45,7 @@ export const SECTION_STATUS: Record<SectionId, MigrationStatus> = {
  * The queue and results pages are available only with the v1 API.
  */
 export function sectionStatus(section: SectionId, apiMode: ApiMode): MigrationStatus {
-  if ((section === "queue" || section === "results") && apiMode === "v1-dev") return "partial";
+  if ((section === "queue" || section === "results") && isV1(apiMode)) return "partial";
   return SECTION_STATUS[section];
 }
 
@@ -168,6 +168,8 @@ export class ShellController {
  * text (`--next-ui`, sequential legacy submission) is never shown as a description of v1 and the
  * v1 text never replaces it in legacy mode.
  */
-export function previewNoticeKey(apiMode: ApiMode): "app.previewNotice" | "app.previewNoticeV1" {
+/** The development notice; the 0.2.0 product start (`v1`) shows none. */
+export function previewNoticeKey(apiMode: ApiMode): "app.previewNotice" | "app.previewNoticeV1" | null {
+  if (apiMode === "v1") return null;
   return apiMode === "v1-dev" ? "app.previewNoticeV1" : "app.previewNotice";
 }

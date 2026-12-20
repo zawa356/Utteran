@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../../domain/v1/apiMode";
 import { computed } from "vue";
 import type { LegacyEnvironment } from "../../api/legacy";
 import { useCore, useI18n } from "../../composables/core";
@@ -7,7 +8,7 @@ import { summarize } from "../../domain/environmentSummary";
 /** The legacy environment strip's four items. Text bindings only (no v-html). */
 const props = defineProps<{ data: LegacyEnvironment | null }>();
 const { t } = useI18n();
-const v1Shape = useCore().apiMode === "v1-dev";
+const v1Shape = isV1(useCore().apiMode);
 const summary = computed(() => summarize(props.data));
 
 const items = computed(() => {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../../domain/v1/apiMode";
 import { mdiAlertOutline } from "@mdi/js";
 import { computed } from "vue";
 import { useDisplay } from "vuetify";
@@ -32,7 +33,7 @@ import NormalTopNav from "./NormalTopNav.vue";
 const { shell, apiMode } = useCore();
 // Server-rendered API mode only (S5-A): the legacy text stays as it is for `--next-ui`.
 const display = useDisplay();
-const narrowBar = computed(() => apiMode === "v1-dev" && display.width.value < 540);
+const narrowBar = computed(() => isV1(apiMode) && display.width.value < 540);
 const notice = previewNoticeKey(apiMode);
 const state = useStore(shell.store);
 const { t } = useI18n();
@@ -61,7 +62,7 @@ function closeFirstRun(): void {
 
 <template>
   <!-- v1 (`--next-ui-v1`): the Design Freeze shell (#96 port). -->
-  <v-layout v-if="apiMode === 'v1-dev'" class="fill-height" :data-mode="state.mode" :data-first-run="firstRunPhase">
+  <v-layout v-if="isV1(apiMode)" class="fill-height" :data-mode="state.mode" :data-first-run="firstRunPhase">
     <v-app-bar density="compact" :height="narrowBar && !firstRun ? 96 : 52" :class="{ 'u-narrow-bar': narrowBar && !firstRun }" flat border="b" data-testid="app-bar">
       <div class="p-brand u-brand" data-testid="brand">
         <img :src="iconUrl" width="22" height="22" alt="" class="p-appicon u-appicon" data-testid="app-icon" />
@@ -94,7 +95,7 @@ function closeFirstRun(): void {
     <v-main>
       <div class="p-main">
         <!-- The one development notice (a quiet line, like the prototype banner). -->
-        <div class="p-banner" role="note" data-testid="preview-notice" :data-notice="notice">
+        <div v-if="notice" class="p-banner" role="note" data-testid="preview-notice" :data-notice="notice">
           <v-icon :icon="mdiAlertOutline" size="small" color="warning" aria-hidden="true" />
           <span>{{ t(notice) }}</span>
         </div>
@@ -148,7 +149,7 @@ function closeFirstRun(): void {
     </v-app-bar>
     <ExpertSidebar v-if="state.mode === 'expert'" />
     <v-main data-testid="content" :data-section="state.section">
-      <v-alert type="warning" density="compact" class="ma-2" data-testid="preview-notice" :data-notice="notice">{{ t(notice) }}</v-alert>
+      <v-alert v-if="notice" type="warning" density="compact" class="ma-2" data-testid="preview-notice" :data-notice="notice">{{ t(notice) }}</v-alert>
       <KeepAlive :include="[]">
         <component
           :is="state.mode === 'expert' ? ExpertWorkspace : NormalWorkspace"

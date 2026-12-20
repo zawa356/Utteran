@@ -18,7 +18,7 @@ import { SettingsController } from "./settings";
 import { ShellController } from "./shell";
 import { TokenController } from "./token";
 import { TranscriptionFormController } from "./transcription";
-import type { ApiMode } from "./v1/apiMode";
+import { type ApiMode, isV1 } from "./v1/apiMode";
 import { V1BatchController } from "./v1/batchJobs";
 import { QueueMutationGate } from "./v1/queueGate";
 import { V1JobBoardController } from "./v1/jobBoard";
@@ -92,11 +92,11 @@ export interface AppCore {
 }
 
 export function createCore(deps: { fetch: FetchLike; host: HostBridge; eventSource?: EventSourceFactory; apiMode?: ApiMode }): AppCore {
-  const apiMode: ApiMode = deps.apiMode === "v1-dev" ? "v1-dev" : "legacy";
+  const apiMode: ApiMode = deps.apiMode === "v1-dev" || deps.apiMode === "v1" ? deps.apiMode : "legacy";
   const http = createHttpClient({ fetch: deps.fetch });
   const legacy = createLegacyApi(http);
   const legacyJobs = createLegacyJobsApi(http);
-  const jobsApi = apiMode === "v1-dev" ? closeLegacyStarts(legacyJobs) : legacyJobs;
+  const jobsApi = isV1(apiMode) ? closeLegacyStarts(legacyJobs) : legacyJobs;
   const settings = new SettingsController(legacy);
   // "Follow the default" on the environment panel reads the *saved* default (never the draft).
   const environment = new EnvironmentController(legacy, { defaultProfile: () => settings.store.get().saved?.defaultProfile ?? null });
@@ -118,7 +118,7 @@ export function createCore(deps: { fetch: FetchLike; host: HostBridge; eventSour
   // so the screen shows the server's current values. Nothing is PATCHed back.
   const batch = new BatchSubmitter(gate, inputs, { afterRun: () => void settings.load() });
   let v1: V1Core | null = null;
-  if (apiMode === "v1-dev") {
+  if (isV1(apiMode)) {
     const api = createV1ResourcesApi(http);
     const library = new V1LibraryController(api);
     const queueGate = new QueueMutationGate();

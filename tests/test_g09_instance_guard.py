@@ -59,21 +59,38 @@ def snapshot_tree(root: Path) -> dict[str, bytes]:
 @pytest.mark.parametrize(
     ("argv", "mode"),
     [
-        ([], "legacy"),
+        # 0.2.0 (#105 sprint 2): no argument is the product v1-connected new UI.
+        ([], "product"),
+        (["--legacy-ui"], "legacy"),
         (["--next-ui"], "next_ui"),
         (["--next-ui-v1"], "next_ui_v1"),
-        (["--next-ui-v1", "extra"], "legacy"),
-        (["--next-ui", "--next-ui-v1"], "legacy"),
-        (["--next-ui-v1", "--next-ui"], "legacy"),
-        (["--next-ui-v1="], "legacy"),
-        (["--next-ui-v"], "legacy"),
-        (["--NEXT-UI-V1"], "legacy"),
-        (["--next-ui-v12"], "legacy"),
-        ([" --next-ui-v1"], "legacy"),
     ],
 )
-def test_launch_mode_is_an_exact_match_and_never_rounds_to_v1(argv: list[str], mode: str) -> None:
+def test_launch_mode_is_an_exact_match(argv: list[str], mode: str) -> None:
     assert launch_mode(["utteran-gui", *argv]) == mode
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--next-ui-v1", "extra"],
+        ["--next-ui", "--next-ui-v1"],
+        ["--next-ui-v1", "--next-ui"],
+        ["--next-ui-v1="],
+        ["--next-ui-v"],
+        ["--NEXT-UI-V1"],
+        ["--next-ui-v12"],
+        [" --next-ui-v1"],
+        ["--legacy-ui", "extra"],
+        ["--LEGACY-UI"],
+        ["--product"],
+        [""],
+    ],
+)
+def test_unknown_arguments_are_refused_never_rounded_to_a_mode(argv: list[str]) -> None:
+    with pytest.raises(StartupRefused) as refused:
+        launch_mode(["utteran-gui", *argv])
+    assert refused.value.code == "launch_arguments_invalid"
 
 
 # --------------------------------------------------------------------------- 2. data root
@@ -290,3 +307,78 @@ def test_default_layout_lock_lives_in_the_default_user_data_directory() -> None:
 
     assert guard.lock_directory(None) == Path(user_data_dir("utteran"))
     assert guard.lock_directory(Path("x")) == Path("x")
+
+
+# --------------------------------------------------------------------------- 0.2.0 product root
+
+
+def test_product_root_is_created_and_marked_without_touching_existing_data(
+    tmp_path: Path,
+) -> None:
+    from utteran_paths import PRODUCT_MARKER_CONTENT, PRODUCT_MARKER_NAME, is_marked_product_root
+
+    fresh = tmp_path / "fresh" / "root"
+    assert guard.validate_product_data_root({"UTTERAN_DATA_ROOT": str(fresh)}) == fresh.resolve()
+    assert (fresh / PRODUCT_MARKER_NAME).read_text(encoding="utf-8") == PRODUCT_MARKER_CONTENT
+    assert is_marked_product_root(fresh)
+    # Existing (legacy) data is adopted as is: only the marker is added, nothing moves.
+    existing = tmp_path / "existing"
+    (existing / "config").mkdir(parents=True)
+    (existing / "config" / "gui-settings.json").write_text("{}", encoding="utf-8")
+    guard.validate_product_data_root({"UTTERAN_DATA_ROOT": str(existing)})
+    assert sorted(p.name for p in existing.iterdir()) == sorted(["config", PRODUCT_MARKER_NAME])
+    assert (existing / "config" / "gui-settings.json").read_text(encoding="utf-8") == "{}"
+    # A second start accepts the exact marker and changes nothing.
+    marker = existing / PRODUCT_MARKER_NAME
+    before = marker.stat().st_mtime_ns
+    guard.validate_product_data_root({"UTTERAN_DATA_ROOT": str(existing)})
+    assert marker.stat().st_mtime_ns == before
+
+
+def test_product_root_default_layout_uses_the_user_data_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import platformdirs
+
+    from utteran_paths import PRODUCT_MARKER_NAME
+
+    target = tmp_path / "user-data" / "utteran"
+    monkeypatch.setattr(platformdirs, "user_data_dir", lambda _name: str(target))
+    assert guard.validate_product_data_root({}) == target.resolve()
+    assert (target / PRODUCT_MARKER_NAME).is_file()
+
+
+def test_product_root_refusals(tmp_path: Path) -> None:
+    from utteran_paths import PRODUCT_MARKER_CONTENT, PRODUCT_MARKER_NAME
+
+    with pytest.raises(StartupRefused, match="product_root_invalid"):
+        guard.validate_product_data_root({"UTTERAN_DATA_ROOT": "relative-root"})
+    dev = tmp_path / "dev"
+    dev.mkdir()
+    validate_dev_data_root({"UTTERAN_DATA_ROOT": str(dev)})
+    with pytest.raises(StartupRefused, match="product_root_is_dev"):
+        guard.validate_product_data_root({"UTTERAN_DATA_ROOT": str(dev)})
+    assert not (dev / PRODUCT_MARKER_NAME).exists()
+    tampered = tmp_path / "tampered"
+    tampered.mkdir()
+    (tampered / PRODUCT_MARKER_NAME).write_text(PRODUCT_MARKER_CONTENT + "x", encoding="utf-8")
+    with pytest.raises(StartupRefused, match="product_root_unavailable"):
+        guard.validate_product_data_root({"UTTERAN_DATA_ROOT": str(tampered)})
+    folder = tmp_path / "folder-marker"
+    (folder / PRODUCT_MARKER_NAME).mkdir(parents=True)
+    with pytest.raises(StartupRefused, match="product_root_unavailable"):
+        guard.validate_product_data_root({"UTTERAN_DATA_ROOT": str(folder)})
+    a_file = tmp_path / "a-file"
+    a_file.write_text("x", encoding="utf-8")
+    with pytest.raises(StartupRefused):
+        guard.validate_product_data_root({"UTTERAN_DATA_ROOT": str(a_file)})
+    # The development flag never accepts a product root either (it is not empty, no dev marker).
+    with pytest.raises(StartupRefused, match="dev_root_not_marked"):
+        validate_dev_data_root({"UTTERAN_DATA_ROOT": str(tampered)})
+
+
+def test_every_refusal_code_has_a_fixed_message() -> None:
+    import typing
+
+    codes = typing.get_args(guard.RefusalCode)
+    assert set(codes) == set(guard.REFUSAL_MESSAGES)

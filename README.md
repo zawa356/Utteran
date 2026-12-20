@@ -7,6 +7,7 @@ utteranは、音声・動画から話者別の文字起こしをローカル生�
 入力音声をクラウド文字起こしAPIへ送信しません。
 
 > 現在の開発版: `0.2.0`（公開候補、未release）。API・設定は1.0まで変更されます。
+> **0.2.0 の既定GUI**: 引数なしの`utteran-gui`（インストーラー版・ポータブル版の起動を含む）は、v1接続の新UIを製品用の起動経路で開きます（セッション鍵、Host/Origin検証、データルートごとの排他ロック、終了順序は開発用`--next-ui-v1`と同じ境界）。旧資産の移行は行いません。旧UIは`--legacy-ui`、旧API版の新UIは`--next-ui`で明示的に起動できます。Windows実機での起動は未確認です。
 > 開発専用 v1 の名前付き作業セット（自動保存・復元）は [E-B の仕様](docs/architecture/ui3/e-b-worksets.md) を参照してください。
 > **0.1.73（#96 Design Freeze UI 移植・未リリース）**: `--next-ui-v1` の表示層を Design Freeze 第5案へ移植（初回専用シェル、Setup、Normal、Expert、キュー、結果と履歴、設定）。Windows 実機は未確認です。[移植記録](docs/architecture/ui3/design-freeze-port.md)
 >
@@ -25,12 +26,12 @@ utteranは、音声・動画から話者別の文字起こしをローカル生�
 > **0.1.57（PR #58でmain統合、未リリース）**: 終了した内部ジョブ1件の「履歴のみ削除（墓標化）」を確認付きで行えます（`--next-ui-v1`のみ）。完全消去ではなく、backup等に残ります。**成果物ファイルの削除は、安全に削除できることを証明できないため全環境で無効**です。C2cの機能はWindows 11・実WebView2で固定HEADにおいて受入6/6 PASS（[#56の記録](https://github.com/zawa356/Utteran/issues/56#issuecomment-6996368194)）。ただしその後の監査・文書のみの差分はWindowsで再受入していません（[C2c設計](docs/architecture/program/c2c-deletion-design.md)）。
 > **0.1.58（Draft、未統合）**: 新UIのシェルを、通常モード＝上部の3項目（文字起こし／セットアップ／設定）、Expert＝6項目の管理サイドバーに分けました。入力・設定・ジョブは両モードで共有し、切替で投入・取消・削除は起きません。キュー専用画面・結果と履歴・外観の仕上げは後続です（[束D1](docs/architecture/ui3/d1-shell-navigation.md)）。
 > **0.1.63（D3-B・未リリース）**。Expert の結果・履歴から現在の設定で再実行できます。成果物の外部閲覧は安全性を確認できるまで保留し、再出力は束Eへ移しました。 [D3-B](docs/architecture/ui3/d3b-artifacts-rerun.md)
-> `--next-ui`は従来の旧APIへの順次投入、引数なしは旧GUIのままです。v1は専用data rootでの明示opt-inに限ります。実機証拠とmain CIは[PR #53](https://github.com/zawa356/Utteran/pull/53#issuecomment-6940939036)に記録しています。
+> `--next-ui`は従来の旧APIへの順次投入です（0.2.0以前の記録。0.2.0 から引数なしはv1接続の新UI）。実機証拠とmain CIは[PR #53](https://github.com/zawa356/Utteran/pull/53#issuecomment-6940939036)に記録しています。
 > 0.1.50の開発用`python -m utteran_gui.capability_smoke`は、同じ専用rootでB4のready証拠を明示的に1回だけ作る**開発専用の入口**です。
 > 通常の起動・APIはsmokeを実行せず、Windows fw-cpu実モデルsmokeは専用VMで成功していますが、CUDA等のGPU実機検証は別課題です（[B4 smoke](docs/architecture/b4/smoke.md)）。
 
 > 次期GUI（UI-2、試験版）: Vue 3 + Vuetify 4の新frontend基盤は、`frontend/`をbuildしたうえで開発者flag
-> `utteran-gui --next-ui`を付けたときだけ開きます。既定のGUIは従来の旧UIのままです。移行済みは文字起こし（UI-3 S3-A/S3-B1:
+> `utteran-gui --next-ui`を付けたときだけ開きます。（当時の記録。0.2.0 から既定はv1接続の新UIです。）移行済みは文字起こし（UI-3 S3-A/S3-B1:
 旧`/api/jobs`への投入・進捗・取消、複数ファイルの一覧とファイル別設定・1件ずつの順次投入。話者分離なし、複数ジョブの進行表示・結果閲覧は旧画面）、実行環境の表示（UI-3 S2:
 > 旧画面の環境stripの4項目と詳細、検出結果は「実行可否は未検証」として表示）と設定画面（UI-3 S1: テーマ・表示言語・既定プロファイル・
 > 既定入出力フォルダとOSのフォルダ選択・Hugging Faceトークンの登録/削除・ログ保存先の表示）です。セットアップウィザードは旧画面へ案内します

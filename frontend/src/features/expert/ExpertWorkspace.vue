@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../../domain/v1/apiMode";
 import { mdiCheck } from "@mdi/js";
 import { computed, nextTick, onActivated, onDeactivated, onUnmounted, useTemplateRef, watch } from "vue";
 import ResizeHandle from "../../components/ResizeHandle.vue";
@@ -20,7 +21,7 @@ import ExpertQueuePane from "./ExpertQueuePane.vue";
 
 const core = useCore();
 const { shell, apiMode } = core;
-const v1 = apiMode === "v1-dev";
+const v1 = isV1(apiMode);
 const state = useStore(shell.store);
 const { t } = useI18n();
 const order: ExpertPane[] = ["inputs", "inspector", "queue"];

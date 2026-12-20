@@ -4,7 +4,12 @@ Standard library only (plus ``utteran_paths``), so the default legacy startup ga
 heavy import. Three things live here, all evaluated *before* any FastAPI application,
 control/settings store or job runtime is constructed:
 
-- :func:`launch_mode` -- exact-argv mode selection (legacy / ``--next-ui`` / ``--next-ui-v1``).
+- :func:`launch_mode` -- exact-argv mode selection (0.2.0: no argument = the product
+  v1-connected new UI; ``--legacy-ui`` / ``--next-ui`` / ``--next-ui-v1`` explicit; anything
+  else is refused, never rounded to a mode).
+- :func:`validate_product_data_root` -- the product start: the data root the build resolves
+  (explicit/portable or the platform default) receives a fixed product marker; a G-09
+  development root is refused so development and product data never mix.
 - :func:`validate_dev_data_root` -- ``--next-ui-v1`` only: the explicit ``UTTERAN_DATA_ROOT``
   must be a dedicated development root, identified by a fixed marker file that is created
   only inside an empty, already existing directory. Nothing is ever deleted or initialised.
@@ -25,10 +30,20 @@ from typing import Literal
 
 # The marker name/content live in utteran_paths (unchanged values) so that core B4
 # evidence can require the same marker without importing the GUI package.
-from utteran_paths import DATA_ROOT_ENV, DEV_MARKER_CONTENT, DEV_MARKER_NAME, DISTRIBUTION_ENV
+from utteran_paths import (
+    DATA_ROOT_ENV,
+    DEV_MARKER_CONTENT,
+    DEV_MARKER_NAME,
+    DISTRIBUTION_ENV,
+    PRODUCT_MARKER_CONTENT,
+    PRODUCT_MARKER_NAME,
+)
 
-LaunchMode = Literal["legacy", "next_ui", "next_ui_v1"]
+LaunchMode = Literal["product", "legacy", "next_ui", "next_ui_v1"]
 
+# 0.2.0 (#105 sprint 2): the default start is the product v1-connected new UI ("product").
+# The legacy GUI stays reachable only by this exact developer/support flag.
+LEGACY_UI_FLAG = "--legacy-ui"
 NEXT_UI_FLAG = "--next-ui"
 # Temporary development-only flag (G-09). Never selected by settings, environment or
 # migration; removal condition is recorded in docs/architecture/ui2/migration-next.md.
@@ -37,6 +52,10 @@ NEXT_UI_V1_FLAG = "--next-ui-v1"
 LOCK_FILE_NAME = "gui-instance.lock"
 
 RefusalCode = Literal[
+    "launch_arguments_invalid",
+    "product_root_invalid",
+    "product_root_is_dev",
+    "product_root_unavailable",
     "dev_root_required",
     "dev_root_distribution",
     "dev_root_not_absolute",
@@ -50,6 +69,16 @@ RefusalCode = Literal[
 
 # Fixed, value-free explanations (no path, token or argv). Shown on refusal.
 REFUSAL_MESSAGES: dict[str, str] = {
+    "launch_arguments_invalid": (
+        "Unknown start arguments. Start utteran-gui without arguments, or with exactly one of "
+        "--legacy-ui, --next-ui or --next-ui-v1."
+    ),
+    "product_root_invalid": "UTTERAN_DATA_ROOT must be an absolute path to a directory.",
+    "product_root_is_dev": (
+        "This data root is a --next-ui-v1 development root. The default GUI never adopts it; "
+        "use --next-ui-v1 or another data root."
+    ),
+    "product_root_unavailable": "The data root could not be prepared.",
     "dev_root_required": (
         "--next-ui-v1 requires UTTERAN_DATA_ROOT to name a dedicated development data root."
     ),
@@ -90,13 +119,21 @@ class StartupRefused(Exception):
 
 
 def launch_mode(argv: list[str]) -> LaunchMode:
-    """Exact match only. Anything else keeps the legacy default (never rounded to v1)."""
+    """Exact match only; unknown arguments are refused instead of guessed (fail closed).
+
+    No argument starts the product (v1-connected new UI). ``--next-ui-v1`` stays the
+    development-only mode with its marked root; it is never reached by rounding.
+    """
     arguments = argv[1:]
+    if not arguments:
+        return "product"
+    if arguments == [LEGACY_UI_FLAG]:
+        return "legacy"
     if arguments == [NEXT_UI_FLAG]:
         return "next_ui"
     if arguments == [NEXT_UI_V1_FLAG]:
         return "next_ui_v1"
-    return "legacy"
+    raise StartupRefused("launch_arguments_invalid")
 
 
 # --------------------------------------------------------------------------- data root
@@ -184,17 +221,61 @@ def validate_dev_data_root(environ: dict[str, str] | None = None) -> Path:
     return root
 
 
-def _create_marker(marker: Path) -> None:
+def validate_product_data_root(environ: dict[str, str] | None = None) -> Path:
+    """Prepare the product (default GUI) data root and return its canonical marker root.
+
+    The root is the one every other component resolves: ``UTTERAN_DATA_ROOT`` when the build
+    or the user sets it (portable), otherwise the platform default user data directory. It is
+    created if missing (as the legacy GUI does) and receives the fixed product marker by
+    exclusive create; an existing exact marker is accepted. Existing data is never deleted,
+    moved or initialised. A G-09 development root (or a foreign file in the marker's place)
+    is refused. Call it with the GUI instance lock held.
+    """
+    env = os.environ if environ is None else environ
+    configured = env.get(DATA_ROOT_ENV, "")
+    if configured.strip():
+        raw = Path(configured).expanduser()
+        if not raw.is_absolute():
+            raise StartupRefused("product_root_invalid")
+    else:
+        raw = lock_directory(None)
+    try:
+        raw.mkdir(parents=True, exist_ok=True)
+        root = _canonical(raw)
+        if not root.is_dir():
+            raise StartupRefused("product_root_invalid")
+        if os.path.lexists(root / DEV_MARKER_NAME):
+            raise StartupRefused("product_root_is_dev")
+        marker = root / PRODUCT_MARKER_NAME
+        if marker.is_file() and not marker.is_symlink():
+            if marker.read_text(encoding="utf-8") != PRODUCT_MARKER_CONTENT:
+                raise StartupRefused("product_root_unavailable")
+            return root
+        if os.path.lexists(marker):
+            raise StartupRefused("product_root_unavailable")
+        _create_marker(marker, PRODUCT_MARKER_CONTENT, "product_root_unavailable")
+    except StartupRefused:
+        raise
+    except (OSError, ValueError):
+        raise StartupRefused("product_root_unavailable") from None
+    return root
+
+
+def _create_marker(
+    marker: Path,
+    content: str = DEV_MARKER_CONTENT,
+    refusal: RefusalCode = "dev_root_not_marked",
+) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:
         descriptor = os.open(marker, flags, 0o600)
     except FileExistsError:
         # A concurrent first start won the race: accept only a complete, exact marker.
-        if marker.read_text(encoding="utf-8") != DEV_MARKER_CONTENT:
-            raise StartupRefused("dev_root_not_marked") from None
+        if marker.read_text(encoding="utf-8") != content:
+            raise StartupRefused(refusal) from None
         return
     with os.fdopen(descriptor, "wb") as file:
-        file.write(DEV_MARKER_CONTENT.encode("utf-8"))
+        file.write(content.encode("utf-8"))
         file.flush()
         os.fsync(file.fileno())
 

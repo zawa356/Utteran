@@ -172,6 +172,11 @@ describe("shell state", () => {
     const v1 = createCore({ fetch, host: createFakeHost(), apiMode: "v1-dev" });
     expect(previewNoticeKey(legacy.apiMode)).toBe("app.previewNotice");
     expect(previewNoticeKey(v1.apiMode)).toBe("app.previewNoticeV1");
+    // 0.2.0 product start: the same v1 shape, without the development notice.
+    const product = createCore({ fetch, host: createFakeHost(), apiMode: "v1" });
+    expect(product.apiMode).toBe("v1");
+    expect(product.v1).not.toBeNull();
+    expect(previewNoticeKey(product.apiMode)).toBeNull();
     // Anything but the exact server value is legacy (never inferred from elsewhere).
     expect(previewNoticeKey(createCore({ fetch, host: createFakeHost(), apiMode: "V1-DEV" as never }).apiMode)).toBe("app.previewNotice");
     // Legacy `--next-ui` keeps describing the legacy sequential submission.

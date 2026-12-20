@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../domain/v1/apiMode";
 import { computed } from "vue";
 import type { ApiError } from "../api/errors";
 import { useCore, useI18n } from "../composables/core";
@@ -8,7 +9,7 @@ const props = defineProps<{ error: ApiError; title?: string; retryLabel?: string
 
 const { language, t } = useI18n();
 // Legacy keeps its wording; the v1 shape names it an error code.
-const codeKey = useCore().apiMode === "v1-dev" ? "common.errorCode" : "common.details";
+const codeKey = isV1(useCore().apiMode) ? "common.errorCode" : "common.details";
 const message = computed(() => errorMessage(language.value, props.error));
 const code = computed(() => props.error.code ?? (props.error.status !== null ? `HTTP ${props.error.status}` : props.error.kind));
 </script>

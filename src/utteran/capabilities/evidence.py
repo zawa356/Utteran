@@ -41,6 +41,7 @@ from utteran_paths import (
     EVIDENCE_TEMP_PATTERN,
     DataPaths,
     is_marked_dev_root,
+    is_marked_product_root,
     resolve_data_paths,
 )
 
@@ -143,11 +144,21 @@ def seal_evidence(**fields: Any) -> SmokeEvidence:
 
 
 def evidence_directory(paths: DataPaths | None = None) -> Path | None:
-    """Evidence location, or ``None`` unless an explicit, G-09-marked data root is used."""
+    """Evidence location, or ``None`` unless the data root is marked for v1.
+
+    Accepted: an explicit G-09-marked development root (``--next-ui-v1``), or a root the
+    0.2.0 default GUI marked as its product root (explicit, portable or the default
+    layout). An unmarked root, e.g. one only the legacy GUI or the CLI has used, keeps
+    reading and writing no evidence.
+    """
     paths = paths or resolve_data_paths()
-    if paths.root is None or paths.capability_evidence is None:
+    if paths.capability_evidence is None:
         return None
-    return paths.capability_evidence if is_marked_dev_root(paths.root) else None
+    if paths.root is not None and is_marked_dev_root(paths.root):
+        return paths.capability_evidence
+    if is_marked_product_root(paths.marker_root):
+        return paths.capability_evidence
+    return None
 
 
 def _check_time(now: datetime) -> None:

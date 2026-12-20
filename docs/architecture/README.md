@@ -29,6 +29,10 @@
 このディレクトリには **「現在の実装の正本」** と **「各Phaseの提出・検証記録（歴史資料）」** が混在する。
 UI刷新（U0〜U3）やバックエンド変更を始める前に、まず次の正本を読むこと。
 
+## 0.2.0 既定GUI（2026-12-20、スプリント2）
+
+引数なしの`utteran-gui`はv1接続の新UIを製品用の起動経路で開く（owner決定、[#105 スプリント2](https://github.com/zawa356/Utteran/issues/105#issuecomment-7869244858)、[#145](https://github.com/zawa356/Utteran/pull/145)）。境界は[backend/README](backend/README.md)冒頭とAGENTS.mdの実行境界を正本とする。以下の「既定GUIは旧UIのまま」等の記述は0.2.0以前の記録。
+
 ## 現在地（2026-11-17、0.1.56・未リリース）
 
 PR [#49](https://github.com/zawa356/Utteran/pull/49) → [#50](https://github.com/zawa356/Utteran/pull/50) → [#51](https://github.com/zawa356/Utteran/pull/51) → [#52](https://github.com/zawa356/Utteran/pull/52) → [#53](https://github.com/zawa356/Utteran/pull/53)の束A1/A2/C1/C2a/C2bを**main統合済み**。HEAD `c5af76726f913e4044f6e73492fee851c2acdd8c`、[main CI](https://github.com/zawa356/Utteran/actions/runs/44033681672)初回success。開発専用`--next-ui-v1`で原子的batch、論理ジョブのキュー/履歴、非表示/再表示、成果物の形式別照合を利用できる。**既定GUI・`--next-ui`・CLIは従来経路のまま**。

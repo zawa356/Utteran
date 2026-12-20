@@ -3,7 +3,7 @@ import { createHttpClient } from "../../api/http";
 import { createV1ResourcesApi } from "../../api/v1Resources";
 import { json } from "../../test/fakeFetch";
 import { fakeV1Server, presetWire, V1_PRESET } from "../../test/v1Server";
-import { apiModeFrom, readApiMode } from "./apiMode";
+import { apiModeFrom, isV1, readApiMode } from "./apiMode";
 import { V1LibraryController } from "./library";
 import { commonOverrides, cudaPolicyBody, effectiveSettings, policyBody, presetBody, presetDraftIssues } from "./settings";
 
@@ -29,6 +29,16 @@ describe("API mode comes only from the server page", () => {
     expect(readApiMode(doc('<meta name="utteran-api-mode" content=" v1-dev">'))).toBe("legacy");
     expect(readApiMode(doc('<meta name="utteran-api-mode" content="legacy"><meta name="utteran-api-mode" content="v1-dev">'))).toBe("legacy");
     expect(apiModeFrom(null)).toBe("legacy");
+  });
+
+  it("0.2.0: exactly v1 is the product start (same v1 client), never inferred from look-alikes", () => {
+    expect(readApiMode(doc('<meta name="utteran-api-mode" content="v1">'))).toBe("v1");
+    for (const bad of ["V1", " v1", "v1 ", "product", "v1-product", "v2"]) {
+      expect(readApiMode(doc(`<meta name="utteran-api-mode" content="${bad}">`))).toBe("legacy");
+    }
+    expect(isV1("v1")).toBe(true);
+    expect(isV1("v1-dev")).toBe(true);
+    expect(isV1("legacy")).toBe(false);
   });
 });
 

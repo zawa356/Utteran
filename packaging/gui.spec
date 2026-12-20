@@ -40,9 +40,9 @@ from PyInstaller.utils.win32.versioninfo import (
 REPO_ROOT = os.path.dirname(os.path.abspath(SPECPATH))  # noqa: F821  (SPECPATH is packaging/'s own dir)
 SRC_ROOT = os.path.join(REPO_ROOT, "src")
 WEB_ASSETS_DIR = os.path.join(SRC_ROOT, "utteran_gui", "web")
-# UI-2 opt-in frontend (`utteran-gui --next-ui`). Built by `npm ci && npm run build` in
-# frontend/ and git-ignored; bundled only when present. Without it the legacy GUI is
-# unchanged and --next-ui fails closed (503 next_ui_assets_missing).
+# The Vue frontend. Built by `npm ci && npm run build` in frontend/ and git-ignored. Since
+# 0.2.0 it is the default (product) GUI, so a distribution build without it is refused
+# instead of shipping an exe whose default start fails closed (next_ui_assets_missing).
 NEXT_UI_ASSETS_DIR = os.path.join(SRC_ROOT, "utteran_gui", "web-next")
 APP_ICON = os.path.join(REPO_ROOT, "icon", "utteran.ico")
 BUILD_VERSION = os.environ.get("UTTERAN_BUILD_VERSION", "0.0.0")
@@ -109,8 +109,11 @@ datas = [
     *copy_metadata("keyring"),
 ]
 BUNDLE_NEXT_UI = os.path.isfile(os.path.join(NEXT_UI_ASSETS_DIR, "index.html"))
-if BUNDLE_NEXT_UI:
-    datas.append((NEXT_UI_ASSETS_DIR, os.path.join("utteran_gui", "web-next")))
+if not BUNDLE_NEXT_UI:
+    raise SystemExit(
+        "frontend bundle missing: run `npm ci && npm run build` in frontend/ before packaging"
+    )
+datas.append((NEXT_UI_ASSETS_DIR, os.path.join("utteran_gui", "web-next")))
 
 a = Analysis(  # noqa: F821
     [os.path.join(SRC_ROOT, "utteran_gui", "__main__.py")],

@@ -16,14 +16,19 @@ Priority when sources disagree: code → offline schemas (`docs/architecture/b*/
 
 ## Execution boundaries (do not break)
 
-- Default GUI/CLI startup (`utteran_gui/app.py` → `create_app(session_key, repo_root=...)`) must stay legacy-only:
-  no `/api/v1`, no control/settings v1 DB, no heavy imports. v1 (B5–B9) is explicit opt-in only.
-- The next UI (`/next/`, `docs/architecture/ui2/`) is shown only with `utteran-gui --next-ui` (`enable_next_ui`);
-  it never enables v1, and the legacy CSP/`/launch` stay unchanged by default. Never relax `script-src` or add `unsafe-*`.
-- `--next-ui-v1` (G-09) is a temporary development-only flag: exact argv match, a marked dedicated `UTTERAN_DATA_ROOT` only,
-  socket bound before `create_app()`. Every GUI mode takes the per-data-root OS lock before building the app; never weaken it.
-- The Vue UI's API mode comes only from the server-rendered `<meta name="utteran-api-mode">` (`legacy` | `v1-dev`, S5-A);
-  never from URL, storage or input. In `v1-dev` transcription goes through B5/B7 only (no legacy start, no fallback).
+- 0.2.0 ([#105 sprint 2](https://github.com/zawa356/Utteran/issues/105#issuecomment-7869244858), owner decision 2026-12-20):
+  `utteran-gui` without arguments is the **product** start: the v1-connected new UI (`/next/`, api mode `v1`) through the
+  same `create_app()` v1 boundary as `--next-ui-v1` (session key, Host/Origin, B7 `activate()` cutover, one heavy slot,
+  shutdown order). Its data root is the one the build resolves (`UTTERAN_DATA_ROOT`/portable, else the platform default);
+  it receives a fixed product marker under the GUI lock, a G-09 dev root is refused, and nothing is migrated, deleted or
+  reinitialised. Unknown start arguments are refused (never rounded to a mode). The CLI is unchanged.
+- Explicit non-default GUI modes: `--legacy-ui` (legacy UI + legacy API, no `/api/v1`, no v1 DB), `--next-ui`
+  (Vue + legacy API, never v1), and `--next-ui-v1` (G-09, development only: exact argv, a marked dedicated
+  `UTTERAN_DATA_ROOT`, refused for distributions). Every GUI mode takes the per-data-root OS lock before building
+  the app and binds its socket before `create_app()`; never weaken it. Never relax `script-src` or add `unsafe-*`.
+- B4 smoke evidence is read/written only below a G-09-marked dev root or a product-marked root (`evidence_directory`).
+- The Vue UI's API mode comes only from the server-rendered `<meta name="utteran-api-mode">` (`legacy` | `v1-dev` | `v1`);
+  never from URL, storage or input. In `v1-dev`/`v1` transcription goes through B5/B7 only (no legacy start, no fallback).
 - `utteran_contracts` must not import `utteran`, `utteran_gui`, or inference libraries.
   The GUI process never imports core `utteran`; it talks to profile venvs via subprocesses.
 - Fail closed: no silent fallback to an unsupported backend or the legacy CLI; unknown store schema is refused;

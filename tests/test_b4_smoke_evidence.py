@@ -39,7 +39,14 @@ from utteran_contracts.capabilities import (
     DeploymentInventory,
     ExecutionIdentity,
 )
-from utteran_paths import DEV_MARKER_CONTENT, DEV_MARKER_NAME, DataPaths, is_marked_dev_root
+from utteran_paths import (
+    DEV_MARKER_CONTENT,
+    DEV_MARKER_NAME,
+    PRODUCT_MARKER_CONTENT,
+    PRODUCT_MARKER_NAME,
+    DataPaths,
+    is_marked_dev_root,
+)
 
 ROOT = Path(__file__).parents[1]
 NOW = datetime(2026, 11, 12, 3, 0, tzinfo=UTC)
@@ -198,9 +205,29 @@ def issue_codes(c) -> set[str]:
 # --------------------------------------------------------------------------- paths/marker
 
 
-def test_evidence_directory_requires_explicit_marked_root(tmp_path: Path, root: Path) -> None:
-    assert DataPaths(root=None, project_root=tmp_path).capability_evidence is None
-    assert evidence_directory(DataPaths(root=None, project_root=tmp_path)) is None
+def test_evidence_directory_requires_a_marked_root(
+    tmp_path: Path, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import utteran_paths
+
+    user_data = tmp_path / "user-data"
+    monkeypatch.setattr(utteran_paths, "user_data_dir", lambda _name: str(user_data))
+    default = DataPaths(root=None, project_root=tmp_path)
+    # 0.2.0: the default layout resolves a location, but it is used only once the product
+    # GUI has marked that root; an unmarked default root (legacy/CLI only) stays without.
+    assert default.capability_evidence == user_data / "capability-evidence-v1"
+    assert evidence_directory(default) is None
+    user_data.mkdir()
+    (user_data / PRODUCT_MARKER_NAME).write_text(PRODUCT_MARKER_CONTENT + " ", encoding="utf-8")
+    assert evidence_directory(default) is None  # inexact marker
+    (user_data / PRODUCT_MARKER_NAME).write_text(PRODUCT_MARKER_CONTENT, encoding="utf-8")
+    assert evidence_directory(default) == user_data / "capability-evidence-v1"
+    product = tmp_path / "product"
+    product.mkdir()
+    (product / PRODUCT_MARKER_NAME).write_text(PRODUCT_MARKER_CONTENT, encoding="utf-8")
+    assert evidence_directory(DataPaths(root=product, project_root=tmp_path)) == (
+        product / "cache" / "capability-evidence-v1"
+    )
     unmarked = tmp_path / "unmarked"
     unmarked.mkdir()
     assert evidence_directory(DataPaths(root=unmarked, project_root=tmp_path)) is None

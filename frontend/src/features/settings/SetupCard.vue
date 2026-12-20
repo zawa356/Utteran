@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../../domain/v1/apiMode";
 import { computed, onMounted } from "vue";
 import ErrorAlert from "../../components/ErrorAlert.vue";
 import LegacyLink from "../../components/LegacyLink.vue";
@@ -22,12 +23,12 @@ const summaryText = computed(() => {
 });
 // 束F: in v1-dev the B8 setup replaces the hand-over (the legacy wizard is closed there: 409).
 onMounted(() => {
-  if (apiMode !== "v1-dev") void wizard.load();
+  if (!isV1(apiMode)) void wizard.load();
 });
 </script>
 
 <template>
-  <v-card v-if="apiMode === 'v1-dev'" :title="t('setup.title')" class="u-card" data-testid="setup-card-v1">
+  <v-card v-if="isV1(apiMode)" :title="t('setup.title')" class="u-card" data-testid="setup-card-v1">
     <v-card-text class="u-stack">
       <p>{{ t("fs.cardBody") }}</p>
       <div class="u-row">

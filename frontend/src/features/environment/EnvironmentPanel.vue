@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isV1 } from "../../domain/v1/apiMode";
 import { mdiRefresh } from "@mdi/js";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { ENVIRONMENT_TIMEOUT_MS, PROFILES } from "../../api/legacy";
@@ -19,7 +20,7 @@ import EnvironmentSummary from "./EnvironmentSummary.vue";
 const props = defineProps<{ detail?: boolean }>();
 const { environment, settings, apiMode } = useCore();
 // #96: the v1 shape shows the badge only (no standing explanation); legacy keeps its text.
-const v1Shape = apiMode === "v1-dev";
+const v1Shape = isV1(apiMode);
 const state = useStore(environment.store);
 const settingsState = useStore(settings.store);
 const { language, t } = useI18n();
