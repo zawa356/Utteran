@@ -36,7 +36,18 @@ test("PRD-01 default start: v1 shape without the development notice, first-run s
   // The same v1 checks as the development shape: session, Host, legacy work closed.
   expect((await request.get("/api/v1/queue")).status()).toBe(401);
   expect((await request.get("/api/v1/queue", { headers: AUTH })).status()).toBe(200);
-  const legacy = await request.post("/api/jobs", { headers: { ...AUTH, Origin: new URL(app.url()).origin }, data: {} });
+  // A well-formed synthetic legacy start (an empty body would stop at validation, 422).
+  const legacyJob = {
+    input_path: "synthetic-input.wav",
+    output_dir: "synthetic-output",
+    profile: "cpu",
+    asr_backend: "faster-whisper",
+    asr_model: "tiny",
+    asr_device: "cpu",
+    diarization_enabled: false,
+    formats: ["txt"],
+  };
+  const legacy = await request.post("/api/jobs", { headers: { ...AUTH, Origin: new URL(app.url()).origin }, data: legacyJob });
   expect(legacy.status()).toBe(409);
   // A reload stays on the product shape (restart-like navigation never lands on the legacy page).
   await app.goto("/launch?session=" + SESSION);
