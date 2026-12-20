@@ -17,14 +17,19 @@ run:
   originals by ``notices.py``);
 * ``repo-tracked``: a repository file shipped as is (identical to the git blob at HEAD;
   covered by the tracked-file scanner gates);
-* ``compressed-pyinstaller-archive`` / ``compressed-installer-payload``: a match inside the
-  compressed archive of ``utteran-gui.exe`` or the installer's overlay, whose decompressed
-  contents are scanned separately in the same gate.
+* ``compressed-coincidence:pyinstaller`` / ``compressed-coincidence:inno-setup``: every
+  occurrence of the value in ``utteran-gui.exe`` or the installer lies inside one compressed
+  stream of the exact embedded layout (``embedded.py``) that decodes completely and whose
+  decoded bytes do not contain the value, so the match is an accident of compressed bytes;
+* ``pyinstaller-stored-entry``: inside a stored PyInstaller entry, whose decoded copy is
+  scanned and attributed in the same gate (``pyinstaller_payload.py``).
 
 Anything else, any match in the repository's own code and any mismatch between this count
-and the scanner's blocking count is ``unexplained`` and fails the gate. Only fixed bucket
-names and public top-level package names (``[A-Za-z0-9_.-]``) are reported; values, file
-names and paths never leave this module.
+and the scanner's blocking count is ``unexplained`` and fails the gate. Labels are fixed
+bucket words or component names known from this build's records (distributions installed
+in the build venv and their RECORD top-level names, the standard library module list, the
+repository's tracked top-level names); any other name is reported as ``other``. Values, file
+names and paths never leave this module; embedded evidence is region kinds and offsets.
 """
 
 from __future__ import annotations
@@ -33,22 +38,25 @@ import ast
 import hashlib
 import io
 import re
-import struct
 import subprocess
+import sys
 import zipfile
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from types import ModuleType
+from typing import Any
+
+from .embedded import Layout, explain, inno_layout, pyinstaller_layout
 
 _LABEL = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 _PAYLOAD_NAME = re.compile(r"^\d{5}-[A-Za-z0-9_]-(?P<module>.+)$")
 MAX_TOC_BYTES = 64 * 1024**2
-PYI_COOKIE = b"MEI\x0c\x0b\x0a\x0b\x0e"
-
-
-def _label(prefix: str, name: str) -> str:
-    return f"{prefix}:{name}" if _LABEL.fullmatch(name) else f"{prefix}:other"
+# Fixed words that are labels on their own (not names taken from the build).
+FIXED_LABELS = frozenset(
+    {"stdlib", "python-runtime", "top-level-file", "THIRD_PARTY_LICENSES", "_internal"}
+)
+MAX_EVIDENCE = 32
 
 
 def blocking_matches(
@@ -134,6 +142,41 @@ class Context:
             for flavor, work in (("installer", "build/gui"), ("portable", "build/portable/gui"))
         }
         self._tracked: dict[str, str] | None = None
+        self._known: frozenset[str] | None = None
+
+    # --- labels ---------------------------------------------------------------------
+
+    def known(self) -> frozenset[str]:
+        """Component names this build's own records vouch for (#145 review P2)."""
+        if self._known is None:
+            names = set(FIXED_LABELS) | set(sys.stdlib_module_names)
+            try:
+                dists = sorted(self.site.glob("*.dist-info")) if self.site.is_dir() else []
+            except OSError:
+                dists = []
+            for dist in dists:
+                names.add(dist.name)
+                try:
+                    record = (dist / "RECORD").read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                for line in record.splitlines():
+                    top = line.split(",", 1)[0].replace("\\", "/").split("/", 1)[0]
+                    if top and top not in {".", ".."}:
+                        names.add(top)
+            for path in self.tracked():
+                parts = path.split("/")
+                names.add(parts[0])
+                if parts[0] == "src" and len(parts) > 2:
+                    names.add(parts[1])
+            self._known = frozenset(n for n in names if _LABEL.fullmatch(n))
+        return self._known
+
+    def component(self, name: str) -> str:
+        return name if name in self.known() else "other"
+
+    def label(self, prefix: str, name: str) -> str:
+        return f"{prefix}:{self.component(name)}"
 
     # --- provenance helpers -----------------------------------------------------------
 
@@ -149,7 +192,7 @@ class Context:
     def _top(self, path: Path) -> str:
         resolved = path.resolve()
         if resolved.is_relative_to(self.site.resolve()):
-            return _label("upstream-source", resolved.relative_to(self.site.resolve()).parts[0])
+            return self.label("upstream-source", resolved.relative_to(self.site.resolve()).parts[0])
         return "upstream-source:stdlib"
 
     def stdlib_source(self, module: str) -> Path | None:
@@ -214,7 +257,7 @@ class Context:
                     and hashlib.sha256(candidate.read_bytes()).digest() == digest
                 ):
                     if candidate.resolve().is_relative_to(self.site.resolve()):
-                        return _label("upstream-file", PurePosixPath(rel).parts[0])
+                        return self.label("upstream-file", PurePosixPath(rel).parts[0])
                     return "upstream-file:python-runtime"
             except OSError:
                 continue
@@ -277,48 +320,55 @@ def _values_in(
     return True
 
 
-def _pyinstaller_archive_start(data: bytes) -> int | None:
-    position = data.rfind(PYI_COOKIE)
-    if position < 0 or position + 88 > len(data):
-        return None
-    (length,) = struct.unpack_from("!I", data, position + 8)
-    start = position + 88 - length  # cookie is 88 bytes (8s I I I I 64s)
-    return start if 0 < start < len(data) else None
+def _needle(value: bytes, view: str) -> bytes:
+    return value if view == "content" else value.decode("utf-8", "replace").encode("utf-16-le")
 
 
-def _pe_overlay_start(data: bytes) -> int | None:
-    try:
-        (pe_offset,) = struct.unpack_from("<I", data, 0x3C)
-        if data[pe_offset : pe_offset + 4] != b"PE\0\0":
-            return None
-        coff = pe_offset + 4
-        sections, optional_size = struct.unpack_from("<H12xH", data, coff + 2)
-        table = coff + 20 + optional_size
-        end = 0
-        for index in range(sections):
-            raw_size, raw_pointer = struct.unpack_from("<II", data, table + index * 40 + 16)
-            end = max(end, raw_pointer + raw_size)
-        return end or None
-    except struct.error:
-        return None
-
-
-def _offsets_after(data: bytes, values: list[tuple[bytes, str]], start: int | None) -> bool:
-    """Every value occurs (as stored bytes, or UTF-16LE for wide views) only at/after start."""
-    if start is None:
-        return False
-    for value, view in values:
-        needle = (
-            value if view == "content" else value.decode("utf-8", "replace").encode("utf-16-le")
-        )
-        first = data.find(needle)
-        if first < 0 or first < start:
-            return False
-    return True
+def _embedded(
+    data: bytes,
+    hits: list[tuple[str, bytes, str]],
+    layout: Layout,
+    evidence: dict[str, Any] | None,
+) -> Counter[tuple[str, str]]:
+    """Explain raw exe/installer hits only by the exact embedded layout (#145 review P1)."""
+    counts: Counter[tuple[str, str]] = Counter()
+    explained: dict[bytes, tuple[str, list[tuple[str, int]]]] = {}
+    for detector, value, view in hits:
+        needle = _needle(value, view)
+        if needle not in explained:
+            explained[needle] = explain(layout, data, needle)
+        bucket, where = explained[needle]
+        if layout.findings:
+            bucket = "unexplained"
+        counts[(detector, bucket)] += 1
+        if evidence is not None:
+            matches = evidence.setdefault("matches", [])
+            if len(matches) < MAX_EVIDENCE:
+                matches.append(
+                    {
+                        "detector": detector,
+                        "view": view,
+                        "bucket": bucket,
+                        "regions": [{"kind": k, "offset": o} for k, o in where[:8]],
+                    }
+                )
+    if evidence is not None:
+        known = set(evidence.get("layout_findings", []))
+        evidence["layout_findings"] = sorted(known | set(layout.findings))
+        kinds = evidence.setdefault("regions", {})
+        for region in layout.regions:
+            kinds[region.kind] = kinds.get(region.kind, 0) + 1
+    return counts
 
 
 def attribute_file(
-    ctx: Context, data: bytes, *, name: str | None, kind: str, flavor: str
+    ctx: Context,
+    data: bytes,
+    *,
+    name: str | None,
+    kind: str,
+    flavor: str,
+    evidence: dict[str, Any] | None = None,
 ) -> Counter[tuple[str, str]]:
     """Counter of (detector, bucket) for one file's blocking content matches.
 
@@ -331,17 +381,15 @@ def attribute_file(
         return counts
     bucket = "unexplained"
     if kind == "raw-exe" or (kind == "staging" and name and name.endswith("utteran-gui.exe")):
-        if _offsets_after(data, [(v, w) for _d, v, w in hits], _pyinstaller_archive_start(data)):
-            bucket = "compressed-pyinstaller-archive"
-    elif kind == "raw-installer":
-        if _offsets_after(data, [(v, w) for _d, v, w in hits], _pe_overlay_start(data)):
-            bucket = "compressed-installer-payload"
-    elif kind == "payload" and name:
+        return _embedded(data, hits, pyinstaller_layout(data), evidence)
+    if kind == "raw-installer":
+        return _embedded(data, hits, inno_layout(data), evidence)
+    if kind == "payload" and name:
         match = _PAYLOAD_NAME.match(PurePosixPath(name).name)
         source = ctx.module_source(flavor, match.group("module")) if match else None
         if match:
             # Public top-level module name only, so a reviewer can find the upstream file.
-            bucket = _label("unexplained", match.group("module").split(".")[0])
+            bucket = ctx.label("unexplained", match.group("module").split(".")[0])
         if (
             source is not None
             and not ctx._own(source)
@@ -388,7 +436,12 @@ def attribute_member(
 
 
 def attribute_tree(
-    ctx: Context, base: Path, *, kind: str, flavor: str
+    ctx: Context,
+    base: Path,
+    *,
+    kind: str,
+    flavor: str,
+    evidence: dict[str, Any] | None = None,
 ) -> tuple[Counter[tuple[str, str]], int]:
     """Attribute every file of a staging/payload tree. Returns (counts, name-level hits)."""
     counts: Counter[tuple[str, str]] = Counter()
@@ -409,7 +462,7 @@ def attribute_tree(
             except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
                 counts[("archive", "unexplained")] += 1
             continue
-        counts += attribute_file(ctx, data, name=rel, kind=kind, flavor=flavor)
+        counts += attribute_file(ctx, data, name=rel, kind=kind, flavor=flavor, evidence=evidence)
     return counts, name_hits
 
 
@@ -430,7 +483,7 @@ def review_labels(ctx: Context, base: Path, *, kind: str) -> Counter[str]:
             top = parts[1]
         else:
             top = parts[0] if len(parts) > 1 else "top-level-file"
-        label = top if _LABEL.fullmatch(top) else "other"
+        label = ctx.component(top)
         for index in scanner._artifact_name_rules(rel):
             _category, detector, severity = scanner._NAME_RULES[index]
             if severity == scanner.REVIEW:

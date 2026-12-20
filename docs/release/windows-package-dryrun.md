@@ -53,7 +53,7 @@ Windows runner で再現し、生成物を検査する**開発用**の仕組み�
 - **safe-fs native**: `utteran_native_fs*.pyd` がちょうど1つ
 - **推論分離**: GUI bundle に `utteran`、`torch`、`faster_whisper`、`pyannote`、`ctranslate2`、`openvino`、`onnxruntime`、`whisper` などのディレクトリや推論 DLL がないこと。portable の `src/` は製品どおり core Python ソースを含みますが、そこにバイナリ（`.dll`、`.pyd`、モデル形式など）がないこと
 - **PyInstaller 分析結果**: `build/gui/Analysis-00.toc` と `build/portable/gui/Analysis-00.toc` を読み、推論 module がなく、`utteran_gui` と native 拡張が収集されていること
-- **portable ZIP**: 絶対パス、ドライブ名、`..`、symlink、暗号化、重複を拒否（`zip_unsafe_entry`）。バックスラッシュ区切りは `zip_backslash_separator` で失敗にしたうえで、`/` に置き換えた名前で残りの検査を続けます。CRC 検査、2 GiB 上限、staging と同一のファイル一覧と CRC、必須ファイル、`README.md` が `packaging/README.portable.md` と同一、`setup.ps1`・`uv.lock`・`src/**` などが repo と同一、`__pycache__`／`.pyc` がないこと
+- **portable ZIP**: 絶対パス、ドライブ名、`..`、symlink、暗号化、重複を拒否（`zip_unsafe_entry`）。バックスラッシュ区切りは `zip_backslash_separator` で失敗にしたうえで、`/` に置き換えた名前で残りの検査を続けます。CRC 検査、2 GiB 上限、staging と同一のファイル一覧と CRC・SHA-256、必須ファイル、`README.md` が `packaging/README.portable.md` と同一、`setup.ps1`・`uv.lock`・`src/**` などが repo と同一、`__pycache__`／`.pyc` がないこと
 - **installer.iss 収録規則**: `GuiDistDir` が `dist/staging/installer-gui`、`OutputDir`、`OutputBaseFilename`、`ArchitecturesAllowed`、`VersionInfoVersion`、`[Run]` がないこと、`[Files]` の各 Source が存在すること。収録予定のファイル数とサイズを記録
 - **source／toolchain**: 期待 commit と HEAD の一致、作業ツリーが clean、Python 3.11／3.12、PyInstaller・Rust・Node の版
 
@@ -66,7 +66,7 @@ installer の中身の展開（固定の安全な extractor による読み取�
   原本（WebView2 SDK、Rust crate と std の `COPYRIGHT-library.html`、web-next の npm、proxy-tools＋Werkzeug）の
   SHA-256、`[python]` 節の各 license が build venv（`.venvs/win-gui-build`）の `*.dist-info` 原本と同一であること、
   各グループが該当部品の同梱と一致すること（適用範囲）、VC++ runtime の DLL がないことを照合します。portable ZIP は
-  staging とファイル単位で同一であることを既存検査で確認しているため、同じ通知を持ちます。
+  staging とファイル単位で同一（size・CRC-32 に加えて各 member の SHA-256）であることを確認しているため、同じ通知を持ちます。
 - **PyInstaller payload の読取り（`tools/release_dryrun/pyinstaller_payload.py`）**: raw 検査では読めない
   `utteran-gui.exe` 内の CArchive と PYZ を、build venv の固定 PyInstaller（`uv.lock`）自身の reader で読み、
   同じ run の `PKG-00.toc`／`PYZ-00.toc` と一覧を照合したうえで、展開した bytes（PYZ は unmarshal しない）を
@@ -77,6 +77,17 @@ installer の中身の展開（固定の安全な extractor による読み取�
   blocking・拒否が 0 で、読めなかった部分が「exe 単体の PyInstaller archive（payload を読んで検査済み）」と
   「installer の Inno Setup payload（installer payload の複写を検査済み）」だけで説明できるときに限り PASS です。
   incomplete を clean とは扱いません。report は件数・固定コード・入力 SHA-256 だけで、名前や値を含みません。
+- **blocking の由来（`attribution.py`、`embedded.py`、#145 レビュー対応）**: exe／installer の raw bytes に出た
+  blocking は、埋め込み payload の実際の構造（PyInstaller の cookie・TOC・各 zlib entry・PYZ の zlib stream、
+  Inno Setup 6.7 の offset table（CRC）・`setup.e32` と `setup-0` の圧縮 block（各 chunk の CRC）・`setup-1` の
+  `zlb\x1a` LZMA2 chunk と `TotalSize`）を読み、値のすべての出現が「完全に展開できる圧縮 stream の中にあり、
+  展開後の bytes にその値がない」（圧縮 bytes の偶然一致）か「PyInstaller の非圧縮 entry の中（展開済み payload
+  側で別途検査・由来確認）」の場合だけ説明済みにします。header・TOC・隙間・PE 本体・archive／`TotalSize` の後ろ・
+  展開できない stream・展開後にも同じ値がある場合は unexplained で FAIL です。report には領域の種類と offset
+  だけを残します（`embedded_evidence`）。portable ZIP は各 member を読み出して staging の SHA-256 と直接照合し
+  （`zip_sha256_mismatch`）、一致したときだけ staging の由来を引き継ぎます。component 名は build venv の
+  distribution 記録、標準ライブラリの module 一覧、repo の追跡対象の名前にあるものだけを出し、それ以外は
+  `other` にします。
 
 ## NOT_RUN
 

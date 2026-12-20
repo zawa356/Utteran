@@ -160,6 +160,45 @@ def crc32_file(path: Path) -> int:
     return value & 0xFFFFFFFF
 
 
+def zip_member_sha256(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> str:
+    digest = hashlib.sha256()
+    with archive.open(info) as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def zip_tree_mismatches(path: Path, base: Path) -> int | None:
+    """How many files differ between a ZIP and the tree it was made from (#145 review P2).
+
+    Each file member is read out and its SHA-256 compared with the staging file's SHA-256
+    (size and CRC-32 checks stay in :func:`check_portable_zip`); a file present on one side
+    only also counts. ``None`` when the archive cannot be read. Value-free: a count only.
+    """
+    tree: dict[str, Path] = {}
+    for directory, _dirnames, filenames in os.walk(base, followlinks=False):
+        for name in filenames:
+            local = Path(directory) / name
+            tree[local.relative_to(base).as_posix()] = local
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = {
+                info.filename.replace("\\", "/"): info
+                for info in archive.infolist()
+                if not info.is_dir()
+            }
+            mismatches = len(set(tree) ^ set(members))
+            for name in sorted(set(tree) & set(members)):
+                local = tree[name]
+                if local.is_symlink() or zip_member_sha256(archive, members[name]) != sha256_file(
+                    local
+                ):
+                    mismatches += 1
+    except (OSError, zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError):
+        return None
+    return mismatches
+
+
 def parse_pe(data: bytes) -> PeInfo:
     """Return the COFF machine and every VS_FIXEDFILEINFO found in the resource section."""
     if len(data) < 0x40 or data[:2] != b"MZ":
@@ -548,11 +587,18 @@ def check_portable_zip(
         if staging:
             for name in sorted(set(staging) ^ set(entries)):
                 result.fail("zip_inventory_mismatch", f"{subject}:{name}")
+            sha_mismatches = 0
             for name in sorted(set(staging) & set(entries)):
                 info = entries[name]
                 local = staging[name]
                 if info.file_size != local.stat().st_size or crc32_file(local) != info.CRC:
                     result.fail("zip_content_mismatch", f"{subject}:{name}")
+                # #145 review P2: the read-out bytes themselves, not only size and CRC-32.
+                if zip_member_sha256(archive, info) != sha256_file(local):
+                    sha_mismatches += 1
+            if sha_mismatches:
+                result.fail("zip_sha256_mismatch", f"{subject}:{sha_mismatches}")
+            summary["sha256_matched"] = len(set(staging) & set(entries)) - sha_mismatches
         expected_sources: dict[str, Path] = {name: root / name for name in PORTABLE_COPIED_FILES}
         expected_sources["README.md"] = root / "packaging" / "README.portable.md"
         for directory in PORTABLE_COPIED_DIRS:

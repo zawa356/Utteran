@@ -1,0 +1,307 @@
+"""#145 review P1: raw exe/installer hits are explained only by the exact embedded layout.
+
+Synthetic PE images with a PyInstaller CArchive or Inno Setup 6.7 data, built here byte by
+byte (no PyInstaller, no Inno Setup). Mail addresses are assembled at runtime.
+"""
+
+from __future__ import annotations
+
+import lzma
+import marshal
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "tools"))
+
+from release_dryrun import attribution, embedded
+from release_dryrun.privacy_gate import _scanner
+
+SECTION_AT = 0x400
+SECTION_SIZE = 0x200
+OVERLAY = SECTION_AT + SECTION_SIZE
+
+
+def _mail(user: str = "someone") -> bytes:
+    return user.encode() + b"@" + b"private" + b"mail.test"
+
+
+def pe_image(section: bytes = b"") -> bytearray:
+    """A minimal PE32+ image with one section of SECTION_SIZE raw bytes at SECTION_AT."""
+    image = bytearray(OVERLAY)
+    image[0:2] = b"MZ"
+    struct.pack_into("<I", image, 0x3C, 0x40)
+    image[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", image, 0x44, 0x8664, 1, 0, 0, 0, 240, 0x22)
+    optional = 0x58
+    struct.pack_into("<H", image, optional, 0x20B)
+    table = optional + 240
+    image[table : table + 8] = b".rsrc\0\0\0"
+    struct.pack_into("<IIII", image, table + 8, SECTION_SIZE, 0x1000, SECTION_SIZE, SECTION_AT)
+    image[SECTION_AT : SECTION_AT + len(section)] = section
+    return image
+
+
+# --------------------------------------------------------------------------- PyInstaller
+
+
+def carchive(entries: list[tuple[bytes, bool, bytes]], *, pyz: list[bytes] | None = None) -> bytes:
+    """PKG bytes: entries (name, compress, data), optional PYZ of zlib streams, TOC, cookie."""
+    body = bytearray()
+    toc = bytearray()
+
+    def add(name: bytes, flag: int, typecode: bytes, stored: bytes, size: int) -> None:
+        offset = len(body)
+        body.extend(stored)
+        padded = name + b"\0" * (16 - len(name) % 16)
+        toc.extend(
+            struct.pack("!IIIIBc", 18 + len(padded), offset, len(stored), size, flag, typecode)
+        )
+        toc.extend(padded)
+
+    for name, compress, data in entries:
+        stored = zlib.compress(data) if compress else data
+        add(name, int(compress), b"x", stored, len(data))
+    if pyz is not None:
+        streams = b"".join(zlib.compress(item) for item in pyz)
+        toc_offset = 17 + len(streams)
+        archive = b"PYZ\0" + b"\x01\x02\x03\x04" + struct.pack("!i", toc_offset) + b"\0" * 5
+        archive += streams + marshal.dumps([("m", (0, 17, 0))])
+        add(b"PYZ.pyz", 0, b"z", archive, len(archive))
+    toc_offset = len(body)
+    body.extend(toc)
+    length = len(body) + 88
+    cookie = struct.pack(
+        "!8sIIII64s", embedded.PYI_COOKIE, length, toc_offset, len(toc), 312, b"python312.dll"
+    )
+    return bytes(body) + cookie
+
+
+def gui_exe(pkg: bytes, *, tail: bytes = b"") -> bytes:
+    return bytes(pe_image()) + pkg + tail
+
+
+def test_pyinstaller_layout_reads_entries_pyz_streams_and_toc() -> None:
+    pkg = carchive(
+        [(b"data.bin", True, b"hello " * 100), (b"plain.txt", False, b"stored")],
+        pyz=[b"module one" * 20, b"module two" * 20],
+    )
+    layout = embedded.pyinstaller_layout(gui_exe(pkg))
+    assert layout.findings == []
+    kinds = [region.kind for region in layout.regions]
+    assert kinds == [
+        "pyinstaller-zlib-entry",
+        "pyinstaller-stored-entry",
+        "pyinstaller-pyz-entry",
+        "pyinstaller-pyz-entry",
+    ]
+    assert layout.regions[0].decoded() == b"hello " * 100
+    assert layout.regions[3].decoded() == b"module two" * 20
+
+
+def test_an_accidental_match_in_compressed_bytes_is_explained_only_there() -> None:
+    plain = bytes(range(256)) * 40
+    data = gui_exe(carchive([(b"data.bin", True, plain)]))
+    layout = embedded.pyinstaller_layout(data)
+    region = layout.regions[0]
+    # A byte run of the compressed stream that the decoded bytes do not contain.
+    needle = next(
+        data[i : i + 6]
+        for i in range(region.start + 2, region.end - 6)
+        if data[i : i + 6] not in plain and data.count(data[i : i + 6]) == 1
+    )
+    bucket, evidence = embedded.explain(layout, data, needle)
+    assert bucket == "compressed-coincidence:pyinstaller"
+    assert evidence == [("pyinstaller-zlib-entry", data.find(needle))]
+    # The same bytes in the PE image itself are not inside any embedded region.
+    image = bytearray(data)
+    image[SECTION_AT : SECTION_AT + 6] = needle
+    assert embedded.explain(layout, bytes(image), needle) == ("unexplained", [])
+
+
+@pytest.fixture
+def ctx(tmp_path: Path) -> attribution.Context:
+    root = tmp_path / "checkout"
+    root.mkdir()
+    return attribution.Context(root, _scanner())
+
+
+def _exe_buckets(ctx: attribution.Context, data: bytes) -> tuple[set[str], dict]:
+    evidence: dict = {}
+    counts = attribution.attribute_file(
+        ctx, data, name=None, kind="raw-exe", flavor="installer", evidence=evidence
+    )
+    assert counts, "the synthetic value must be a blocking match"
+    return {bucket for _detector, bucket in counts}, evidence
+
+
+def test_plain_text_after_the_section_end_is_not_a_compressed_payload(
+    ctx: attribution.Context,
+) -> None:
+    """The review's reproduction: a mail address right after the last PE section."""
+    bare = bytes(pe_image()) + b"\0" * 8 + _mail() + b"\0" * 32
+    buckets, evidence = _exe_buckets(ctx, bare)
+    assert buckets == {"unexplained"}
+    assert "pyinstaller_cookie_missing" in evidence["layout_findings"]
+    raw = attribution.attribute_file(ctx, bare, name=None, kind="raw-installer", flavor="installer")
+    assert {bucket for _d, bucket in raw} == {"unexplained"}
+
+
+def test_plain_text_appended_after_the_archive_or_in_its_toc_stays_unexplained(
+    ctx: attribution.Context,
+) -> None:
+    pkg = carchive([(b"data.bin", True, b"x" * 500)])
+    buckets, evidence = _exe_buckets(ctx, gui_exe(pkg, tail=b" " + _mail()))
+    assert buckets == {"unexplained"}
+    assert "pyinstaller_trailing_bytes" in evidence["layout_findings"]
+    named = carchive([(b"a-" + _mail(), True, b"x" * 500)])  # value in the TOC names
+    buckets, evidence = _exe_buckets(ctx, gui_exe(named))
+    assert buckets == {"unexplained"}
+    assert evidence["layout_findings"] == []
+
+
+def test_a_value_stored_uncompressed_inside_a_zlib_entry_is_not_a_coincidence(
+    ctx: attribution.Context,
+) -> None:
+    text = b"contact " + _mail() + b" end"
+    stored_block = zlib.compress(text, 0)  # level 0: the value is plain inside the stream
+    assert _mail() in stored_block
+    body = stored_block
+    toc = (
+        struct.pack("!IIIIBc", 18 + 16, 0, len(body), len(text), 1, b"x") + b"data.bin" + b"\0" * 8
+    )
+    cookie = struct.pack(
+        "!8sIIII64s", embedded.PYI_COOKIE, len(body) + len(toc) + 88, len(body), len(toc), 312, b"p"
+    )
+    buckets, _evidence = _exe_buckets(ctx, gui_exe(body + toc + cookie))
+    assert buckets == {"unexplained"}
+
+
+def test_a_value_in_a_stored_entry_is_left_to_the_payload_scan(ctx: attribution.Context) -> None:
+    pkg = carchive([(b"notes.txt", False, b"by " + _mail())])
+    buckets, evidence = _exe_buckets(ctx, gui_exe(pkg))
+    assert buckets == {"pyinstaller-stored-entry"}
+    assert evidence["matches"][0]["regions"][0]["kind"] == "pyinstaller-stored-entry"
+    assert _mail().decode() not in repr(evidence)
+
+
+# --------------------------------------------------------------------------- Inno Setup
+
+
+def _lzma1_payload(data: bytes) -> bytes:
+    lc, lp, pb = 3, 0, 2
+    dict_size = 1 << 16
+    raw = lzma.compress(
+        data,
+        format=lzma.FORMAT_RAW,
+        filters=[{"id": lzma.FILTER_LZMA1, "lc": lc, "lp": lp, "pb": pb, "dict_size": dict_size}],
+    )
+    return bytes([(pb * 5 + lp) * 9 + lc]) + struct.pack("<I", dict_size) + raw
+
+
+def _block(payload: bytes) -> bytes:
+    chunks = b"".join(
+        struct.pack("<I", zlib.crc32(payload[i : i + 4096])) + payload[i : i + 4096]
+        for i in range(0, len(payload), 4096)
+    )
+    header = struct.pack("<q?", len(chunks), True)
+    return struct.pack("<I", zlib.crc32(header)) + header + chunks
+
+
+def _setup1(data: bytes) -> bytes:
+    raw = lzma.compress(
+        data, format=lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 2 << 20}]
+    )
+    return embedded.INNO_ZLIB_ID + bytes([18]) + raw
+
+
+def inno_installer(*, setup1: bytes, tail: bytes = b"", total_delta: int = 0) -> bytes:
+    exe_plain = b"setup.e32 " * 300
+    setup0 = embedded.INNO_SETUP_ID + b"6.7.0)"
+    setup0 = setup0.ljust(64, b"\0") + b"\0" * (4 + 49)
+    setup0 += _block(_lzma1_payload(b"header " * 200)) + _block(_lzma1_payload(b"files " * 50))
+    exe_block = _block(_lzma1_payload(exe_plain))
+    offset1 = OVERLAY
+    offset0 = offset1 + len(setup1)
+    offset_exe = offset0 + len(setup0)
+    total = offset_exe + len(exe_block) + total_delta
+    table = struct.pack(
+        "<12sIqqIiqqI",
+        embedded.INNO_TABLE_ID,
+        2,
+        total,
+        offset_exe,
+        len(exe_plain),
+        0,
+        offset0,
+        offset1,
+        0,
+    )
+    table += struct.pack("<I", zlib.crc32(table))
+    return bytes(pe_image(table)) + setup1 + setup0 + exe_block + tail
+
+
+def test_inno_layout_covers_setup1_setup0_and_the_loader_exactly() -> None:
+    data = inno_installer(setup1=_setup1(b"payload file bytes " * 500))
+    layout = embedded.inno_layout(data)
+    assert layout.findings == []
+    assert [r.kind for r in layout.regions] == [
+        "inno-setup-e32",
+        "inno-setup0-block",
+        "inno-setup0-block",
+        "inno-setup1-chunk",
+    ]
+    assert layout.regions[0].decoded() == b"setup.e32 " * 300
+    assert layout.regions[-1].decoded() == b"payload file bytes " * 500
+    assert layout.regions[0].end == len(data)
+
+
+def test_inno_accidental_match_is_bound_to_one_chunk_and_offset() -> None:
+    plain = bytes(range(256)) * 60
+    data = inno_installer(setup1=_setup1(plain))
+    layout = embedded.inno_layout(data)
+    chunk = layout.regions[-1]
+    needle = next(
+        data[i : i + 6]
+        for i in range(chunk.start + 8, chunk.end - 6)
+        if data[i : i + 6] not in plain and data.count(data[i : i + 6]) == 1
+    )
+    assert embedded.explain(layout, data, needle) == (
+        "compressed-coincidence:inno-setup",
+        [("inno-setup1-chunk", data.find(needle))],
+    )
+
+
+def test_inno_appended_text_and_a_wrong_total_size_are_unexplained(
+    ctx: attribution.Context,
+) -> None:
+    clean = inno_installer(setup1=_setup1(b"x" * 1000))
+    assert embedded.inno_layout(clean).findings == []
+    appended = inno_installer(setup1=_setup1(b"x" * 1000), tail=b" " + _mail())
+    evidence: dict = {}
+    counts = attribution.attribute_file(
+        ctx, appended, name=None, kind="raw-installer", flavor="installer", evidence=evidence
+    )
+    assert {bucket for _d, bucket in counts} == {"unexplained"}
+    assert "inno_size_mismatch" in evidence["layout_findings"]
+    # Text placed between the setup-0 header and its blocks breaks the block structure.
+    data = bytearray(inno_installer(setup1=_setup1(b"x" * 1000)))
+    start = OVERLAY + len(_setup1(b"x" * 1000)) + 64 + 4
+    data[start : start + len(_mail())] = _mail()
+    layout = embedded.inno_layout(bytes(data))
+    assert embedded.explain(layout, bytes(data), _mail())[0] == "unexplained"
+
+
+def test_inno_plain_text_in_setup1_instead_of_lzma2_is_unexplained(
+    ctx: attribution.Context,
+) -> None:
+    data = inno_installer(setup1=embedded.INNO_ZLIB_ID + bytes([18]) + b"plain " + _mail())
+    evidence: dict = {}
+    counts = attribution.attribute_file(
+        ctx, data, name=None, kind="raw-installer", flavor="installer", evidence=evidence
+    )
+    assert {bucket for _d, bucket in counts} == {"unexplained"}
+    assert "inno_setup1_invalid" in evidence["layout_findings"]

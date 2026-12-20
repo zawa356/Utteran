@@ -327,8 +327,36 @@ def test_backslash_separators_fail_but_other_zip_checks_still_run(
     assert codes(verify(root, facts, COMMIT)) == {
         "zip_backslash_separator",
         "zip_content_mismatch",
+        "zip_sha256_mismatch",
         "zip_source_mismatch",
     }
+
+
+def test_zip_members_are_compared_by_sha256_not_only_size_and_crc(
+    build: tuple[Path, dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#145 review P2: a member with the same size and CRC-32 but other bytes still fails."""
+    from release_dryrun import verify as verify_module
+    from release_dryrun.verify import zip_tree_mismatches
+
+    root, facts = build
+    staging = root / "dist" / "staging" / "portable-gui"
+    archive = root / "dist" / "release" / f"utteran-portable-{VERSION}.zip"
+    assert zip_tree_mismatches(archive, staging) == 0
+    target = staging / "icon" / "utteran.ico"
+    original = target.read_bytes()
+    target.write_bytes(bytes(b ^ 0xFF for b in original))  # same size, other bytes
+    with zipfile.ZipFile(archive) as zf:
+        crcs = {info.filename: info.CRC for info in zf.infolist()}
+    # Simulate a CRC-32 collision: the size+CRC check alone would pass.
+    monkeypatch.setattr(
+        verify_module, "crc32_file", lambda path: crcs[path.relative_to(staging).as_posix()]
+    )
+    report = verify(root, facts, COMMIT)
+    found = {(f["code"], f["subject"]) for f in report["findings"]}
+    assert ("zip_sha256_mismatch", f"dist/release/utteran-portable-{VERSION}.zip:1") in found
+    assert not any(f["code"] == "zip_content_mismatch" for f in report["findings"])
+    assert zip_tree_mismatches(archive, staging) == 1
 
 
 def test_zip_must_match_staging_and_repository_sources(build: tuple[Path, dict]) -> None:
@@ -604,6 +632,8 @@ def test_blocking_hits_are_attributed_only_with_proof(tmp_path: Path) -> None:
     mail = ("upstream" + "author").encode() + b"@" + b"python" + b"lib.test"
     root = tmp_path / "checkout"
     site = write(root / ".venvs" / "win-gui-build" / "Lib" / "site-packages" / "pkg" / "x.py", b"")
+    # The distribution record that makes "pkg" a known component name (#145 review P2).
+    write(site.parents[1] / "pkg-1.0.dist-info" / "RECORD", "pkg/x.py,,\npkg/data.txt,,\n")
     home = tmp_path / "python"
     write(root / ".venvs" / "win-gui-build" / "pyvenv.cfg", f"home = {home}\n")
     write(home / "Lib" / "tarfile.py", b'__credits__ = "' + mail + b'"\n')
@@ -634,7 +664,39 @@ def test_blocking_hits_are_attributed_only_with_proof(tmp_path: Path) -> None:
     assert counts[("email-address", "own-code")] == 1
     write(payload / "pyz" / "00003-0-missing.mod", b"\0" + mail)
     counts, _ = attribution.attribute_tree(ctx, payload, kind="payload", flavor="installer")
-    assert counts[("email-address", "unexplained:missing")] == 1
+    # A name no record of this build vouches for is never reported (#145 review P2).
+    assert counts[("email-address", "unexplained:other")] == 1
+    assert not any("missing" in bucket for _detector, bucket in counts)
+
+
+def test_labels_name_only_components_known_from_this_build(tmp_path: Path) -> None:
+    """#145 review P2: an unknown folder or module name (e.g. a person's name) is "other"."""
+    from release_dryrun import attribution
+    from release_dryrun.privacy_gate import _scanner
+
+    root = tmp_path / "checkout"
+    site = root / ".venvs" / "win-gui-build" / "Lib" / "site-packages"
+    write(site / "certifi-1.0.dist-info" / "RECORD", "certifi/cacert.pem,,\n")
+    ctx = attribution.Context(root, _scanner())
+    assert ctx.component("certifi") == "certifi"
+    assert ctx.component("certifi-1.0.dist-info") == "certifi-1.0.dist-info"
+    assert ctx.component("json") == "json"  # standard library module list
+    secret = "Taro" + "Yamada"
+    assert ctx.component(secret) == "other"
+    assert ctx.label("upstream-file", secret) == "upstream-file:other"
+
+    staging = tmp_path / "staging"
+    write(staging / "_internal" / secret / "clip.mp4.txt", b"see recording.mp4 here")
+    write(staging / "_internal" / "certifi" / "cacert.pem", b"-----")
+    labels = attribution.review_labels(ctx, staging, kind="staging")
+    assert labels and all(secret not in key for key in labels)
+    assert any(key.endswith(":other") for key in labels)
+    assert any(key.endswith(":certifi") for key in labels)
+
+    payload = tmp_path / "payload"
+    write(payload / "pyz" / f"00001-0-{secret}.mod", b"\0" + b"x@" + b"private" + b"mail.test")
+    counts, _ = attribution.attribute_tree(ctx, payload, kind="payload", flavor="installer")
+    assert set(counts) == {("email-address", "unexplained:other")}
 
 
 def test_escaped_source_literals_explain_compiled_values(tmp_path: Path) -> None:

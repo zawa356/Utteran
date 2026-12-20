@@ -17,7 +17,10 @@ Incomplete is never clean. The gate passes only when nothing blocks, nothing is 
 every unread part is explained by a known embedded payload whose contents were read and
 scanned in the same run: the PyInstaller archive of ``utteran-gui.exe``, and the Inno Setup
 payload of the installer (not extracted; covered by ``installer-payload`` and the
-``installer.iss`` rule check of ``verify.py``). The report and summary hold the scanner's
+``installer.iss`` rule check of ``verify.py``). A blocking hit in those raw bytes counts as
+explained only where ``embedded.py`` proves its place in the exact layout (#145 review P1),
+and the portable ZIP inherits the staging attribution only when every member's SHA-256
+equals its staging file's (#145 review P2). The report and summary hold the scanner's
 value-free records only (counts, fixed codes, input SHA-256), never names or values.
 """
 
@@ -42,6 +45,7 @@ from .verify import (
     STAGING_PORTABLE,
     Result,
     installer_payload,
+    zip_tree_mismatches,
 )
 
 REPORT_SCHEMA = "utteran.release-privacy-gate.v1"
@@ -180,26 +184,38 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
     notices_verified = not notice_result.findings
     ctx = Context(root, scanner)
     attributed: dict[str, dict[str, int]] = {}
+    embedded: dict[str, dict[str, Any]] = {}
+    zip_identity: dict[str, int | None] = {}
     for label, (path, _digest) in inputs.items():
         record = records.get(label)
         if record is None or not record["blocking"]:
             continue
         flavor = "installer" if label.startswith("installer") else "portable"
         if label == "portable-zip":
-            # File-for-file identical to the portable staging (verify.py, CRC and list).
+            # The attribution of the staging carries over only when every ZIP member, read
+            # out, has the SHA-256 of its staging file (#145 review P2) and counts agree.
+            mismatches = zip_tree_mismatches(path, root / STAGING_PORTABLE)
+            zip_identity[label] = mismatches
             staging_blocking = records.get("portable-staging", {}).get("blocking")
             counts = {"same-as-portable-staging": record["blocking"]}
-            if staging_blocking != record["blocking"]:
+            if mismatches != 0 or staging_blocking != record["blocking"]:
                 counts = {"unexplained": record["blocking"]}
             attributed[label] = counts
             continue
+        evidence: dict[str, Any] = {}
         if label in {"installer", "installer-exe", "portable-exe"}:
             kind = "raw-installer" if label == "installer" else "raw-exe"
-            per = attribute_file(ctx, path.read_bytes(), name=None, kind=kind, flavor=flavor)
+            per = attribute_file(
+                ctx, path.read_bytes(), name=None, kind=kind, flavor=flavor, evidence=evidence
+            )
             name_hits = 0
         else:
             kind = "payload" if label.endswith("-pyinstaller") else "staging"
-            per, name_hits = attribute_tree(ctx, path, kind=kind, flavor=flavor)
+            per, name_hits = attribute_tree(ctx, path, kind=kind, flavor=flavor, evidence=evidence)
+        if evidence:
+            embedded[label] = evidence
+            if evidence.get("layout_findings"):
+                findings.append({"code": "privacy_embedded_layout_unproven", "subject": label})
         counts = {}
         for (detector, bucket), count in sorted(per.items()):
             if bucket == "license-notice" and not notices_verified:
@@ -235,6 +251,8 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
         "pyinstaller_payloads": payloads,
         "notices_verified": notices_verified,
         "blocking_attribution": attributed,
+        "embedded_evidence": embedded,
+        "zip_sha256_mismatches": zip_identity,
         "review_by_component": reviews,
         "explained_unread": {
             "exe": sorted(PYINSTALLER_UNREAD),
@@ -264,6 +282,19 @@ def summary_markdown(report: dict[str, Any]) -> str:
                 lines.append(f"  - `{detector}` x{count}")
         for bucket, count in report.get("blocking_attribution", {}).get(label, {}).items():
             lines.append(f"  - blocking from `{bucket}` x{count}")
+    for label, evidence in report.get("embedded_evidence", {}).items():
+        regions = ", ".join(f"`{k}` x{v}" for k, v in sorted(evidence.get("regions", {}).items()))
+        layout = ",".join(evidence.get("layout_findings", [])) or "none"
+        where = "; ".join(
+            f"{m['detector']} in "
+            + (",".join(f"{r['kind']}@{r['offset']}" for r in m["regions"]) or "-")
+            for m in evidence.get("matches", [])
+        )
+        lines.append(f"- embedded layout, {label}: regions {regions or '-'}; findings {layout}")
+        if where:
+            lines.append(f"  - blocking located: {where}")
+    for label, mismatches in report.get("zip_sha256_mismatches", {}).items():
+        lines.append(f"- {label}: members differing from staging by SHA-256: {mismatches}")
     for label, counts in report.get("review_by_component", {}).items():
         shown = ", ".join(f"`{key}` x{count}" for key, count in counts.items())
         lines.append(f"- review by component, {label}: {shown}")
