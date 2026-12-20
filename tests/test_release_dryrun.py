@@ -611,6 +611,17 @@ def test_privacy_gate_scans_every_form_of_the_same_build(
     text = summary_markdown(report) + json.dumps(report)
     assert str(root) not in text and str(temp) not in text
 
+    # A value in the raw installer outside any proven embedded region blocks (#145 P1).
+    write(installer, "synthetic installer " + "x" + "@" + "private" + "mail.test")
+    sidecar(installer)
+    raw = run_gate(root, tmp_path / "privacy-raw")
+    found = {(f["code"], f["subject"]) for f in raw["findings"]}
+    assert ("privacy_blocking_unexplained", "installer") in found
+    assert ("privacy_embedded_layout_unproven", "installer") in found
+    assert raw["embedded_evidence"]["installer"]["layout_findings"] == ["inno_pe_invalid"]
+    write(installer, b"synthetic installer")
+    sidecar(installer)
+
     # A private value in the shipped tree blocks; a payload that was not read is unverified.
     mail = "someone" + "@" + "private" + "mail.test"
     write(root / "dist" / "staging" / "portable-gui" / "notes.txt", mail)

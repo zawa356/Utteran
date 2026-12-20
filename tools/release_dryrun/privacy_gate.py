@@ -213,7 +213,7 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
         evidence: dict[str, Any] = {}
         if label in {"installer", "installer-exe", "portable-exe"}:
             kind = "raw-installer" if label == "installer" else "raw-exe"
-            attributed = PayloadValues(
+            payload_values = PayloadValues(
                 mirror,
                 frozenset(
                     needle
@@ -228,7 +228,7 @@ def run_gate(root: Path, temp: Path) -> dict[str, Any]:
                 kind=kind,
                 flavor=flavor,
                 evidence=evidence,
-                attributed=attributed if label == "installer" else (),
+                attributed=payload_values if label == "installer" else (),
             )
             name_hits = 0
         else:
