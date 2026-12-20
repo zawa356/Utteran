@@ -192,6 +192,7 @@ jobs:
             'gui.ps1' = 'opens a native GUI window'
             'scripts/verify_uninstaller.ps1' = 'installs/uninstalls a lab build with Inno Setup 6 (Windows acceptance only)'
             'tools/generate_benchmark_fixture.ps1' = 'rewrites a tracked test fixture with a system TTS voice'
+            'tools/release_inputs/ffmpeg_setup_check.ps1' = 'downloads FFmpeg and runs Install-Ffmpeg below a work root (release-inputs workflow only)'
           }
           $startup = @(
             @{ File = 'setup.ps1'; Args = @('-List'); Stdin = $null; Exit = @(0); Expect = 'cpu' },

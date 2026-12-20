@@ -1,0 +1,106 @@
+name: Release inputs
+
+# 0.2.0 sprint 3 (#105 / #125): check, on a disposable GitHub-hosted Windows runner, the inputs
+# that this environment cannot reach: the FFmpeg archive that setup.ps1 fetches (with the real
+# Install-Ffmpeg code of setup.ps1) and the Vulkan headers that the published native ZIPs were
+# compiled against. Read-only token, no secrets, no release, and only value-free JSON reports
+# (public upstream digests and versions) are kept. See docs/release/release-inputs.md.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - ".github/workflows/release-inputs.yml"
+      - "tools/release_inputs/**"
+      - "tests/test_release_inputs.py"
+      - "setup.ps1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-inputs-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # Same LunarG SDK and digest as native-dist.yml (the build of the published native ZIPs).
+  VULKAN_SDK_VERSION: "1.4.341.1"
+  VULKAN_SDK_SHA256: "bcf2d75aa9556889ab974858666e20b3655b6055a0db704ccb47279ff33b5bfe"
+  # Khronos Vulkan-Headers tag vulkan-sdk-1.4.341.0, the source of the bundled notice.
+  VULKAN_HEADERS_COMMIT: "b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2"
+  PYTHONUTF8: "1"
+
+jobs:
+  ffmpeg:
+    name: FFmpeg archive and setup.ps1 Install-Ffmpeg
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Probe the official source and exercise Install-Ffmpeg (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $out = Join-Path $env:RUNNER_TEMP "release-inputs"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\release_inputs\ffmpeg_setup_check.ps1 `
+            -SetupScript setup.ps1 -WorkRoot (Join-Path $env:RUNNER_TEMP "ffmpeg-work") -Report (Join-Path $out "ffmpeg.json")
+          exit $LASTEXITCODE
+      - name: Upload the report (no binaries)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-inputs-ffmpeg
+          path: ${{ runner.temp }}/release-inputs/ffmpeg.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  vulkan-headers:
+    name: Vulkan SDK headers vs Vulkan-Headers tag
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: ${{ env.VULKAN_HEADERS_COMMIT }}
+          path: vulkan-headers
+          persist-credentials: false
+      - name: Install the pinned Vulkan SDK (same as native-dist.yml)
+        run: |
+          if ("$(git -C vulkan-headers rev-parse HEAD)".Trim() -ne $env:VULKAN_HEADERS_COMMIT) { throw "Vulkan-Headers commit mismatch" }
+          $installer = Join-Path $env:RUNNER_TEMP "vulkansdk.exe"
+          curl.exe -fsSL --retry 3 -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:VULKAN_SDK_SHA256) { throw "Vulkan SDK SHA-256 mismatch: $hash" }
+          $root = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+          $process = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @(
+            "--root", $root, "--accept-licenses", "--default-answer", "--confirm-command", "install")
+          if ($process.ExitCode -ne 0) { throw "Vulkan SDK installer exit $($process.ExitCode)" }
+          "VULKAN_SDK=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Compare headers (value-free report)
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "release-inputs"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          python -I tools\release_inputs\vulkan_headers.py --sdk-include (Join-Path $env:VULKAN_SDK "Include") `
+            --tag-include vulkan-headers\include --report (Join-Path $out "vulkan-headers.json")
+          exit $LASTEXITCODE
+      - name: Upload the report (no SDK files)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-inputs-vulkan-headers
+          path: ${{ runner.temp }}/release-inputs/vulkan-headers.json
+          retention-days: 7
+          if-no-files-found: ignore
