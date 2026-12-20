@@ -79,20 +79,24 @@ def _venv_bin(venv: Path, name: str) -> Path:
     return scripts / (f"{name}.exe" if os.name == "nt" else name)
 
 
-def run_smoke(root: Path, tree: Path, work: Path) -> dict[str, Any]:
-    findings: list[str] = []
-    report: dict[str, Any] = {"schema": SCHEMA, "install": "uv sync --locked (base dependencies)"}
-    try:
-        packages = wheel_packages(root)
-    except PackageDeclarationError as exc:
-        return {**report, "status": "FAIL", "findings": [str(exc)]}
-    names = [package.removeprefix("src/") for package in packages]
-    report["declared_packages"] = names
-    for name in ("pyproject.toml", "uv.lock"):
-        if not (tree / name).is_file() or (tree / name).read_bytes() != (root / name).read_bytes():
-            findings.append(f"smoke_{name.replace('.', '_')}_differs")
-    before = _tree_listing(tree)
-    had_logs = (tree / "logs").exists()
+def _remove_own_logs(tree: Path, before: set[str], had_logs: bool) -> int:
+    """Remove only the log files this smoke's CLI runs wrote below ``tree/logs``."""
+    own_logs = sorted(name for name in _tree_listing(tree) - before if name.startswith("logs/"))
+    for name in own_logs:
+        (tree / name).unlink()
+    logs = tree / "logs"
+    if not had_logs and logs.is_dir():
+        for directory in sorted((p for p in logs.rglob("*") if p.is_dir()), reverse=True):
+            if not any(directory.iterdir()):
+                directory.rmdir()
+        if not any(logs.iterdir()):
+            logs.rmdir()
+    return len(own_logs)
+
+
+def _exercise(
+    tree: Path, work: Path, names: list[str], report: dict[str, Any], findings: list[str]
+) -> None:
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
@@ -108,14 +112,21 @@ def run_smoke(root: Path, tree: Path, work: Path) -> dict[str, Any]:
     )
     uv = shutil.which("uv")
     if uv is None:
-        return {**report, "status": "FAIL", "findings": [*findings, "smoke_uv_missing"]}
+        findings.append("smoke_uv_missing")
+        return
     sync = subprocess.run(
-        [uv, "sync", "--locked", "--no-dev"], cwd=tree, env=env, capture_output=True, text=True
+        [uv, "sync", "--locked", "--no-dev"],
+        cwd=tree,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     report["uv_sync_exit"] = sync.returncode
     if sync.returncode != 0:
         findings.append("smoke_uv_sync_failed")
-        return {**report, "status": "FAIL", "findings": findings}
+        return
     python = _venv_bin(venv, "python")
     probe = subprocess.run(
         [
@@ -131,6 +142,8 @@ def run_smoke(root: Path, tree: Path, work: Path) -> dict[str, Any]:
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     try:
         imports = json.loads(probe.stdout.strip().splitlines()[-1])
@@ -143,34 +156,55 @@ def run_smoke(root: Path, tree: Path, work: Path) -> dict[str, Any]:
         findings.append("smoke_import_outside_distribution")
     cli = _venv_bin(venv, "utteran")
     help_run = subprocess.run(
-        [str(cli), "--help"], cwd=work, env=env, capture_output=True, text=True
+        [str(cli), "--help"],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     report["cli_help_exit"] = help_run.returncode
     if help_run.returncode != 0:
         findings.append("smoke_cli_help_failed")
     devices = subprocess.run(
-        [str(cli), "devices", "--json"], cwd=work, env=env, capture_output=True, text=True
+        [str(cli), "devices", "--json"],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     report["cli_devices_exit"] = devices.returncode
     try:
-        report["cli_devices_json"] = isinstance(json.loads(devices.stdout), dict)
+        report["cli_devices_json"] = isinstance(json.loads(devices.stdout or ""), dict)
     except ValueError:
         report["cli_devices_json"] = False
     if devices.returncode != 0 or not report["cli_devices_json"]:
         findings.append("smoke_cli_devices_failed")
-    added = _tree_listing(tree) - before
-    own_logs = sorted(name for name in added if name.startswith("logs/"))
-    for name in own_logs:
-        (tree / name).unlink()
-    logs = tree / "logs"
-    if not had_logs and logs.is_dir():
-        for directory in sorted((p for p in logs.rglob("*") if p.is_dir()), reverse=True):
-            if not any(directory.iterdir()):
-                directory.rmdir()
-        if not any(logs.iterdir()):
-            logs.rmdir()
+
+
+def run_smoke(root: Path, tree: Path, work: Path) -> dict[str, Any]:
+    findings: list[str] = []
+    report: dict[str, Any] = {"schema": SCHEMA, "install": "uv sync --locked (base dependencies)"}
+    try:
+        packages = wheel_packages(root)
+    except PackageDeclarationError as exc:
+        return {**report, "status": "FAIL", "findings": [str(exc)]}
+    names = [package.removeprefix("src/") for package in packages]
+    report["declared_packages"] = names
+    for name in ("pyproject.toml", "uv.lock"):
+        if not (tree / name).is_file() or (tree / name).read_bytes() != (root / name).read_bytes():
+            findings.append(f"smoke_{name.replace('.', '_')}_differs")
+    before = _tree_listing(tree)
+    had_logs = (tree / "logs").exists()
+    try:
+        _exercise(tree, work, names, report, findings)
+    finally:
+        # Also after an unexpected error: the folder must be left as it was found.
+        report["own_log_files_removed"] = _remove_own_logs(tree, before, had_logs)
     report["tree_files"] = len(before)
-    report["own_log_files_removed"] = len(own_logs)
     if _tree_listing(tree) != before or any(p.name == "__pycache__" for p in tree.rglob("*")):
         findings.append("smoke_distribution_modified")
     report["status"] = "FAIL" if findings else "PASS"
