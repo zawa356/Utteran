@@ -423,8 +423,26 @@ def test_payload_values_accept_a_copyright_line_only_where_the_scanner_exempts_i
     assert verified.reasons[_mail("author")] == "mirror-proven"
     unverified = attribution.PayloadValues(mirror, frozenset(), scanner, notices_verified=False)
     assert _mail("author") not in unverified
-    assert unverified.reasons[_mail("author")] == "unattributed-in-file"
+    assert unverified.reasons[_mail("author")] == "unattributed-in-file:inside-match:license"
     (mirror / "notes.txt").write_bytes(line)  # same line, not a license file
     again = attribution.PayloadValues(mirror, frozenset(), scanner, notices_verified=True)
     assert _mail("author") not in again
     assert _mail("absent") not in again and again.reasons[_mail("absent")] == "not-in-mirror"
+
+
+def test_payload_values_accept_a_fragment_of_an_attributed_value_cut_by_a_chunk(
+    tmp_path: Path,
+) -> None:
+    """An LZMA2 chunk boundary can cut a literal: the raw match is then part of a longer
+    scanner match of the mirror file, explained only if that whole value is attributed."""
+    mirror = tmp_path / "mirror"
+    full = _mail("upstream.author")
+    (mirror / "_internal").mkdir(parents=True)
+    (mirror / "_internal" / "lib.dll").write_bytes(b"\x00credit " + full + b"\x00")
+    fragment = full[len(b"upstream.") :]  # what a match starting at the chunk data finds
+    scanner = _scanner()
+    attributed = attribution.PayloadValues(mirror, frozenset({full}), scanner)
+    assert fragment in attributed and attributed.reasons[fragment] == "mirror-proven"
+    unattributed = attribution.PayloadValues(mirror, frozenset(), scanner)
+    assert fragment not in unattributed
+    assert unattributed.reasons[fragment] == "unattributed-in-file:inside-match:other"

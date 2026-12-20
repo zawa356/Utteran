@@ -333,9 +333,11 @@ class PayloadValues:
     * the mirror scan found and attributed the same value (``attributed``); or
     * every mirror file holding it explains it on its own: inside the compressed data of a
       deflated ZIP member whose decoded bytes lack it (the scanner reads ZIP members, not
-      their compressed bytes), or as a match the scanner itself does not count as blocking
-      in that file's context (a copyright line of a license file, the pinned Rust notice;
-      ``THIRD_PARTY_LICENSES`` only when ``notices.py`` verified the folder).
+      their compressed bytes), or inside a scanner match of that file that is explained,
+      that is attributed by the mirror scan or (license files and the pinned Rust notice,
+      ``THIRD_PARTY_LICENSES`` only when ``notices.py`` verified the folder) not counted as
+      blocking in that file's context. The literal may be cut by an LZMA2 chunk boundary,
+      so it may be part of such a match.
 
     ``reasons`` keeps a fixed code per value (never the value) for the report.
     In memory only.
@@ -385,27 +387,51 @@ class PayloadValues:
                 ):
                     return "zip-member-other"
             elif not self._exempt_in_context(data, path.relative_to(self.base).as_posix(), needle):
-                return "unattributed-in-file"
+                return "unattributed-in-file:" + self._detail(
+                    data, path.relative_to(self.base).as_posix(), needle
+                )
         return "mirror-proven" if found else "not-in-mirror"
 
     def _exempt_in_context(self, data: bytes, rel: str, needle: bytes) -> bool:
+        """Every occurrence of ``needle`` in this mirror file lies inside one scanner match
+        that the file explains: a value the mirror scan attributed, or (license files and
+        the pinned notice only) a match the scanner does not count as blocking there. An
+        LZMA2 chunk boundary can cut a literal, so the needle may be part of such a match."""
         scanner = self.scanner
         if scanner is None:
             return False
+        license_file = scanner._is_license_name(rel) or scanner._is_pinned_notice(rel, data)
         if rel.split("/")[0] == "THIRD_PARTY_LICENSES" and not self.notices_verified:
-            return False
-        if not (scanner._is_license_name(rel) or scanner._is_pinned_notice(rel, data)):
-            return False
-        if needle in {_needle(v, w) for _d, v, w in blocking_matches(scanner, data, name=rel)}:
-            return False
-        views = [("content", data)] + [("utf16le", v) for v in scanner._utf16le_views(data)]
-        for view_name, view in views:
-            for pattern in scanner.SCAN.PATTERNS:
-                if pattern.blocking and any(
-                    _needle(m.group(0), view_name) == needle for m in pattern.regex.finditer(view)
-                ):
-                    return True
-        return False
+            license_file = False
+        blocking = {v for _d, v, w in blocking_matches(scanner, data, name=rel) if w == "content"}
+        spans: list[tuple[int, int]] = []
+        for pattern in scanner.SCAN.PATTERNS:
+            if not pattern.blocking:
+                continue
+            for match in pattern.regex.finditer(data):
+                value = match.group(0)
+                if value in self.attributed or (license_file and value not in blocking):
+                    spans.append((match.start(), match.end()))
+        offsets = occurrences(data, needle)
+        return bool(offsets) and all(
+            any(start <= o and o + len(needle) <= end for start, end in spans) for o in offsets
+        )
+
+    def _detail(self, data: bytes, rel: str, needle: bytes) -> str:
+        """Fixed sub-code: is the value inside any scanner match of the file, and is the file
+        a license file (no value, no name)."""
+        scanner = self.scanner
+        if scanner is None:
+            return "no-scanner"
+        inside = any(
+            match.start() <= o and o + len(needle) <= match.end()
+            for pattern in scanner.SCAN.PATTERNS
+            if pattern.blocking
+            for match in pattern.regex.finditer(data)
+            for o in occurrences(data, needle)
+        )
+        license_file = scanner._is_license_name(rel) or scanner._is_pinned_notice(rel, data)
+        return f"{'inside' if inside else 'outside'}-match:{'license' if license_file else 'other'}"
 
 
 def _deflated_ranges(data: bytes, needle: bytes) -> list[tuple[int, int]] | None:
