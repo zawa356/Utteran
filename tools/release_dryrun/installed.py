@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .source_packages import PackageDeclarationError, coverage_gaps, package_files, wheel_packages
 from .verify import installer_payload, sha256_file
 
 SCHEMA = "utteran.windows-package-installed.v1"
@@ -68,6 +69,27 @@ def check_installed(root: Path, install_dir: Path) -> dict[str, Any]:
     for name in UNINSTALLER:
         if name.casefold() not in actual:
             fail("installed_uninstaller_missing", name)
+    # #146 P0: independently of installer.iss, every file of every package pyproject.toml
+    # declares must be installed with the repository's bytes (setup.ps1 builds from them).
+    try:
+        packages = wheel_packages(root)
+    except PackageDeclarationError as exc:
+        fail(str(exc), "pyproject.toml")
+        packages = ()
+    sources = package_files(root, packages)
+    absent, gaps = coverage_gaps(sources, packages, set(installed))
+    for package in absent:
+        fail("installed_source_package_missing", package)
+    for name in gaps[:MAX_NAMES]:
+        fail("installed_source_file_missing", name)
+    differing = sorted(
+        name
+        for name, source in sources.items()
+        if name.casefold() in actual
+        and sha256_file(actual[name.casefold()][1]) != sha256_file(source)
+    )
+    for name in differing[:MAX_NAMES]:
+        fail("installed_source_file_mismatch", name)
     return {
         "schema": SCHEMA,
         "status": "FAIL" if findings else "PASS",
@@ -78,6 +100,8 @@ def check_installed(root: Path, install_dir: Path) -> dict[str, Any]:
         "missing": len(missing),
         "extra": len(extra),
         "content_mismatch": len(mismatched),
+        "source_packages": len(packages),
+        "source_package_files": len(sources),
         "findings": findings,
     }
 

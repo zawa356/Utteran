@@ -178,6 +178,33 @@ jobs:
             --summary $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Sprint 3 (#146 P0): a functional smoke from the real portable ZIP. It is extracted outside
+      # the checkout and installed with `uv sync --locked` (base dependencies, as setup.ps1 does for
+      # a profile, without torch/GPU/models) into a fresh venv; every package pyproject.toml declares
+      # must import from the extracted folder, and the core CLI and device probe must run. The
+      # negative control removes the three packages 0.2.0 RC 457e87a lacked and must fail.
+      - name: Functional smoke of the extracted portable ZIP (and its negative control)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "dryrun"
+          $zip = @(Get-ChildItem -LiteralPath dist\release -Filter "utteran-portable-*.zip")
+          if ($zip.Count -ne 1) { Write-Error "release-dryrun: portable_missing"; exit 1 }
+          $tree = Join-Path $env:RUNNER_TEMP "portable-smoke\utteran-portable"
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $tree
+          uv run --no-project python -I tools\release_dryrun\dist_smoke.py --root . --tree $tree `
+            --work (Join-Path $env:RUNNER_TEMP "portable-smoke\work") --label portable `
+            --report (Join-Path $out "smoke-portable.json")
+          if ($LASTEXITCODE -ne 0) { Write-Error "release-dryrun: portable_smoke_failed"; exit 1 }
+          $control = Join-Path $env:RUNNER_TEMP "portable-smoke\control"
+          Copy-Item -LiteralPath $tree -Destination $control -Recurse
+          foreach ($package in @("utteran_contracts", "utteran_settings", "utteran_control")) {
+            Remove-Item -LiteralPath (Join-Path $control "src\$package") -Recurse -Force
+          }
+          uv run --no-project python -I tools\release_dryrun\dist_smoke.py --root . --tree $control `
+            --work (Join-Path $env:RUNNER_TEMP "portable-smoke\control-work") --label negative-control `
+            --report (Join-Path $out "smoke-negative-control.json") --expect-fail
+          if ($LASTEXITCODE -ne 0) { Write-Error "release-dryrun: smoke_negative_control_not_caught"; exit 1 }
+
       # Sprint 3 (#105): Inno Setup's own engine (the installer just built with the pinned ISCC)
       # reads its whole final payload into a disposable folder of this runner; every installed
       # file is compared with its [Files] source by SHA-256. Then the silent uninstaller runs:
@@ -220,6 +247,11 @@ jobs:
           uv run --no-project python -m tools.release_dryrun.installed --root . --install-dir $dir `
             --report (Join-Path $out "installed-report.json") --summary $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { $failed += "installed_tree_mismatch" }
+          # #146 P0: the same functional smoke from the installed folder, before uninstalling.
+          uv run --no-project python -I tools\release_dryrun\dist_smoke.py --root . --tree $dir `
+            --work (Join-Path $env:RUNNER_TEMP "installed-smoke") --label installed `
+            --report (Join-Path $out "smoke-installed.json")
+          if ($LASTEXITCODE -ne 0) { $failed += "installed_smoke_failed" }
           $u = Start-Process -FilePath (Join-Path $dir "unins000.exe") -Wait -PassThru -ArgumentList @(
             "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
           # The uninstaller re-launches itself from a temporary copy; wait for its result.
@@ -253,5 +285,8 @@ jobs:
             ${{ runner.temp }}/dryrun/report.json
             ${{ runner.temp }}/dryrun/installed-report.json
             ${{ runner.temp }}/dryrun/install-uninstall.json
+            ${{ runner.temp }}/dryrun/smoke-portable.json
+            ${{ runner.temp }}/dryrun/smoke-negative-control.json
+            ${{ runner.temp }}/dryrun/smoke-installed.json
           retention-days: 7
           if-no-files-found: ignore

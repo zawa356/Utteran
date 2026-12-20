@@ -1,8 +1,9 @@
 ; utteran Windows installer (Phase 5d).
 ;
 ; Ships only the PyInstaller GUI shell plus enough source (pyproject.toml,
-; uv.lock, src/utteran, src/utteran_gui) for setup.ps1 to build a profile
-; venv on demand - never a pre-built profile venv or PyTorch. See
+; uv.lock and every package of pyproject's [tool.hatch.build.targets.wheel]
+; packages: build.ps1 refuses to compile when one is missing) for setup.ps1 to
+; build a profile venv on demand - never a pre-built profile venv or PyTorch. See
 ; docs/utteran_Phase5d_指示書.md and 要件定義.md 29章 for the reasoning.
 ;
 ; Built via build.ps1, which supplies /DMyAppVersion=<version> from
@@ -115,6 +116,9 @@ Source: "{#RepoRoot}\icon\utteran.ico"; DestDir: "{app}\icon"; Flags: ignorevers
 Source: "{#RepoRoot}\src\utteran\*"; DestDir: "{app}\src\utteran"; Flags: recursesubdirs ignoreversion; Excludes: "__pycache__,*.pyc"
 Source: "{#RepoRoot}\src\utteran_gui\*"; DestDir: "{app}\src\utteran_gui"; Flags: recursesubdirs ignoreversion; Excludes: "__pycache__,*.pyc"
 Source: "{#RepoRoot}\src\utteran_paths\*"; DestDir: "{app}\src\utteran_paths"; Flags: recursesubdirs ignoreversion; Excludes: "__pycache__,*.pyc"
+Source: "{#RepoRoot}\src\utteran_contracts\*"; DestDir: "{app}\src\utteran_contracts"; Flags: recursesubdirs ignoreversion; Excludes: "__pycache__,*.pyc"
+Source: "{#RepoRoot}\src\utteran_settings\*"; DestDir: "{app}\src\utteran_settings"; Flags: recursesubdirs ignoreversion; Excludes: "__pycache__,*.pyc"
+Source: "{#RepoRoot}\src\utteran_control\*"; DestDir: "{app}\src\utteran_control"; Flags: recursesubdirs ignoreversion; Excludes: "__pycache__,*.pyc"
 
 [Icons]
 Name: "{autoprograms}\utteran"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"

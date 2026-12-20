@@ -694,8 +694,6 @@ function Invoke-ProfileSetup {
         exit 1
     }
 
-    Write-ProfileManifest -TargetVenv $VenvPath -ProfileName $ProfileName -Extras $Extras
-
     if ($ProfileName -ne "gui") {
         Write-Step "Checking ffmpeg" -Stage "ffmpeg"
         if (-not (Install-Ffmpeg)) {
@@ -810,6 +808,11 @@ function Invoke-ProfileSetup {
             -ForegroundColor Red
         exit 1
     }
+
+    # #146 P2: the manifest is the record that this profile completed setup *and* its
+    # verification; the GUI reuses a profile only when it matches. Written last, so a run that
+    # failed (an import error, ffmpeg, the device probe) is never offered as "reuse" later.
+    Write-ProfileManifest -TargetVenv $VenvPath -ProfileName $ProfileName -Extras $Extras
 
     Write-Host "`nutteran setup completed successfully for profile '$ProfileName'." -ForegroundColor Green
     if ($ProfileName -eq "gui") {

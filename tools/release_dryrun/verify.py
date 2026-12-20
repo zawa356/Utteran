@@ -23,6 +23,12 @@ from pathlib import Path
 from typing import Any
 
 from .notices import check_notices
+from .source_packages import (
+    PackageDeclarationError,
+    coverage_gaps,
+    package_files,
+    wheel_packages,
+)
 
 REPORT_SCHEMA = "utteran.windows-package-dryrun.v1"
 
@@ -91,14 +97,13 @@ PORTABLE_COPIED_FILES = (
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
 )
-PORTABLE_COPIED_DIRS = ("icon", "src/utteran", "src/utteran_gui", "src/utteran_paths")
+# #146 P0: the source packages come from pyproject.toml's wheel declaration (source_packages),
+# never from a list kept here, so a package added there and forgotten by build.ps1 fails.
+PORTABLE_COPIED_DIRS = ("icon",)
 PORTABLE_REQUIRED = (
     GUI_EXE,
     *PORTABLE_COPIED_FILES,
     "README.md",
-    "src/utteran/__init__.py",
-    "src/utteran_gui/__init__.py",
-    "src/utteran_paths/__init__.py",
 )
 MAX_ZIP_UNCOMPRESSED = 2 * 1024**3
 
@@ -579,7 +584,9 @@ def check_portable_zip(
         if bad is not None:
             result.fail("zip_corrupt", subject)
             return summary
-        for name in PORTABLE_REQUIRED:
+        packages = _declared_packages(root, result)
+        required = (*PORTABLE_REQUIRED, *(f"{package}/__init__.py" for package in packages))
+        for name in required:
             if name not in entries:
                 result.fail("zip_missing_entry", f"{subject}:{name}")
         if not any(name.startswith(f"{CONTENTS_DIR}/") for name in entries):
@@ -601,7 +608,7 @@ def check_portable_zip(
             summary["sha256_matched"] = len(set(staging) & set(entries)) - sha_mismatches
         expected_sources: dict[str, Path] = {name: root / name for name in PORTABLE_COPIED_FILES}
         expected_sources["README.md"] = root / "packaging" / "README.portable.md"
-        for directory in PORTABLE_COPIED_DIRS:
+        for directory in (*PORTABLE_COPIED_DIRS, *packages):
             source = root / directory
             if not source.is_dir():
                 result.fail("missing_file", directory)
@@ -610,9 +617,12 @@ def check_portable_zip(
                 if "/__pycache__/" in f"/{rel}" or rel.endswith(".pyc"):
                     continue
                 expected_sources[f"{directory}/{rel}"] = local
+        absent, _missing = coverage_gaps(package_files(root, packages), packages, set(entries))
+        for package in absent:
+            result.fail("zip_source_package_missing", f"{subject}:{package}")
         for name, local in sorted(expected_sources.items()):
             if name not in entries:
-                if name not in PORTABLE_REQUIRED:
+                if name not in required and not any(name.startswith(f"{p}/") for p in absent):
                     result.fail("zip_missing_entry", f"{subject}:{name}")
                 continue
             if not local.is_file() or archive.read(entries[name]) != local.read_bytes():
@@ -679,6 +689,29 @@ def installer_payload(root: Path, text: str) -> tuple[dict[str, Path], list[tupl
     return payload, problems, rules
 
 
+def _declared_packages(root: Path, result: Result) -> tuple[str, ...]:
+    try:
+        return wheel_packages(root)
+    except PackageDeclarationError as exc:
+        result.fail(str(exc), "pyproject.toml")
+        return ()
+
+
+def check_package_payload(root: Path, payload: dict[str, Path], result: Result) -> int:
+    """#146 P0: [Files] carries every file of every declared package, from that very file."""
+    packages = _declared_packages(root, result)
+    expected = package_files(root, packages)
+    absent, missing = coverage_gaps(expected, packages, set(payload))
+    for package in absent:
+        result.fail("iss_source_package_missing", package)
+    for name in missing:
+        result.fail("iss_source_file_missing", name)
+    for name, source in expected.items():
+        if name in payload and payload[name].resolve() != source.resolve():
+            result.fail("iss_source_file_mismatch", name)
+    return len(packages)
+
+
 def check_installer_script(root: Path, version: str, result: Result) -> dict[str, Any]:
     script = root / "packaging" / "installer.iss"
     subject = "packaging/installer.iss"
@@ -706,9 +739,15 @@ def check_installer_script(root: Path, version: str, result: Result) -> dict[str
         result.fail(code, subject)
     if rules == 0:
         result.fail("iss_rule_mismatch", "[Files]")
+    source_packages = check_package_payload(root, payload, result)
     payload_files = len(payload)
     payload_bytes = sum(path.stat().st_size for path in payload.values())
-    return {"file_rules": rules, "payload_files": payload_files, "payload_bytes": payload_bytes}
+    return {
+        "file_rules": rules,
+        "payload_files": payload_files,
+        "payload_bytes": payload_bytes,
+        "source_packages": source_packages,
+    }
 
 
 def verify(

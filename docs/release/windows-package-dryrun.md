@@ -150,3 +150,20 @@ upload しません。upload するのは `report.json` と `privacy-report.json
 - 実 binary artifact の privacy gate（タスクI）と通知同梱（タスクD）との接続
 - 署名方針（現状は署名なし。`-SignCommand` の利用は別承認）
 - runner image の Inno Setup が更新されたときの `INNO_SETUP_ISCC_SHA256` 更新（停止時のログで版と署名者を確認してから更新）
+
+## 配布 payload の package と機能スモーク（0.2.0 スプリント3、#146 P0）
+
+RC `457e87a` は、ファイル単位の検査をすべて通ったまま、profile 用 source に `pyproject.toml` が宣言する 6 package のうち 3 つしか
+入っておらず、実機の Setup が import error で失敗しました。期待値を `installer.iss` や `build.ps1` と同じ一覧から作っていたためです。
+
+- **宣言を期待値にする**: `tools/release_dryrun/source_packages.py` が `[tool.hatch.build.targets.wheel] packages` を読みます。
+  `build.ps1` は portable に copy する package をここから取り、`installer.iss` が宣言の全 file を収録しなければ compile しません。
+  dry run は portable ZIP の member、`installer.iss` の payload、実 install 後の tree のそれぞれを、宣言 package の repository 上の全 file
+  （`__pycache__`・`*.pyc` を除く）と照合します（`zip_source_package_missing`、`iss_source_package_missing`、`installed_source_package_missing` 等）。
+- **機能スモーク**（`tools/release_dryrun/dist_smoke.py`、`smoke-portable.json`・`smoke-installed.json`）: 実 portable ZIP を checkout の外へ展開した
+  フォルダと、実 install 先のそれぞれで、`PYTHONPATH` 等を除いた環境の新規 venv に `uv sync --locked`（基本依存のみ）を行い、宣言 package が
+  配布物のフォルダから import できること、CLI と worker の入口 module、`utteran --help`、`utteran devices --json` が動くこと、配布物が
+  変わらないことを確認します。
+- **負の対照**（`smoke-negative-control.json`）: 展開した portable から旧 RC と同じ 3 package を消したものは import error で失敗しなければならず、
+  失敗しなければ job が失敗します（スモークが欠落を見つけられることを毎回確かめる）。
+- 範囲外: profile の extras（torch・ctranslate2・pyannote 等）、GPU、モデル取得、GUI の Setup。これらは実機受入で確認します。

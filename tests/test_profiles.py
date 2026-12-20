@@ -182,19 +182,24 @@ def test_setup_retries_uv_sync_and_fails_before_unrelated_guidance() -> None:
     assert "exit 1" in setup_script[fail_fast:ffmpeg]
 
 
-def test_setup_records_profile_dependency_manifest_after_successful_sync() -> None:
+def test_setup_records_profile_manifest_only_after_successful_verification() -> None:
+    """#146 P2: the manifest (what the GUI reuses) records a completed, verified setup."""
     setup_script = (Path(__file__).parents[1] / "setup.ps1").read_text(encoding="utf-8")
 
     writer = setup_script.index("function Write-ProfileManifest")
     sync_success = setup_script.index("if (-not $DependencySyncSucceeded)", writer)
+    verification = setup_script.index('Write-Step "Verifying profile', sync_success)
+    verify_failed = setup_script.index("if (-not $ProfileVerificationSucceeded)", verification)
     write_call = setup_script.index("Write-ProfileManifest -TargetVenv", sync_success)
-    verification = setup_script.index('Write-Step "Verifying profile', write_call)
+    completed = setup_script.index("setup completed successfully", write_call)
+    assert setup_script.count("Write-ProfileManifest -TargetVenv") == 1
+    assert "exit 1" in setup_script[verify_failed:write_call]
 
     assert 'Join-Path $ProjectRoot "uv.lock"' in setup_script[writer:sync_success]
     assert 'Join-Path $TargetVenv ".utteran-profile.json"' in setup_script[writer:sync_success]
     assert "lock_sha256" in setup_script[writer:sync_success]
     assert "venv_path" in setup_script[writer:sync_success]
-    assert sync_success < write_call < verification
+    assert sync_success < verification < verify_failed < write_call < completed
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Spawns Windows PowerShell")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -38,13 +39,36 @@ APP_LOG_BACKUPS = 5
 _STATUS: GuiLoggingStatus | None = None
 
 
+def _mask_home(message: str) -> str:
+    """#146 P2: replace the user's home folder (it names the account) with ``~``.
+
+    Only for records of third-party loggers (pywebview, uvicorn, ...), whose free text this
+    project does not control, e.g. a pywebview shutdown warning naming a file below the
+    profile. The rest of the message stays, so the diagnostic is kept.
+    """
+    try:
+        home = str(Path.home())
+    except (OSError, RuntimeError, KeyError):
+        return message
+    if len(home) < 3:
+        return message
+    variants = {home, home.replace("\\", "/"), home.replace("/", "\\")}
+    for variant in sorted(variants, key=len, reverse=True):
+        flags = re.IGNORECASE if os.name == "nt" else 0
+        message = re.sub(re.escape(variant), "~", message, flags=flags)
+    return message
+
+
 class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
+        message = record.getMessage()
+        if not (record.name == "utteran_gui" or record.name.startswith("utteran_gui.")):
+            message = _mask_home(message)
         payload: dict[str, object] = {
             "timestamp": datetime.now(UTC).isoformat(),
             "level": record.levelname.lower(),
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": message,
         }
         fields = getattr(record, "gui_fields", None)
         if isinstance(fields, dict):
