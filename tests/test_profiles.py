@@ -202,6 +202,27 @@ def test_setup_records_profile_manifest_only_after_successful_verification() -> 
     assert sync_success < verification < verify_failed < write_call < completed
 
 
+def test_setup_invalidates_the_profile_manifest_before_a_resetup() -> None:
+    """#146 final P2-4: a failed re-setup never leaves an earlier "reuse" record behind.
+
+    The old manifest of this profile is removed before the dependency sync (and the run
+    stops if that is impossible); a new one is written only after verification succeeded.
+    """
+    setup_script = (Path(__file__).parents[1] / "setup.ps1").read_text(encoding="utf-8")
+
+    remover = setup_script.index("function Remove-ProfileManifest")
+    body = setup_script[remover : setup_script.index("function Get-VenvRoot", remover)]
+    assert 'Join-Path $TargetVenv ".utteran-profile.json"' in body
+    assert "Remove-Item -LiteralPath $ManifestPath -Force -ErrorAction Stop" in body
+    assert "Recurse" not in body  # one file, never the venv
+    call = setup_script.index("Remove-ProfileManifest -TargetVenv $VenvPath")
+    sync = setup_script.index('-Stage "venv_sync"')
+    write_call = setup_script.index("Write-ProfileManifest -TargetVenv")
+    assert setup_script.count("Remove-ProfileManifest -TargetVenv") == 1
+    assert call < sync < write_call
+    assert "exit 1" in setup_script[call:sync]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Spawns Windows PowerShell")
 def test_setup_list_writes_valid_utf8_when_stdout_is_piped() -> None:
     """`setup.ps1`'s own Write-Host output must decode as UTF-8 when piped.

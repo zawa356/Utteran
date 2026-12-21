@@ -176,6 +176,26 @@ function Write-ProfileManifest {
     [IO.File]::WriteAllText($ManifestPath, "$Payload`n", $Utf8NoBom)
 }
 
+function Remove-ProfileManifest {
+    # #146 final P2-4: a (re)setup first invalidates this profile's own record of a completed
+    # setup, so a failure below never leaves an earlier, compatible manifest that the GUI would
+    # offer as "reuse". Only this one file of this one profile is removed; the venv, other
+    # profiles and every user file stay. Returns $false when the old record cannot be removed.
+    param([Parameter(Mandatory = $true)][string]$TargetVenv)
+    $ManifestPath = Join-Path $TargetVenv ".utteran-profile.json"
+    if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
+        return $true
+    }
+    try {
+        Remove-Item -LiteralPath $ManifestPath -Force -ErrorAction Stop
+        return $true
+    }
+    catch {
+        Write-Warning "The previous setup record of this profile could not be invalidated: $($_.Exception.Message)"
+        return $false
+    }
+}
+
 function Get-VenvRoot {
     if ($VenvDir) {
         return [IO.Path]::GetFullPath($VenvDir)
@@ -658,6 +678,12 @@ function Invoke-ProfileSetup {
 
     Write-Step "Checking uv" -Stage "uv_install"
     Install-Uv
+
+    if (-not (Remove-ProfileManifest -TargetVenv $VenvPath)) {
+        Write-Host "`nutteran setup (profile: $ProfileName) is incomplete. Resolve the warning above and rerun." `
+            -ForegroundColor Red
+        exit 1
+    }
 
     Write-Step "Syncing profile '$ProfileName'" -Stage "venv_sync"
     $DependencySyncSucceeded = $false
