@@ -29,6 +29,7 @@ from utteran.errors import (
     JobError,
     MemoryBudgetError,
     ModelNotFoundError,
+    OutputNotIgnoredError,
     VramExhaustedError,
 )
 from utteran.models.catalog import list_models
@@ -393,6 +394,8 @@ def error_code(error: Exception) -> WorkerErrorCode:
         return WorkerErrorCode.MODEL_MISSING
     if isinstance(error, DependencyError):
         return WorkerErrorCode.DEPENDENCY_MISSING
+    if isinstance(error, OutputNotIgnoredError):
+        return WorkerErrorCode.OUTPUT_GIT_UNIGNORED
     return WorkerErrorCode.CORE_FAILURE
 
 

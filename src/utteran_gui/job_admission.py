@@ -56,6 +56,7 @@ from utteran_control.job_repository import (
     JobControlStore,
 )
 from utteran_control.store import IdempotencyScope, canonical
+from utteran_gui import output_git
 from utteran_settings.errors import SettingsError
 from utteran_settings.inheritance import preview, safe_contract_issues
 from utteran_settings.repository import Repository
@@ -563,6 +564,29 @@ class JobAdmission:
             raise AdmissionError("admission_invalid", 422, issues)
         return identities
 
+    def _git_outputs(
+        self, session: EditingSession, settings: Sequence[ProcessingSettings], stamp: str
+    ) -> None:
+        """Refuse an output folder whose job files Git would see (fixed codes, no path).
+
+        Same question as core's export check, asked for the job folder this submission
+        would create; the export still re-checks, so this is an early notice, never a
+        replacement. Ignore files are only read.
+        """
+        issues: list[Issue] = []
+        for index, (file, item) in enumerate(zip(session.files, settings, strict=True)):
+            try:
+                folder = job_output_name(
+                    file.input_path, stamp, "job_" + "0" * 32, parent=file.output_dir
+                )
+            except ValueError:
+                continue  # output_path_too_long is reported by its own check
+            code = output_git.check(file.output_dir, folder, item.output.formats)
+            if code is not None:
+                issues.append(_issue(f"/files/{index}/output_dir", code))
+        if issues:
+            raise AdmissionError("admission_invalid", 422, issues)
+
     def _resolve_all(
         self, settings: Sequence[ProcessingSettings], policy: Policy
     ) -> list[ProviderResult]:
@@ -611,6 +635,12 @@ class JobAdmission:
         identities = self._inputs(editing)
         effective = [file.effective_settings for file in validated]
         assert all(item is not None for item in effective)
+        # #146 S3-07: the export's Git refusal, told before the job runs (export re-checks).
+        self._git_outputs(
+            editing,
+            effective,  # type: ignore[arg-type]
+            self.clock().astimezone().strftime("%Y%m%d-%H%M%S"),
+        )
         results = self._resolve_all(effective, policy)  # type: ignore[arg-type]
         issues: list[Issue] = []
         files: list[_File] = []
@@ -731,6 +761,7 @@ class JobAdmission:
                     stale.append(_issue(f"/files/{index}/output_dir", "output_path_too_long"))
             if stale:
                 raise AdmissionError("admission_invalid", 422, stale)
+            self._git_outputs(editing, [f.spec.settings for f in record.files], stamp)
             snapshots = [
                 JobSnapshot(
                     schema_version=1,

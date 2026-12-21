@@ -2321,7 +2321,8 @@
         "unsupported_setting",
         "model_missing",
         "dependency_missing",
-        "artifact_invalid"
+        "artifact_invalid",
+        "output_git_unignored"
       ],
       "title": "WorkerErrorCode",
       "type": "string"

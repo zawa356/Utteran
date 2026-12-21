@@ -52,6 +52,8 @@ class WorkerErrorCode(StrEnum):
     MODEL_MISSING = "model_missing"
     DEPENDENCY_MISSING = "dependency_missing"
     ARTIFACT_INVALID = "artifact_invalid"
+    # #146 S3-07: the output folder is in a Git checkout and .gitignore does not exclude it.
+    OUTPUT_GIT_UNIGNORED = "output_git_unignored"
 
 
 class IPCModel(BaseModel):

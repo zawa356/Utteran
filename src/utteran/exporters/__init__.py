@@ -6,7 +6,7 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
-from utteran.errors import ConfigurationError
+from utteran.errors import ConfigurationError, OutputNotIgnoredError
 from utteran.exporters.base import Exporter
 from utteran.types import ExportOptions, PipelineResult
 
@@ -83,11 +83,14 @@ def _ensure_git_ignored_output(output_dir: Path, extensions: Sequence[str]) -> N
             )
         except OSError as exc:
             raise ConfigurationError("Git repository内の出力先の安全性を確認できません。") from exc
-        if result.returncode != 0:
-            raise ConfigurationError(
+        if result.returncode == 1:
+            # Git answered "not ignored": a fixed cause the GUI explains (#146 S3-07).
+            raise OutputNotIgnoredError(
                 "Git repository内では、.gitignoreの対象であるoutput、"
                 "transcripts、またはutteran-output directoryを出力先に指定してください。"
             )
+        if result.returncode != 0:
+            raise ConfigurationError("Git repository内の出力先の安全性を確認できません。")
 
 
 def _available_stem(output_dir: Path, base_stem: str, exporters: list[Exporter]) -> str:

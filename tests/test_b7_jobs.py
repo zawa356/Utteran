@@ -986,6 +986,8 @@ class FakeRunner:
             )
         if self.mode == "artifact_invalid":
             raise WorkerClientError(WorkerErrorCode.ARTIFACT_INVALID)
+        if self.mode == "output_git_unignored":
+            raise WorkerClientError(WorkerErrorCode.OUTPUT_GIT_UNIGNORED)
         artifact = WorkerArtifact(path=str(self.env.output / "a.srt"), size=1, sha256="a" * 64)
         manifest = WorkerArtifact(path=str(self.env.tmp / "manifest.json"), size=1, sha256="b" * 64)
         return WorkerCompleted(
@@ -1171,6 +1173,8 @@ def test_waiting_cancel_is_immediate(env: Env) -> None:
     [
         ("crash", "worker_crash"),
         ("artifact_invalid", "artifact_invalid"),
+        # #146 S3-07: the export's Git refusal reaches the job as its own fixed code.
+        ("output_git_unignored", "output_git_unignored"),
         ("start_failed", "start_failed"),
         ("change_input", "input_changed"),
     ],

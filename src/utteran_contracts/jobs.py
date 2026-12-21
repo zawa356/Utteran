@@ -73,6 +73,7 @@ JobErrorCode = Literal[
     "model_missing",
     "dependency_missing",
     "artifact_invalid",
+    "output_git_unignored",
     # B7 dispatcher checks
     "input_changed",
     "result_mismatch",

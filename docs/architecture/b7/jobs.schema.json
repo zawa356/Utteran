@@ -769,6 +769,7 @@
             "model_missing",
             "dependency_missing",
             "artifact_invalid",
+            "output_git_unignored",
             "input_changed",
             "result_mismatch",
             "worker_plan_unsupported"

@@ -133,3 +133,15 @@ def test_cancel_at_safe_boundary(worker_request: WorkerRequest) -> None:
     token.cancel()
     with pytest.raises(CancelledError):
         execute(worker_request, token, lambda *a, **kw: None)
+
+
+def test_git_output_refusal_has_its_own_fixed_code() -> None:
+    """#146 S3-07: not a generic core_failure; still the configuration class in logs."""
+    from utteran.errors import ConfigurationError, OutputNotIgnoredError
+    from utteran.worker_runtime import error_code, failure_class
+    from utteran_contracts.worker import WorkerErrorCode
+
+    refused = OutputNotIgnoredError("fixed text")
+    assert error_code(refused) is WorkerErrorCode.OUTPUT_GIT_UNIGNORED
+    assert failure_class(refused) == "configuration"
+    assert error_code(ConfigurationError("other")) is WorkerErrorCode.CORE_FAILURE
