@@ -65,3 +65,65 @@ def test_third_party_log_records_do_not_keep_the_home_folder(
     assert str(home) not in other["message"] and "~" in other["message"]
     own = line("utteran_gui.stage", f"data root {home}")
     assert own["message"] == f"data root {home}"
+
+
+# #146 final P2 (privacy): every spelling of a (synthetic) Windows home is masked.
+_WIN_HOME = "C:" + "\\" + "Users" + "\\" + "acct" + "name"
+_WIN_SHORT = "C:" + "\\" + "Users" + "\\" + "ACCTNA~1"
+
+
+def test_home_variants_cover_slashes_doubled_backslashes_and_the_short_form() -> None:
+    variants = logging_runtime.home_variants(_WIN_HOME, _WIN_SHORT)
+    assert _WIN_HOME in variants
+    assert _WIN_HOME.replace("\\", "/") in variants
+    assert _WIN_HOME.replace("\\", "\\\\") in variants
+    assert _WIN_SHORT.replace("\\", "\\\\") in variants
+    assert variants == sorted(variants, key=len, reverse=True)
+    assert logging_runtime.home_variants("C:", None) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _WIN_HOME + "\\AppData\\Local\\Temp\\x\\a.log",
+        _WIN_HOME.replace("\\", "/") + "/AppData/a.log",
+        _WIN_HOME.replace("\\", "\\\\") + "\\\\AppData\\\\a.log",
+        _WIN_HOME.upper() + "\\AppData\\a.log",
+        _WIN_SHORT + "\\AppData\\Local\\Temp\\a.log",
+        "'" + _WIN_HOME + "'",
+    ],
+)
+def test_mask_path_removes_each_spelling_and_keeps_the_rest(text: str) -> None:
+    masked = logging_runtime.mask_path(
+        f"cannot delete: {text} (retry)", _WIN_HOME, _WIN_SHORT, ignore_case=True
+    )
+    assert "acct" + "name" not in masked.lower() and "ACCTNA~1" not in masked
+    assert masked.startswith("cannot delete: ") and masked.endswith(" (retry)")
+    assert "~" in masked
+
+
+def test_mask_path_masks_only_whole_components_and_keeps_case_on_posix() -> None:
+    other = _WIN_HOME + "x\\a.log"
+    assert logging_runtime.mask_path(other, _WIN_HOME, None, ignore_case=True) == other
+    upper = _WIN_HOME.upper() + "\\a.log"
+    assert logging_runtime.mask_path(upper, _WIN_HOME, None, ignore_case=False) == upper
+
+
+def test_pywebview_profile_warning_with_doubled_backslashes_is_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CUDA finding: pywebview logs ``str(OSError)``, which doubles each backslash."""
+    import logging
+
+    from utteran_gui.logging_runtime import _JsonFormatter
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: _WIN_HOME))
+    monkeypatch.setattr(logging_runtime, "_short_path", lambda _home: None)
+    target = _WIN_HOME + "\\AppData\\Local\\Temp\\utteran-webview-x\\EBWebView\\Default"
+    error = OSError(32, "in use", target + "\\favorites_diagnostic.log")
+    message = f"Failed to delete user data folder: {error}"
+    assert "\\\\" in message  # the doubled form of the report
+    record = logging.LogRecord("pywebview", logging.WARNING, __file__, 1, message, (), None)
+    line = json.loads(_JsonFormatter().format(record))
+    assert "acct" + "name" not in line["message"]
+    assert "favorites_diagnostic.log" in line["message"] and "in use" in line["message"]
