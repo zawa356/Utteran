@@ -42,12 +42,12 @@ _STATUS: GuiLoggingStatus | None = None
 def _short_path(path: str) -> str | None:
     """Windows 8.3 form of ``path`` (``C:\\Users\\ABCDEF~1``), or None. Temp folders below the
     home are often reported in this form when the account name is long or has spaces."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         return None
     try:
         import ctypes
 
-        get_short = ctypes.windll.kernel32.GetShortPathNameW  # type: ignore[attr-defined]
+        get_short = ctypes.windll.kernel32.GetShortPathNameW
         size = get_short(path, None, 0)
         if size <= 0:
             return None

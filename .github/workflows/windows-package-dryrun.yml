@@ -178,6 +178,28 @@ jobs:
             --summary $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # #146 final P2-5: whose build paths the native files of this build carry (this repository's
+      # CI checkout, another CI runner, or another upstream build machine), and that none names a
+      # person's home folder or a host. Counts and fixed codes only.
+      - name: Classify build paths in the native files of every form (value-free)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          $privacy = Join-Path $env:RUNNER_TEMP "privacy"
+          $forms = @(
+            "installer-staging=dist\staging\installer-gui",
+            "portable-staging=dist\staging\portable-gui",
+            "installer-pyinstaller=$(Join-Path $privacy 'pyi-installer')",
+            "portable-pyinstaller=$(Join-Path $privacy 'pyi-portable')",
+            "portable-zip=$((Get-ChildItem dist\release\*.zip | Select-Object -First 1).FullName)",
+            "installer-exe=$((Get-ChildItem dist\release\*.exe | Select-Object -First 1).FullName)"
+          )
+          $arguments = @()
+          foreach ($form in $forms) { $arguments += @("--form", $form) }
+          uv run --no-project python -I tools\release_dryrun\build_paths.py @arguments `
+            --own-root $env:GITHUB_WORKSPACE `
+            --report (Join-Path $env:RUNNER_TEMP "dryrun\build-paths.json") --summary $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # Sprint 3 (#146 P0): a functional smoke from the real portable ZIP. It is extracted outside
       # the checkout and installed with `uv sync --locked` (base dependencies, as setup.ps1 does for
       # a profile, without torch/GPU/models) into a fresh venv; every package pyproject.toml declares
@@ -282,6 +304,7 @@ jobs:
           name: windows-package-dryrun-report
           path: |
             ${{ runner.temp }}/dryrun/privacy-report.json
+            ${{ runner.temp }}/dryrun/build-paths.json
             ${{ runner.temp }}/dryrun/report.json
             ${{ runner.temp }}/dryrun/installed-report.json
             ${{ runner.temp }}/dryrun/install-uninstall.json

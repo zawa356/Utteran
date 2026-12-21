@@ -13,6 +13,8 @@ on:
       - "tools/release_inputs/**"
       - "tests/test_release_inputs.py"
       - "setup.ps1"
+      - "tools/release_dryrun/build_paths.py"
+      - "src/utteran_contracts/native_catalog.py"
   workflow_dispatch:
 
 permissions:
@@ -102,5 +104,34 @@ jobs:
         with:
           name: release-inputs-vulkan-headers
           path: ${{ runner.temp }}/release-inputs/vulkan-headers.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  native-assets:
+    # #146 final P2-5: the published native ZIPs that Setup downloads (pinned in
+    # src/utteran_contracts/native_catalog.py), digest-checked, then their native files'
+    # build paths classified by origin. Counts and fixed codes only; no binaries are kept.
+    name: Build paths in the pinned native ZIPs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Download, verify and classify
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/native-assets"
+          out="$RUNNER_TEMP/release-inputs"
+          mkdir -p "$work" "$out"
+          python3 -I tools/release_inputs/native_assets.py --root . --work "$work" \
+            --report "$out/native-build-paths.json" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload the report (no binaries)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-inputs-native-build-paths
+          path: ${{ runner.temp }}/release-inputs/native-build-paths.json
           retention-days: 7
           if-no-files-found: ignore
