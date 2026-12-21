@@ -546,9 +546,11 @@ def test_workflow_uploads_only_the_redacted_report() -> None:
     options = uploads[0]["with"]
     paths = str(options["path"]).splitlines()
     # Sprint 2: the value-free privacy gate report travels with the dry-run report.
-    # Sprint 3: plus the installed-tree comparison and the install/uninstall facts.
+    # Sprint 3: plus the installed-tree comparison and the install/uninstall facts; the final
+    # limited fix (#146 P2-5): plus the value-free build-path classification.
     assert [Path(p).name for p in paths] == [
         "privacy-report.json",
+        "build-paths.json",
         "report.json",
         "installed-report.json",
         "install-uninstall.json",
@@ -1096,3 +1098,24 @@ def test_workflow_runs_the_distribution_smoke_and_its_negative_control() -> None
     assert "--label portable" in text and "--label installed" in text
     assert "--expect-fail" in text and "smoke_negative_control_not_caught" in text
     assert text.index("--label installed") < text.index('"unins000.exe"')
+
+
+def test_workflow_classifies_build_paths_of_every_form_after_the_privacy_gate() -> None:
+    """#146 final P2-5: counts by origin for every form; blocking codes stop the job."""
+    steps = all_steps(load_workflow())
+    names = [str(s.get("name", "")) for s in steps]
+    gate = names.index("Privacy gate for every distributable form of this build (value-free)")
+    classify = names.index("Classify build paths in the native files of every form (value-free)")
+    assert gate < classify
+    run = str(steps[classify]["run"])
+    for form in (
+        "installer-staging",
+        "portable-staging",
+        "installer-pyinstaller",
+        "portable-pyinstaller",
+        "portable-zip",
+        "installer-exe",
+    ):
+        assert f'"{form}=' in run
+    assert "build_paths.py" in run and "--own-root $env:GITHUB_WORKSPACE" in run
+    assert "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }" in run
