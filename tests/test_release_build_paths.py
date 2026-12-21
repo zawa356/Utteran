@@ -76,28 +76,33 @@ def test_scan_counts_classes_in_files_and_archives_and_ignores_other_files(tmp_p
     assert result["files_with_paths"] == 3
     assert result["files_by_class"] == {"own_workspace": 2, "ci_runner": 0, "upstream_other": 1}
     assert result["blocking"] == {"user_home": 0, "unc_host": 0}
+    assert result["review"] == {"user_home": 0, "unc_host": 0}
 
 
-def test_cli_blocks_a_personal_home_and_keeps_values_out_of_report_and_summary(
+def test_cli_blocks_a_personal_home_in_this_build_and_counts_upstream_ones_for_review(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    personal = _w("C:", "Users", ACCOUNT, "src", "x.pdb")
-    _native(tmp_path / "a", "x.dll", personal)
-    _native(tmp_path / "b", "y.dll", _w("C:", "un", "src", "y.c"))
+    personal_root = _w("C:", "Users", ACCOUNT, "work").decode()
+    own_personal = _w("C:", "Users", ACCOUNT, "work", "src", "x.pdb")  # built in a home folder
+    upstream_personal = _w("C:", "Users", ACCOUNT, "proj", "y.pdb")  # an upstream's own build
+    _native(tmp_path / "a", "x.dll", own_personal)
+    _native(tmp_path / "b", "y.dll", upstream_personal, _w("C:", "un", "src", "y.c"))
     report = tmp_path / "out" / "report.json"
     summary = tmp_path / "summary.md"
     code = bp.main(
-        ["--form", f"bad={tmp_path / 'a'}", "--form", f"good={tmp_path / 'b'}",
-         "--report", str(report), "--summary", str(summary)]
+        ["--form", f"bad={tmp_path / 'a'}", "--form", f"upstream={tmp_path / 'b'}",
+         "--own-root", personal_root, "--report", str(report), "--summary", str(summary)]
     )  # fmt: skip
     assert code == 1
     data = json.loads(report.read_text(encoding="utf-8"))
     assert data["blocking_codes"] == ["user_home"] and data["passed"] is False
-    assert data["forms"]["good"]["blocking"]["user_home"] == 0
+    assert data["forms"]["bad"]["blocking"]["user_home"] == 1
+    assert data["forms"]["upstream"]["blocking"]["user_home"] == 0
+    assert data["forms"]["upstream"]["review"]["user_home"] == 1
     text = report.read_text(encoding="utf-8") + summary.read_text(encoding="utf-8")
     text += capsys.readouterr().out
     assert ACCOUNT not in text and "src" not in text and "un" + B not in text
-    assert bp.main(["--form", f"good={tmp_path / 'b'}"]) == 0
+    assert bp.main(["--form", f"upstream={tmp_path / 'b'}"]) == 0
     assert bp.main(["--form", f"missing={tmp_path / 'none'}"]) == 3
 
 

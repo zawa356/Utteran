@@ -40,8 +40,8 @@ _STATUS: GuiLoggingStatus | None = None
 
 
 def _short_path(path: str) -> str | None:
-    """Windows 8.3 form of ``path`` (``C:\\Users\\ABCDEF~1``), or None. Temp folders below the
-    home are often reported in this form when the account name is long or has spaces."""
+    """Windows 8.3 (short) form of ``path``, or None. Temp folders below the home are often
+    reported in this form when the account name is long or has spaces."""
     if sys.platform != "win32":
         return None
     try:

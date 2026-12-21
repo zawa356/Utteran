@@ -16,9 +16,12 @@ archives) the ASCII and UTF-16LE strings are searched for absolute paths:
   ``D:\\a\\<other>``, the Linux runner home, ``/__w``): an upstream project built on CI;
 * ``upstream_other``: any other build machine of an upstream project.
 
-Two fixed codes block: ``user_home`` (a ``Users``/``home`` folder of an account that is not a
-CI runner account or a Windows built-in folder) and ``unc_host`` (``\\\\host\\share``). Paths and
-values never leave this process: the report and summary hold counts and fixed codes only.
+Two fixed codes: ``user_home`` (a ``Users``/``home`` folder of an account that is not a CI
+runner account or a Windows built-in folder) and ``unc_host`` (``\\\\host\\share``). In a path of
+this build (``own_workspace``, ``ci_runner``) they block. In an upstream file they are counted
+under ``review``: that file ships unchanged from its project (e.g. a documentation example in a
+standard-library module), and the privacy gate must attribute each such hit to its upstream
+file, or it fails. Paths and values never leave this process: counts and fixed codes only.
 Exit 0 clean, 1 blocking, 3 unusable input.
 """
 
@@ -137,6 +140,7 @@ def scan(root: Path, own_markers: Iterable[str]) -> dict[str, Any]:
     by_class: Counter[str] = Counter()
     files_by_class: Counter[str] = Counter()
     blocking: Counter[str] = Counter()
+    review: Counter[str] = Counter()
     for _name, data in _members(root):
         files += 1
         paths = _paths(data)
@@ -148,7 +152,7 @@ def scan(root: Path, own_markers: Iterable[str]) -> dict[str, Any]:
             kind, codes = classify(path, markers)
             by_class[kind] += 1
             seen.add(kind)
-            blocking.update(codes)
+            (review if kind == "upstream_other" else blocking).update(codes)
         files_by_class.update(seen)
     return {
         "native_files": files,
@@ -156,6 +160,7 @@ def scan(root: Path, own_markers: Iterable[str]) -> dict[str, Any]:
         "paths_by_class": {kind: by_class.get(kind, 0) for kind in CLASSES},
         "files_by_class": {kind: files_by_class.get(kind, 0) for kind in CLASSES},
         "blocking": {code: blocking.get(code, 0) for code in BLOCKING},
+        "review": {code: review.get(code, 0) for code in BLOCKING},
     }
 
 
@@ -169,6 +174,7 @@ def summary_row(name: str, form: dict[str, Any]) -> str:
         counts["ci_runner"],
         counts["upstream_other"],
         sum(form["blocking"].values()),
+        sum(form["review"].values()),
     ]
     return "| " + " | ".join(str(cell) for cell in cells) + " |"
 
@@ -211,8 +217,8 @@ def main(argv: list[str] | None = None) -> int:
         lines = [
             "### Build paths in native files (value-free)",
             "",
-            "| form | native | with paths | own | CI | upstream | blocking |",
-            "|---|---|---|---|---|---|---|",
+            "| form | native | with paths | own | CI | upstream | blocking | upstream review |",
+            "|---|---|---|---|---|---|---|---|",
             *(summary_row(name, form) for name, form in forms.items()),
         ]
         with args.summary.open("a", encoding="utf-8") as handle:

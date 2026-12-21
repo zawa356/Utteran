@@ -174,7 +174,8 @@ RC `457e87a` は、ファイル単位の検査をすべて通ったまま、prof
 native file（`.exe`・`.dll`・`.pyd`・`.so`・`.pyc`、ZIP 内も）の ASCII・UTF-16 文字列から絶対パスを探し、出所別に数える:
 `own_workspace`（この repository の CI checkout `<drive>:\a\Utteran\Utteran`、`--own-root`、native-dist の build root `C:\un`）、
 `ci_runner`（他の GitHub runner の場所）、`upstream_other`（上流の build 機）。個人のホームフォルダ（`user_home`、runner の account と
-Windows の既定フォルダを除く）と UNC のホスト（`unc_host`）は blocking。値は出さず、`build-paths.json`（件数と固定コード）だけを残す。
+Windows の既定フォルダを除く）と UNC のホスト（`unc_host`）は、この build のパスでは blocking、上流の file では `review` として数える
+（上流の file は変更せずに同梱するもので、privacy gate が各 hit を上流の file に帰属させられなければ gate が FAIL する）。値は出さず、`build-paths.json`（件数と固定コード）だけを残す。
 pin 済みの native ZIP は `release-inputs.yml` の job `native-assets` が digest 照合後に同じ分類をする（2026-12-21 のローカル実行では
 4種 22 file、絶対パスのある 18 file はすべて `own_workspace`、blocking 0）。
 
