@@ -35,6 +35,12 @@ Khronos Vulkan-Headers の tag `vulkan-sdk-1.4.341.0`（commit `b5c8f996196ba4aa
 `tools/release_inputs/vulkan_headers.py` で file ごとに照合します（SHA-256、改行だけの差は別に記録）。tag の全 header が SDK に同一内容で
 あり、`VK_HEADER_VERSION` が一致すれば PASS。
 
+### native ZIP の build path（job `native-assets`、0.2.0 最終限定修正 #146 P2-5）
+
+`tools/release_inputs/native_assets.py` が `src/utteran_contracts/native_catalog.py` の pin（URL・サイズ・SHA-256）どおりに native ZIP 4種を
+取得し、一致しなければ `digest_mismatch` で止める。一致したものは `tools/release_dryrun/build_paths.py` で native file の build path を
+出所別に数える（値は出さない）。個人のホームフォルダ・UNC のホストは blocking。
+
 ## 結果（run 50581220124、commit `af84555`、2026-12-20）
 
 ### FFmpeg

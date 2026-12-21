@@ -167,3 +167,14 @@ RC `457e87a` は、ファイル単位の検査をすべて通ったまま、prof
 - **負の対照**（`smoke-negative-control.json`）: 展開した portable から旧 RC と同じ 3 package を消したものは import error で失敗しなければならず、
   失敗しなければ job が失敗します（スモークが欠落を見つけられることを毎回確かめる）。
 - 範囲外: profile の extras（torch・ctranslate2・pyannote 等）、GPU、モデル取得、GUI の Setup。これらは実機受入で確認します。
+
+## native file の build path（0.2.0 最終限定修正、#146 P2-5）
+
+`tools/release_dryrun/build_paths.py` が installer／portable の staging、両 exe の PyInstaller payload、portable ZIP、installer exe の
+native file（`.exe`・`.dll`・`.pyd`・`.so`・`.pyc`、ZIP 内も）の ASCII・UTF-16 文字列から絶対パスを探し、出所別に数える:
+`own_workspace`（この repository の CI checkout `<drive>:\a\Utteran\Utteran`、`--own-root`、native-dist の build root `C:\un`）、
+`ci_runner`（他の GitHub runner の場所）、`upstream_other`（上流の build 機）。個人のホームフォルダ（`user_home`、runner の account と
+Windows の既定フォルダを除く）と UNC のホスト（`unc_host`）は blocking。値は出さず、`build-paths.json`（件数と固定コード）だけを残す。
+pin 済みの native ZIP は `release-inputs.yml` の job `native-assets` が digest 照合後に同じ分類をする（2026-12-21 のローカル実行では
+4種 22 file、絶対パスのある 18 file はすべて `own_workspace`、blocking 0）。
+
