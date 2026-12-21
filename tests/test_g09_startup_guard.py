@@ -298,7 +298,15 @@ class FakeWebview:
         self.windows.append(window)
         return window
 
-    def start(self, _func: Any, window: SimpleNamespace, icon: Any = None) -> None:
+    def start(
+        self,
+        _func: Any,
+        window: SimpleNamespace,
+        icon: Any = None,
+        storage_path: str | None = None,
+    ) -> None:
+        # #146 final P2-1: on Windows the launcher hands over the window's own profile folder.
+        self.storage_path = storage_path
         self.started = True
         if self.scenario is not None:
             self.scenario(window)
