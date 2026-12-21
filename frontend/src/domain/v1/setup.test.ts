@@ -4,7 +4,7 @@ import type { MutationIntent } from "../../api/idempotency";
 import type { Diagnostics, Readiness, SetupApi, SetupDefaults, SetupOperation, SetupPlan, SetupReport } from "../../api/setup";
 import type { JsonObject, PolicyV1, PresetV1, V1ResourcesApi } from "../../api/v1Resources";
 import { defaultModelFor } from "./settingFields";
-import { DIARIZATION_REF, defaultSettings, goesHomeAfterDone, initialChoice, MAX_MODEL_REFS, maxChosenModels, NATIVE_MODELS, NATIVE_RECOMMENDED, nativeModel, planRequest, readinessKey, reportKey, scopeKey, SetupController, verifyRefusal, WORKER_MODELS } from "./setup";
+import { DIARIZATION_REF, defaultSettings, goesHomeAfterDone, initialChoice, MAX_MODEL_REFS, maxChosenModels, NATIVE_MODELS, NATIVE_RECOMMENDED, nativeModel, planRequest, readinessKey, verificationCandidate, verificationRecipe, reportKey, scopeKey, SetupController, verifyRefusal, WORKER_MODELS } from "./setup";
 
 const OP = "setup_" + "ab".repeat(16);
 const PLAN = "plan_" + "cd".repeat(16);
@@ -949,5 +949,44 @@ describe("#126 one chosen GPU on a host with several NVIDIA GPUs", () => {
     await controller.loadDiagnostics();
     expect(await controller.prepareVerification("cuda")).toBe(true);
     expect(api.intents.at(-1)!.body.cuda_device).toEqual({ ref: REF_B, name: "NVIDIA Synthetic B", memory_bytes: null });
+  });
+});
+
+describe("#146 S3-07 re-verification offers the selected profile's own route", () => {
+  const cand = (profileId: string, recipeId: string, device: string, verifiable = true) => ({
+    recipeId,
+    profileId,
+    modelId: "m",
+    device,
+    runnable: "blocked" as const,
+    issues: [],
+    workerIssues: [],
+    verifiable,
+  });
+  const fw = (formats: string[]) => ({ ...defaultSettings("small"), output: { ...(defaultSettings("small").output as JsonObject), formats } }) as JsonObject;
+  const native = (variant: "vulkan" | "openvino") => defaultSettings("base", { ...initialChoice("intel"), primary: "base", models: ["base"], variant });
+
+  it("mirrors the planner's recipe choice", () => {
+    expect(verificationRecipe("cuda", fw(["srt"]))).toBe("fw-cuda");
+    expect(verificationRecipe("cpu", fw(["srt"]))).toBe("fw-cpu");
+    expect(verificationRecipe("intel", fw(["srt"]))).toBeNull();
+    expect(verificationRecipe("intel", native("vulkan"))).toBe("wc-vulkan");
+    expect(verificationRecipe("intel", native("openvino"))).toBe("wc-ov");
+    expect(verificationRecipe("vulkan", native("openvino"))).toBeNull();
+  });
+
+  it("never offers a CPU candidate listed before the CUDA one (VTT/TXT added)", () => {
+    const settings = fw(["srt", "vtt", "txt"]);
+    const cpuFirst = [cand("cuda", "fw-cpu", "cpu"), cand("cuda", "fw-cuda", "cuda")];
+    expect(verificationCandidate(cpuFirst, settings)).toMatchObject({ recipeId: "fw-cuda", device: "cuda" });
+    // The CUDA route cannot be verified: nothing is offered (Setup instead), not the CPU one.
+    const cudaBlocked = [cand("cuda", "fw-cpu", "cpu"), cand("cuda", "fw-cuda", "cuda", false)];
+    expect(verificationCandidate(cudaBlocked, settings)).toBeNull();
+  });
+
+  it("offers the Vulkan route on Intel, not a CPU candidate", () => {
+    const list = [cand("intel", "fw-cpu", "cpu"), cand("intel", "wc-vulkan", "gpu")];
+    expect(verificationCandidate(list, native("vulkan"))).toMatchObject({ recipeId: "wc-vulkan", device: "gpu" });
+    expect(verificationCandidate(list, null)).toBeNull();
   });
 });

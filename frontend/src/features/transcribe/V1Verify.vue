@@ -7,7 +7,7 @@ import SetupFailureDetails from "../settings/SetupFailureDetails.vue";
 import { useCodeText, useV1 } from "../../composables/v1";
 import { useStore } from "../../composables/useStore";
 import { canonical } from "../../domain/v1/settings";
-import { isTerminal, scopeKey, verifyRefusal } from "../../domain/v1/setup";
+import { isTerminal, scopeKey, verificationCandidate, verifyRefusal } from "../../domain/v1/setup";
 import type { MessageKey } from "../../i18n";
 import { ja } from "../../i18n/ja";
 
@@ -32,7 +32,8 @@ const policy = computed(() => library.value.policy.item);
 const key = computed(() => (scope.value && policy.value ? scopeKey(scope.value, policy.value) : null));
 const readiness = computed(() => (key.value !== null && state.value.readiness.key === key.value ? state.value.readiness : null));
 const data = computed(() => (readiness.value?.phase === "done" ? readiness.value.data : null));
-const candidate = computed(() => data.value?.candidates.find((c) => c.verifiable) ?? null);
+// #146 S3-07: the candidate the planned smoke verifies (never a CPU one listed first).
+const candidate = computed(() => (data.value && scope.value ? verificationCandidate(data.value.candidates, scope.value) : null));
 const refusal = computed(() => (scope.value ? verifyRefusal(scope.value) : null));
 /** The setup controller is busy with this scope's verification (plan, start or operation). */
 const mine = computed(() => {

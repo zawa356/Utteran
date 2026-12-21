@@ -5,7 +5,7 @@ import type { ProfileKind } from "../../api/setup";
 import ErrorAlert from "../../components/ErrorAlert.vue";
 import { useCore } from "../../composables/core";
 import { useStore } from "../../composables/useStore";
-import { isTerminal, readinessKey, verifyRefusal } from "../../domain/v1/setup";
+import { isTerminal, readinessKey, verificationCandidate, verifyRefusal } from "../../domain/v1/setup";
 import { useSetupText } from "./useSetupText";
 
 /**
@@ -26,7 +26,10 @@ const readiness = computed(() =>
   state.value.readiness.key !== null && state.value.readiness.key === readinessKey(library.value.preset.item, library.value.policy.item) ? state.value.readiness.data : null,
 );
 const pending = computed(() => state.value.readiness.phase === "pending");
-const verifiable = computed(() => (readiness.value?.state === "not_ready" ? (readiness.value.candidates.find((c) => c.verifiable) ?? null) : null));
+// #146 S3-07: the candidate the planned smoke verifies for the selected profile and settings.
+const verifiable = computed(() =>
+  readiness.value?.state === "not_ready" ? verificationCandidate(readiness.value.candidates, library.value.preset.item?.settings ?? null) : null,
+);
 const verifyBlocked = computed(() => verifyRefusal(library.value.preset.item?.settings ?? null));
 const running = computed(() => state.value.operation !== null && !isTerminal(state.value.operation));
 /** #103 re-review P2-1: no re-verification until the server confirmed whether an operation exists. */
