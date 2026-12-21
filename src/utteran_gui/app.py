@@ -475,6 +475,13 @@ def _run_gui(mode: LaunchMode, started: float, session: _GuiSession) -> None:
         if thread is not None and thread.is_alive():
             thread.join(timeout=SERVER_JOIN_TIMEOUT[mode])
         server_socket.close()
+        # The window and the server have stopped: remove this window's WebView2 profile before
+        # the final shutdown stage (fixed codes only: the folder's path names the account).
+        if profile_dir is not None:
+            if webview_profile.remove(profile_dir):
+                log_stage("webview_profile_removed")
+            else:
+                log_stage("webview_profile_cleanup_incomplete", level=logging.WARNING)
         if thread is not None and thread.is_alive():
             log_stage("gui_shutdown_incomplete", level=logging.ERROR, reason="server_running")
         else:
@@ -491,12 +498,6 @@ def _run_gui(mode: LaunchMode, started: float, session: _GuiSession) -> None:
                 # active_attempt / ownership_lost / shutdown_failed: the v1 executor may
                 # still own work a legacy GUI cannot see, so keep the lock until exit.
                 log_stage("gui_shutdown_incomplete", level=logging.ERROR, reason="v1_runtime")
-        if profile_dir is not None:
-            # Fixed codes only: the folder's path names the account and is never logged.
-            if webview_profile.remove(profile_dir):
-                log_stage("webview_profile_removed")
-            else:
-                log_stage("webview_profile_cleanup_incomplete", level=logging.WARNING)
 
 
 if __name__ == "__main__":

@@ -134,4 +134,6 @@ def test_launcher_hands_the_profile_to_pywebview_and_removes_it_after_shutdown(
     assert order == ["start", "socket_closed", "removed"]
     names = [name for name, _ in stages]
     assert "webview_profile_cleanup_incomplete" in names
+    # The final shutdown stage stays last (the startup guard reads it as the end marker).
+    assert names[-1] in {"gui_shutdown_complete", "gui_shutdown_incomplete"}
     assert all(str(profile) not in repr(kw) for _, kw in stages)
