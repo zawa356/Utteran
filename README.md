@@ -167,6 +167,10 @@ installer／portable版はMicrosoft Visual C++ランタイムを同梱しませ�
 事前にMicrosoft公式の[Visual C++ 再頒布可能パッケージ（x64）](https://aka.ms/vs/17/release/vc_redist.x64.exe)を導入してください。
 whisper.cppのnative版も同じランタイムを使います。
 
+installer／portable版のexeは署名していません。Smart App Controlが有効な環境や、WDAC（App Control for
+Business）等で未署名アプリを禁止している環境では起動できない可能性があり、0.2.0ではこれらの環境に
+対応していません。
+
 アンインストールは「アプリと機能」から行えます。アプリ本体、プロファイル環境（`.venvs`）、
 ダウンロード済みモデル、OpenVINO／デバイスキャッシュ、native build、ffmpegは再構築可能なため
 常に削除されます。ジョブ履歴と文字起こし結果、GUI／CLI設定、メモリ較正データ、ログ／診断／

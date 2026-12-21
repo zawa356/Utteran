@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -38,13 +39,79 @@ APP_LOG_BACKUPS = 5
 _STATUS: GuiLoggingStatus | None = None
 
 
+def _short_path(path: str) -> str | None:
+    """Windows 8.3 (short) form of ``path``, or None. Temp folders below the home are often
+    reported in this form when the account name is long or has spaces."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        get_short = ctypes.windll.kernel32.GetShortPathNameW
+        size = get_short(path, None, 0)
+        if size <= 0:
+            return None
+        buffer = ctypes.create_unicode_buffer(size)
+        if get_short(path, buffer, size) <= 0:
+            return None
+        return buffer.value or None
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def home_variants(home: str, short: str | None = None) -> list[str]:
+    """Every spelling of the home folder that free text can carry, longest first: the native
+    form, forward slashes, single and doubled backslashes (``repr``/``str`` of an ``OSError``
+    doubles them) and the same for the 8.3 short form. Values shorter than 3 characters are
+    not masked (they would match ordinary text)."""
+    variants: set[str] = set()
+    for base in (home, short):
+        if not base or len(base) < 3:
+            continue
+        slash = base.replace("\\", "/")
+        back = base.replace("/", "\\")
+        variants.update({base, slash, back, back.replace("\\", "\\\\")})
+    return sorted(variants, key=len, reverse=True)
+
+
+def mask_path(message: str, home: str, short: str | None, *, ignore_case: bool) -> str:
+    """Replace every spelling of ``home`` (see :func:`home_variants`) with ``~``; pure."""
+    flags = re.IGNORECASE if ignore_case else 0
+    for variant in home_variants(home, short):
+        # Only a whole path component: the home of "x" never masks the start of "xavier".
+        message = re.sub(re.escape(variant) + r"(?![\w.\-~$])", "~", message, flags=flags)
+    return message
+
+
+def mask_home(message: str) -> str:
+    """#146 P2: replace the user's home folder (it names the account) with ``~``.
+
+    Used for records of third-party loggers (pywebview, uvicorn, ...), whose free text this
+    project does not control, e.g. pywebview's warning that it could not delete its
+    temporary WebView2 profile, which names a file below the home with doubled backslashes.
+    The rest of the message stays, so the diagnostic is kept. Case-insensitive on Windows.
+    """
+    try:
+        home = str(Path.home())
+    except (OSError, RuntimeError, KeyError):
+        return message
+    return mask_path(message, home, _short_path(home), ignore_case=os.name == "nt")
+
+
+# Kept for callers and tests written against the first #146 fix.
+_mask_home = mask_home
+
+
 class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
+        message = record.getMessage()
+        if not (record.name == "utteran_gui" or record.name.startswith("utteran_gui.")):
+            message = mask_home(message)
         payload: dict[str, object] = {
             "timestamp": datetime.now(UTC).isoformat(),
             "level": record.levelname.lower(),
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": message,
         }
         fields = getattr(record, "gui_fields", None)
         if isinstance(fields, dict):

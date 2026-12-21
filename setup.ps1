@@ -48,8 +48,18 @@ $EnvPath = Join-Path $ProjectRoot ".env"
 $EnvExample = Join-Path $ProjectRoot ".env.example"
 $LegacyDefaultEnvironment = Join-Path $ProjectRoot ".venv"
 $LegacyWindowsEnvironment = Join-Path $ProjectRoot ".venv-windows"
-$FfmpegUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
-$FfmpegChecksumUrl = "$FfmpegUrl.sha256"
+# 0.2.0 sprint 3 (#125): one fixed gyan.dev "release essentials" build (the Windows build
+# that ffmpeg.org links), never bundled. The URL is gyan.dev's own GitHub mirror, which keeps
+# every version; its bytes equal www.gyan.dev/ffmpeg/builds/packages/ for the same version.
+# Every value below was read from the real archive by the release-inputs workflow
+# (docs/release/release-inputs.md); change them only together and only through that check.
+$FfmpegVersion = "9.1"
+$FfmpegUrl = "https://github.com/GyanD/codexffmpeg/releases/download/$FfmpegVersion/ffmpeg-$FfmpegVersion-essentials_build.zip"
+$FfmpegArchiveSha256 = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"
+$FfmpegArchiveSize = 119467219
+$FfmpegExeSha256 = "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07"
+$FfmpegLicenseSha256 = "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+$FfmpegReadmeSha256 = "693a04eb542211fceb84169b073578311c0fed751d716ff90806e0818c71e780"
 $UvReleaseApiUrl = "https://api.github.com/repos/astral-sh/uv/releases/latest"
 $UvAssetName = "uv-x86_64-pc-windows-msvc.zip"
 
@@ -164,6 +174,26 @@ function Write-ProfileManifest {
     } | ConvertTo-Json -Compress
     $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [IO.File]::WriteAllText($ManifestPath, "$Payload`n", $Utf8NoBom)
+}
+
+function Remove-ProfileManifest {
+    # #146 final P2-4: a (re)setup first invalidates this profile's own record of a completed
+    # setup, so a failure below never leaves an earlier, compatible manifest that the GUI would
+    # offer as "reuse". Only this one file of this one profile is removed; the venv, other
+    # profiles and every user file stay. Returns $false when the old record cannot be removed.
+    param([Parameter(Mandatory = $true)][string]$TargetVenv)
+    $ManifestPath = Join-Path $TargetVenv ".utteran-profile.json"
+    if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
+        return $true
+    }
+    try {
+        Remove-Item -LiteralPath $ManifestPath -Force -ErrorAction Stop
+        return $true
+    }
+    catch {
+        Write-Warning "The previous setup record of this profile could not be invalidated: $($_.Exception.Message)"
+        return $false
+    }
 }
 
 function Get-VenvRoot {
@@ -337,74 +367,127 @@ function Show-LegacyEnvironmentNotice {
     Write-Host "上記フォルダは手動で削除できます: Remove-Item -Recurse -Force <パス>"
 }
 
+function Get-FfmpegFileSha256([string]$Path) {
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Get-ManagedFfmpegNotices {
+    @(
+        @{ Source = "LICENSE"; Target = "ffmpeg-LICENSE.txt"; Sha256 = $FfmpegLicenseSha256 },
+        @{ Source = "README.txt"; Target = "ffmpeg-README.txt"; Sha256 = $FfmpegReadmeSha256 })
+}
+
+function Remove-ManagedFfmpegNotices {
+    # The notices describe only the pinned build; never leave them next to another exe.
+    foreach ($Notice in (Get-ManagedFfmpegNotices)) {
+        $Target = Join-Path $BinDir $Notice.Target
+        if (Test-Path -LiteralPath $Target -PathType Leaf) {
+            Remove-Item -LiteralPath $Target -Force
+        }
+    }
+}
+
+function Get-ManagedFfmpegState {
+    # absent | current (pinned exe and both notices) | incomplete (pinned exe, notice missing
+    # or altered) | foreign (another ffmpeg.exe, e.g. placed by the user for offline use)
+    if (-not (Test-Path -LiteralPath $BundledFfmpeg -PathType Leaf)) { return "absent" }
+    if ((Get-FfmpegFileSha256 $BundledFfmpeg) -ne $FfmpegExeSha256) { return "foreign" }
+    foreach ($Notice in (Get-ManagedFfmpegNotices)) {
+        $Target = Join-Path $BinDir $Notice.Target
+        if (-not (Test-Path -LiteralPath $Target -PathType Leaf) -or
+            (Get-FfmpegFileSha256 $Target) -ne $Notice.Sha256) {
+            return "incomplete"
+        }
+    }
+    return "current"
+}
+
 function Install-Ffmpeg {
+    <#
+    Returns $true when ffmpeg is usable (or skipped), $false on a failed fetch. A failed or
+    mismatching download places nothing and leaves no notice behind; the caller stops setup.
+    #>
     if ($SkipFfmpeg) {
         Write-Host "ffmpeg setup skipped by -SkipFfmpeg."
-        return
+        return $true
     }
     $PathFfmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
     if ($null -ne $PathFfmpeg) {
         Write-Host "ffmpeg already available: $($PathFfmpeg.Source)"
-        return
+        return $true
     }
-    if (Test-Path -LiteralPath $BundledFfmpeg -PathType Leaf) {
-        Write-Host "utteran-managed ffmpeg already available: $BundledFfmpeg"
-        return
+    $State = Get-ManagedFfmpegState
+    if ($State -eq "current") {
+        Write-Host "utteran-managed ffmpeg $FfmpegVersion already available (verified): $BundledFfmpeg"
+        return $true
+    }
+    if ($State -eq "foreign") {
+        Remove-ManagedFfmpegNotices
+        Write-Host "Using the ffmpeg.exe already placed at $BundledFfmpeg (not the build utteran verifies)."
+        Write-Host "To switch to the verified build ($FfmpegVersion), delete that file and rerun setup."
+        return $true
     }
 
-    Write-Host "Downloading the release essentials build linked by ffmpeg.org:"
+    Write-Host "Downloading ffmpeg $FfmpegVersion (gyan.dev release essentials build, linked by ffmpeg.org):"
     Write-Host "  $FfmpegUrl"
     Write-Host "This gyan.dev static build is GPLv3. FFmpeg license information:"
     Write-Host "  https://ffmpeg.org/legal.html"
 
     $TempRoot = Join-Path ([IO.Path]::GetTempPath()) ("utteran-setup-" + [Guid]::NewGuid())
     $Archive = Join-Path $TempRoot "ffmpeg.zip"
-    $ChecksumFile = Join-Path $TempRoot "ffmpeg.zip.sha256"
     $Expanded = Join-Path $TempRoot "expanded"
+    $Placed = New-Object System.Collections.Generic.List[string]
     New-Item -ItemType Directory -Path $Expanded -Force | Out-Null
     try {
         Invoke-WebRequest -Uri $FfmpegUrl -OutFile $Archive -UseBasicParsing
-        Invoke-WebRequest -Uri $FfmpegChecksumUrl -OutFile $ChecksumFile -UseBasicParsing
-        $ExpectedHash = ((Get-Content -LiteralPath $ChecksumFile -Raw).Trim() -split "\s+")[0]
-        $ActualHash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash
-        if ($ActualHash -ne $ExpectedHash) {
-            throw "ffmpeg archive SHA-256 verification failed."
+        # Size and SHA-256 are pinned here, not read from the download source.
+        $ActualSize = (Get-Item -LiteralPath $Archive).Length
+        $ActualHash = Get-FfmpegFileSha256 $Archive
+        if ($ActualSize -ne $FfmpegArchiveSize -or $ActualHash -ne $FfmpegArchiveSha256) {
+            throw "ffmpeg archive does not match the pinned size/SHA-256 (nothing was extracted)."
         }
         Expand-Archive -LiteralPath $Archive -DestinationPath $Expanded -Force
-        $FfmpegSource = Get-ChildItem -LiteralPath $Expanded -Filter "ffmpeg.exe" -Recurse |
-            Select-Object -First 1
-        if ($null -eq $FfmpegSource) {
-            throw "Downloaded archive did not contain ffmpeg.exe."
+        $PackageRoot = Join-Path $Expanded "ffmpeg-$FfmpegVersion-essentials_build"
+        $Sources = @{
+            "ffmpeg.exe"  = Join-Path $PackageRoot "bin\ffmpeg.exe"
+            "ffprobe.exe" = Join-Path $PackageRoot "bin\ffprobe.exe"
+        }
+        foreach ($Notice in (Get-ManagedFfmpegNotices)) {
+            $Sources[$Notice.Target] = Join-Path $PackageRoot $Notice.Source
+        }
+        foreach ($Name in $Sources.Keys) {
+            if (-not (Test-Path -LiteralPath $Sources[$Name] -PathType Leaf)) {
+                throw "Downloaded archive lacks $Name."
+            }
+        }
+        if ((Get-FfmpegFileSha256 $Sources["ffmpeg.exe"]) -ne $FfmpegExeSha256) {
+            throw "Extracted ffmpeg.exe does not match the pinned SHA-256."
         }
         New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
-        Copy-Item -LiteralPath $FfmpegSource.FullName -Destination $BundledFfmpeg -Force
-        $FfprobeSource = Get-ChildItem -LiteralPath $Expanded -Filter "ffprobe.exe" -Recurse |
-            Select-Object -First 1
-        if ($null -ne $FfprobeSource) {
-            Copy-Item -LiteralPath $FfprobeSource.FullName `
-                -Destination (Join-Path $BinDir "ffprobe.exe") -Force
+        Remove-ManagedFfmpegNotices
+        # #125: the build's own license (GPLv3) and README (version and build configuration)
+        # are placed with the binaries; ffmpeg.exe goes last, so a usable exe always has them.
+        foreach ($Name in @("ffmpeg-LICENSE.txt", "ffmpeg-README.txt", "ffprobe.exe", "ffmpeg.exe")) {
+            $Target = Join-Path $BinDir $Name
+            $Placed.Add($Target)
+            Copy-Item -LiteralPath $Sources[$Name] -Destination $Target -Force
         }
-        # #125 sprint 1: keep the build's own license (GPLv3) and README (version and
-        # build configuration) next to the binaries so the user can see what was fetched.
-        $FfmpegPackageRoot = $FfmpegSource.Directory.Parent
-        foreach ($Notice in @(
-                @{ Source = "LICENSE"; Target = "ffmpeg-LICENSE.txt" },
-                @{ Source = "README.txt"; Target = "ffmpeg-README.txt" })) {
-            $NoticeSource = Join-Path $FfmpegPackageRoot.FullName $Notice.Source
-            if (Test-Path -LiteralPath $NoticeSource -PathType Leaf) {
-                Copy-Item -LiteralPath $NoticeSource `
-                    -Destination (Join-Path $BinDir $Notice.Target) -Force
-            }
-            else {
-                Write-Warning "ffmpeg archive has no $($Notice.Source); see https://www.gyan.dev/ffmpeg/builds/"
-            }
-        }
-        Write-Host "Installed ffmpeg: $BundledFfmpeg" -ForegroundColor Green
+        Write-Host "Installed ffmpeg ${FfmpegVersion}: $BundledFfmpeg" -ForegroundColor Green
         Write-Host "  license and build information: $(Join-Path $BinDir 'ffmpeg-LICENSE.txt'), $(Join-Path $BinDir 'ffmpeg-README.txt')"
+        return $true
     }
     catch {
+        foreach ($Target in $Placed) {
+            if (Test-Path -LiteralPath $Target -PathType Leaf) {
+                Remove-Item -LiteralPath $Target -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if (-not (Test-Path -LiteralPath $BundledFfmpeg -PathType Leaf)) {
+            Remove-ManagedFfmpegNotices
+        }
         Write-Warning "ffmpeg download/setup failed: $($_.Exception.Message)"
-        Write-Host "Offline/manual setup: place ffmpeg.exe at $BundledFfmpeg or add it to PATH."
+        Write-Host "Offline/manual setup: place ffmpeg.exe at $BundledFfmpeg or add it to PATH, then rerun setup."
+        return $false
     }
     finally {
         if (Test-Path -LiteralPath $TempRoot) {
@@ -433,7 +516,7 @@ function Install-Uv {
     <#
     Mirrors Install-Ffmpeg's "download, verify SHA-256, then extract" shape:
     astral-sh/uv publishes a per-asset <name>.sha256 sidecar on every GitHub
-    release (same "<hash> *<filename>" format ffmpeg's gyan.dev build uses),
+    release ("<hash> *<filename>" format),
     so this applies the same standard to uv instead of piping the official
     install script (irm .../install.ps1 | iex) straight into a shell unseen.
     Does nothing if uv is already on PATH.
@@ -448,7 +531,7 @@ function Install-Uv {
     Write-Host "This will download uv (~15 MB) from astral-sh/uv's official GitHub releases:"
     Write-Host "  $UvReleaseApiUrl"
     Write-Host "The archive is verified against its published SHA-256 checksum before anything"
-    Write-Host "is extracted or run, the same way this script already verifies ffmpeg."
+    Write-Host "is extracted or run."
     if (-not $Yes) {
         $Answer = Read-Host "Download and install uv for the current user now? [y/N]"
         if ($Answer.Trim().ToLowerInvariant() -notin @("y", "yes")) {
@@ -596,6 +679,12 @@ function Invoke-ProfileSetup {
     Write-Step "Checking uv" -Stage "uv_install"
     Install-Uv
 
+    if (-not (Remove-ProfileManifest -TargetVenv $VenvPath)) {
+        Write-Host "`nutteran setup (profile: $ProfileName) is incomplete. Resolve the warning above and rerun." `
+            -ForegroundColor Red
+        exit 1
+    }
+
     Write-Step "Syncing profile '$ProfileName'" -Stage "venv_sync"
     $DependencySyncSucceeded = $false
     $script:UvCommand = Get-Command uv -ErrorAction SilentlyContinue
@@ -631,11 +720,13 @@ function Invoke-ProfileSetup {
         exit 1
     }
 
-    Write-ProfileManifest -TargetVenv $VenvPath -ProfileName $ProfileName -Extras $Extras
-
     if ($ProfileName -ne "gui") {
         Write-Step "Checking ffmpeg" -Stage "ffmpeg"
-        Install-Ffmpeg
+        if (-not (Install-Ffmpeg)) {
+            Write-Host "`nutteran setup (profile: $ProfileName) is incomplete. Resolve the ffmpeg error above and rerun." `
+                -ForegroundColor Red
+            exit 1
+        }
 
         Write-Step "Preparing .env without exposing a token" -Stage "env_setup"
         Show-EnvHelper
@@ -743,6 +834,11 @@ function Invoke-ProfileSetup {
             -ForegroundColor Red
         exit 1
     }
+
+    # #146 P2: the manifest is the record that this profile completed setup *and* its
+    # verification; the GUI reuses a profile only when it matches. Written last, so a run that
+    # failed (an import error, ffmpeg, the device probe) is never offered as "reuse" later.
+    Write-ProfileManifest -TargetVenv $VenvPath -ProfileName $ProfileName -Extras $Extras
 
     Write-Host "`nutteran setup completed successfully for profile '$ProfileName'." -ForegroundColor Green
     if ($ProfileName -eq "gui") {

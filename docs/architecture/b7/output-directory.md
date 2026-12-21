@@ -59,6 +59,8 @@ stemを8文字まで縮めても収まらない出力先は、**投入時に422*
 | B3 `explicit_config` | `output_stem`があるとき、`output_dir`の名前がそのstemと完全一致しなければ`invalid_context`。共有ディレクトリへ名前指定で書く要求は成立しない |
 | core `export_all(stem=...)` | 明示stemのときだけ、その名前で書く（自分のディレクトリ内の自分の途中成果物は置き換える）。stem無し（CLI・旧GUI・旧snapshot）は従来どおり連番で**上書きしない** |
 | GUI `verify_result` | 完了時、成果物がそのディレクトリ直下にあり、stemが一致することを確認。違えば`artifact_invalid`で失敗 |
+| GUI 受付（解決・投入）| 0.2.0 #146: 出力先がGit管理下なら、作成するjobフォルダ内の各形式のファイルが`.gitignore`で除外されるかをcoreと同じ`git check-ignore`で確認。除外されなければ`output_dir_git_unignored`、確認できなければ`output_dir_git_unverified`で422（早期通知。`.gitignore`は読むだけで変更しない） |
+| core export | 最終検査として同じ確認を再実行し、除外されなければ`output_git_unignored`で失敗（文字起こしファイルは作らない） |
 
 ユーザーの出力先に元からあるファイル（例: 旧命名の`a.srt`）は対象にならない（試験で内容不変を確認）。
 

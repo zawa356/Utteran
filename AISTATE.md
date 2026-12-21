@@ -1,5 +1,12 @@
 # AI 作業状態
 
+## 0.2.0 公開準備スプリント3（2026-12-20 JST、版0.2.0据置）
+
+- [正式指示](https://github.com/zawa356/Utteran/issues/105#issuecomment-7880417961)。#145 `addcb54` に積む Draft #146。FFmpeg 9.1 固定版（`setup.ps1`、失敗時 exit 1）、`release-inputs.yml`（FFmpeg 実物と `Install-Ffmpeg` 6場面、Vulkan header byte照合）、dry run に installer の実 install／照合／uninstall を追加。案内（README英・portable README）。[記録](docs/release/release-inputs.md)
+- 2026-12-20 CUDA 実機で RC `457e87a` が FAIL（P0: profile 用 source に `utteran_contracts`/`utteran_settings`/`utteran_control` が無い）。修正: `build.ps1`/`installer.iss` を `pyproject.toml` の宣言どおりに、検査も宣言基準に、実配布物の機能スモーク（`dist_smoke.py`）と負の対照を dry run に追加。P2: manifest は検証成功後、`app.log` の第三者 logger でホームを `~`。
+- 2026-12-21 Intel・CUDA・Windows VM 実機受入（RC `3c60d91`）は代表経路 PASS、S3-07 は P2（出力先拒否の原因案内）。最終限定修正（[指示](https://github.com/zawa356/Utteran/pull/146#issuecomment-7898879451)）: ログのホーム表記と WebView2 一時プロファイル、Git 管理下の出力先の早期拒否と固定コード `output_git_unignored`、VTT/TXT 後の再検証案内を選択経路に、再 Setup 前の manifest 無効化、native file の build path 分類（`build_paths.py`）。影響範囲の再受入は [R3 手順](docs/release/0.2.0-field-reacceptance-r3.md)。
+- 実機受入（#105 B: S3-01〜S3-07）は修正後の固定HEADでやり直し（旧HEADの build は流用しない）。Intel/CUDA 実機の Claude Code 向け手順は [docs/release/0.2.0-field-acceptance.md](docs/release/0.2.0-field-acceptance.md)。main merge・Ready・タグ・Release はオーナーの別承認待ち。
+
 ## H7 whisper.cpp ネイティブバイナリ配布（2026-12-17 JST、開発版0.1.81）
 
 - [正式指示](https://github.com/zawa356/Utteran/issues/8#issuecomment-7798428998)。基点 #130 `384cb5e`（stacked Draft #132）、#115 `c9ff4e4` を統合。S1：専用 workflow `native-dist.yml`（windows-2022、cpu/vulkan/openvino/openvino_vulkan、`native build --distribution` = compile-only・AVX2基準、pack→verify→PE import検査→clean PATH起動、CPUは短尺合成推論、開発用Artifacts）。S2：`utteran native install`（固定カタログ→取得→検証→原子的配置、`NativeBuilder` manifestへ記録）、Setup計画の `native_prebuilt`。[手順](docs/native配布資産手順.md)

@@ -10,7 +10,7 @@ Windows runner で再現し、生成物を検査する**開発用**の仕組み�
 
 | ファイル | 役割 |
 |---|---|
-| `.github/workflows/windows-package-dryrun.yml` | windows-2022 の1 job。frontend 監査とビルド、固定 Rust、`build.ps1`、検査 |
+| `.github/workflows/windows-package-dryrun.yml` | windows-2022 の1 job。frontend 監査とビルド、固定 Rust、`build.ps1`、検査、installer の実 install／照合／uninstall（スプリント3） |
 | `tools/release_dryrun/` | 生成物の検査（stdlib のみ）。値を含まない JSON report と固定 finding code を出す |
 | `tests/test_release_dryrun.py` | 合成データによる検査の回帰テストと workflow の静的検証 |
 
@@ -57,7 +57,13 @@ Windows runner で再現し、生成物を検査する**開発用**の仕組み�
 - **installer.iss 収録規則**: `GuiDistDir` が `dist/staging/installer-gui`、`OutputDir`、`OutputBaseFilename`、`ArchitecturesAllowed`、`VersionInfoVersion`、`[Run]` がないこと、`[Files]` の各 Source が存在すること。収録予定のファイル数とサイズを記録
 - **source／toolchain**: 期待 commit と HEAD の一致、作業ツリーが clean、Python 3.11／3.12、PyInstaller・Rust・Node の版
 
-installer の中身の展開（固定の安全な extractor による読み取り）は未実施です。
+installer の中身の展開（固定の安全な extractor による読み取り）は使いません。代わりに 0.2.0 スプリント3 から、
+build した installer を runner の使い捨てフォルダへ Inno Setup 自身のエンジンで無人 install し（`/VERYSILENT`）、
+installed tree の全ファイルを `installer.iss` [Files] の source と SHA-256 で照合します（`tools/release_dryrun/installed.py`、
+`installed-report.json`）。Inno が書く `unins000.exe`／`unins000.dat` 以外の過不足・内容差は失敗です。続けて、
+スタートメニューのショートカットが引数なしで `utteran-gui.exe` を指すこと、無人 uninstall でアプリのフォルダ・アンインストール登録・
+ショートカットが消え、事前に置いた利用者データの marker と共有の `uv.exe` が残り、管理 ffmpeg が消えることを確認します
+（`install-uninstall.json`）。runner 上の確認であり、実機での install／起動の代わりではありません。
 
 ### 0.2.0 スプリント2 で追加した検査
 
@@ -144,3 +150,32 @@ upload しません。upload するのは `report.json` と `privacy-report.json
 - 実 binary artifact の privacy gate（タスクI）と通知同梱（タスクD）との接続
 - 署名方針（現状は署名なし。`-SignCommand` の利用は別承認）
 - runner image の Inno Setup が更新されたときの `INNO_SETUP_ISCC_SHA256` 更新（停止時のログで版と署名者を確認してから更新）
+
+## 配布 payload の package と機能スモーク（0.2.0 スプリント3、#146 P0）
+
+RC `457e87a` は、ファイル単位の検査をすべて通ったまま、profile 用 source に `pyproject.toml` が宣言する 6 package のうち 3 つしか
+入っておらず、実機の Setup が import error で失敗しました。期待値を `installer.iss` や `build.ps1` と同じ一覧から作っていたためです。
+
+- **宣言を期待値にする**: `tools/release_dryrun/source_packages.py` が `[tool.hatch.build.targets.wheel] packages` を読みます。
+  `build.ps1` は portable に copy する package をここから取り、`installer.iss` が宣言の全 file を収録しなければ compile しません。
+  dry run は portable ZIP の member、`installer.iss` の payload、実 install 後の tree のそれぞれを、宣言 package の repository 上の全 file
+  （`__pycache__`・`*.pyc` を除く）と照合します（`zip_source_package_missing`、`iss_source_package_missing`、`installed_source_package_missing` 等）。
+- **機能スモーク**（`tools/release_dryrun/dist_smoke.py`、`smoke-portable.json`・`smoke-installed.json`）: 実 portable ZIP を checkout の外へ展開した
+  フォルダと、実 install 先のそれぞれで、`PYTHONPATH` 等を除いた環境の新規 venv に `uv sync --locked`（基本依存のみ）を行い、宣言 package が
+  配布物のフォルダから import できること、CLI と worker の入口 module、`utteran --help`、`utteran devices --json` が動くこと、配布物が
+  変わらないことを確認します。
+- **負の対照**（`smoke-negative-control.json`）: 展開した portable から旧 RC と同じ 3 package を消したものは import error で失敗しなければならず、
+  失敗しなければ job が失敗します（スモークが欠落を見つけられることを毎回確かめる）。
+- 範囲外: profile の extras（torch・ctranslate2・pyannote 等）、GPU、モデル取得、GUI の Setup。これらは実機受入で確認します。
+
+## native file の build path（0.2.0 最終限定修正、#146 P2-5）
+
+`tools/release_dryrun/build_paths.py` が installer／portable の staging、両 exe の PyInstaller payload、portable ZIP、installer exe の
+native file（`.exe`・`.dll`・`.pyd`・`.so`・`.pyc`、ZIP 内も）の ASCII・UTF-16 文字列から絶対パスを探し、出所別に数える:
+`own_workspace`（この repository の CI checkout `<drive>:\a\Utteran\Utteran`、`--own-root`、native-dist の build root `C:\un`）、
+`ci_runner`（他の GitHub runner の場所）、`upstream_other`（上流の build 機）。個人のホームフォルダ（`user_home`、runner の account と
+Windows の既定フォルダを除く）と UNC のホスト（`unc_host`）は、この build のパスでは blocking、上流の file では `review` として数える
+（上流の file は変更せずに同梱するもので、privacy gate が各 hit を上流の file に帰属させられなければ gate が FAIL する）。値は出さず、`build-paths.json`（件数と固定コード）だけを残す。
+pin 済みの native ZIP は `release-inputs.yml` の job `native-assets` が digest 照合後に同じ分類をする（2026-12-21 のローカル実行では
+4種 22 file、絶対パスのある 18 file はすべて `own_workspace`、blocking 0）。
+

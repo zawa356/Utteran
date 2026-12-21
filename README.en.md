@@ -149,6 +149,20 @@ and models consume several GB after setup, moving the extracted folder can requi
 venv, and USB storage can be slow. It uses the same executable as the installer build and does not
 bypass Smart App Control.
 
+Prerequisites for the installer and the portable ZIP:
+
+- The Microsoft Visual C++ runtime is not included (its redistribution terms could not be
+  confirmed). Install Microsoft's official
+  [Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) first; the
+  whisper.cpp native builds use the same runtime.
+- The GUI uses the Microsoft Edge WebView2 runtime, built into Windows 11. On Windows 10, install
+  the [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if no window appears.
+- The executables are unsigned, so SmartScreen may warn. Environments with Smart App Control or
+  a WDAC (App Control for Business) policy that blocks unsigned apps may refuse to start them;
+  0.2.0 does not support those environments.
+- Setup downloads FFmpeg (a fixed gyan.dev build, GPLv3), uv, the selected profile's runtime and
+  the model; none of them is bundled.
+
 ## Windows quick start
 
 ```powershell

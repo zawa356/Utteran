@@ -202,6 +202,38 @@ export function verifyRefusal(settings: JsonObject | null): string | null {
   return null;
 }
 
+/**
+ * #146 S3-07: the B4 recipe the setup planner verifies for this profile and these settings
+ * (mirror of setup_planner._verification): faster-whisper on cpu/cuda, whisper.cpp by its
+ * variant on intel/vulkan. null = the planner refuses to verify this combination.
+ */
+export function verificationRecipe(profile: string, settings: JsonObject): string | null {
+  const asr = settings.asr as JsonObject | undefined;
+  if (!asr) return null;
+  if (asr.backend === "whisper-cpp") {
+    if (profile !== "intel" && profile !== "vulkan") return null;
+    const variant = String((asr.whisper_cpp as JsonObject | null | undefined)?.variant ?? "vulkan");
+    if (profile === "vulkan" && variant !== "vulkan") return null;
+    return ({ vulkan: "wc-vulkan", openvino: "wc-ov", openvino_vulkan: "wc-ov-vk" } as Record<string, string>)[variant] ?? null;
+  }
+  if (asr.backend === "faster-whisper") return ({ cpu: "fw-cpu", cuda: "fw-cuda" } as Record<string, string>)[profile] ?? null;
+  return null;
+}
+
+/**
+ * #146 S3-07: the candidate a re-verification is offered for — the one the planned smoke will
+ * actually verify for the selected profile, backend and device. A merely verifiable candidate of
+ * another device (e.g. CPU inside the CUDA profile, listed first) is never offered in its place:
+ * without a match nothing is offered and the person is sent to Setup.
+ */
+export function verificationCandidate<T extends { profileId: string; recipeId: string; verifiable: boolean }>(
+  candidates: readonly T[],
+  settings: JsonObject | null,
+): T | null {
+  if (!settings) return null;
+  return candidates.find((c) => c.verifiable && c.recipeId === verificationRecipe(c.profileId, settings)) ?? null;
+}
+
 export function planRequest(choice: SetupChoice, settings: JsonObject, applyDefaults = false): JsonObject {
   const asr = settings.asr as JsonObject;
   const refs = [choice.primary, ...choice.models.filter((m) => m !== choice.primary)].map((m) => `${asr.backend}:${m}`);

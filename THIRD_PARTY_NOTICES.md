@@ -50,7 +50,7 @@ gated条件をdownload前に確認してください。利用条件への同意�
 | Vulkan Loader / headers / SDK components | 主にApache-2.0 | 利用者が別途導入します。driverはvendor固有条件です。 |
 | shaderc / `glslc` | Apache-2.0 | Vulkan native build時にVulkan SDKから利用します。同梱しません。 |
 | FFmpeg | LGPL-2.1-or-later / GPL-2.0-or-later | ビルド構成により異なります。utteran には同梱しません。 |
-| gyan.dev FFmpeg release essentials build | GPLv3 | `setup.ps1` がユーザー領域へ取得する Windows build です。archive内の`LICENSE`と`README.txt`（版・build構成）を`ffmpeg-LICENSE.txt`／`ffmpeg-README.txt`として`ffmpeg.exe`の隣に残します。 |
+| gyan.dev FFmpeg release essentials build 9.1 | GPLv3 | `setup.ps1` がユーザー領域へ取得する Windows build です（固定版9.1。URL・archiveのSHA-256とサイズ・`ffmpeg.exe`と通知のSHA-256を`setup.ps1`に固定し、一致しなければ何も置かずにセットアップを失敗させます）。archive内の`LICENSE`（GPLv3）と`README.txt`（版・build構成・対応source commit）を`ffmpeg-LICENSE.txt`／`ffmpeg-README.txt`として`ffmpeg.exe`の隣に置きます。対応するsourceはREADMEが示すFFmpegのcommit（9.1は`74e4393595`）です。 |
 
 ## 配布物ごとの同梱ライセンス
 

@@ -176,6 +176,33 @@ test("FR-04 (P1/P2-1) several files with different settings: only the scope with
   await expect(app.getByTestId("v1-batch-accepted")).toBeVisible();
 });
 
+test("FR-06 (#146 S3-07) VTT/TXT added: the re-verification is for the selected CUDA route, then the job runs", async ({ app, backend }) => {
+  await firstSetup(app);
+  await app.getByTestId("mode-expert").click();
+  await addInput(app, `${backend.root}/in/meeting.wav`);
+  await inspectorCategory(app, "common", "output");
+  await app.getByTestId("v1-output-path").locator("input").fill(`${backend.root}/out`);
+  await app.getByTestId("tx-list-select-all").click();
+  await inspectorCategory(app, "selection", "output");
+  await app.getByTestId("format-vtt").click();
+  await app.getByTestId("format-txt").click();
+  await app.getByTestId("v1-batch-start").click();
+  // The output formats are part of the verified settings: a new verification is needed,
+  // offered for the CUDA profile of the selected policy, never a CPU smoke in its place.
+  await expect(app.getByTestId("v1-verify-needed")).toBeVisible();
+  await expect(app.getByTestId("v1-verify-needed")).toContainText("cuda");
+  await expect(app.getByTestId("v1-verify-needed")).not.toContainText("cpu");
+  await snap(app, "verify-after-formats");
+  await app.getByTestId("v1-verify-plan").click();
+  await app.getByTestId("v1-verify-start").click();
+  await resumeIfPaused(app, "v1-verify-queue-resume");
+  await expect(app.getByTestId("v1-verify-ready")).toBeVisible({ timeout: 20_000 });
+  await app.getByTestId("v1-batch-start").click();
+  await expect(app.getByTestId("v1-batch-accepted").or(app.getByTestId("v1-batch-review"))).toBeVisible();
+  if (await app.getByTestId("v1-batch-review").isVisible()) await app.getByTestId("v1-batch-submit").click();
+  await expect(app.getByTestId("v1-batch-accepted")).toBeVisible();
+});
+
 test("FR-05 (P2-3) an engine whose settings are inherited from the common layer is not offered per file", async ({ app, backend }) => {
   await firstSetup(app);
   await app.getByTestId("mode-expert").click();

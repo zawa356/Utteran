@@ -211,6 +211,17 @@ foreach ($Name in $ForbiddenDirNames) {
     }
 }
 
+# #146 P0: setup.ps1 builds every profile venv from the shipped pyproject.toml, so each package it
+# declares ([tool.hatch.build.targets.wheel] packages) must ship as source. That declaration is the
+# list; the installer script must carry every file of it before it is compiled.
+Write-BuildStep "Checking the source packages of the setup payload (pyproject.toml)"
+$SourcePackages = @(& $PythonExe (Join-Path $RepoRoot "tools\release_dryrun\source_packages.py") `
+    --root $RepoRoot --installer-iss (Join-Path $PackagingDir "installer.iss"))
+if ($LASTEXITCODE -ne 0 -or $SourcePackages.Count -eq 0) {
+    throw "installer.iss does not carry every source package declared in pyproject.toml (exit $LASTEXITCODE)"
+}
+Write-Host "Source packages: $($SourcePackages -join ', ')"
+
 Write-BuildStep "Compiling installer with Inno Setup"
 $IsccArgs = [System.Collections.Generic.List[string]]::new()
 $IsccArgs.Add("/DMyAppVersion=$Version")
@@ -266,7 +277,7 @@ foreach ($RelativePath in $PortableFiles) {
 }
 Copy-Item -LiteralPath (Join-Path $PackagingDir "README.portable.md") `
     -Destination (Join-Path $PortableDistDir "README.md")
-foreach ($Directory in @("icon", "src\utteran", "src\utteran_gui", "src\utteran_paths")) {
+foreach ($Directory in @("icon") + @($SourcePackages | ForEach-Object { $_.Replace("/", "\") })) {
     $Destination = Join-Path $PortableDistDir $Directory
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     Copy-Item -Path (Join-Path $RepoRoot "$Directory\*") -Destination $Destination -Recurse -Force

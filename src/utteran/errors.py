@@ -36,6 +36,14 @@ class ModelAgreementError(ConfigurationError):
     """Raised when gated model terms have not been accepted."""
 
 
+class OutputNotIgnoredError(ConfigurationError):
+    """The output folder is inside a Git checkout and ``.gitignore`` does not exclude it.
+
+    #146 S3-07: a fixed class so the worker reports a fixed cause code
+    (``output_git_unignored``) instead of a generic core failure. Never carries the path.
+    """
+
+
 class DependencyError(UtteranError):
     """A required executable or Python backend is unavailable."""
 

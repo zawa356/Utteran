@@ -176,7 +176,9 @@ profile_incompatible/module_missing、通信系はhandshake_timeout/protocol_mis
 schema_mismatch/malformed_message/oversized_message/invalid_sequence/id_mismatch/
 unexpected_eof/io_timeout/worker_crash、処理系はvalidation_timeout/process_timeout/
 cancelled/core_failure/invalid_context/unsupported_setting/model_missing/dependency_missing/
-artifact_invalid。メッセージはcodeだけで、元例外やValidationErrorのinputを返さない。
+artifact_invalid/output_git_unignored（0.2.0 #146: 出力先がGit管理下で`.gitignore`の除外対象外のため
+coreのexport検査が拒否した。GUIは出力先の変更を案内する）。メッセージはcodeだけで、元例外や
+ValidationErrorのinputを返さない。
 CLIへの自動fallback・要求の自動再投入はしない。
 
 ```console

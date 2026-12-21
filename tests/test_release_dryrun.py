@@ -25,6 +25,19 @@ WORKFLOW = REPO / ".github" / "workflows" / "windows-package-dryrun.yml"
 VERSION = "0.1.81"
 COMMIT = "9cfd27d6bb589dae779e1d82948b137a03c91e15"
 X64 = 0x8664
+PACKAGES = (
+    "utteran",
+    "utteran_gui",
+    "utteran_paths",
+    "utteran_contracts",
+    "utteran_settings",
+    "utteran_control",
+)
+PYPROJECT = (
+    f'[project]\nname = "utteran"\nversion = "{VERSION}"\n\n'
+    "[tool.hatch.build.targets.wheel]\n"
+    f"packages = {[f'src/{package}' for package in PACKAGES]!r}\n".replace("'", '"')
+)
 X86 = 0x14C
 
 
@@ -86,7 +99,7 @@ def zip_tree(source: Path, target: Path, extra: dict[str, bytes] | None = None) 
 @pytest.fixture
 def build(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
     root = tmp_path / "checkout"
-    write(root / "pyproject.toml", f'[project]\nname = "utteran"\nversion = "{VERSION}"\n')
+    write(root / "pyproject.toml", PYPROJECT)
     write(
         root / "uv.lock", 'version = 1\n\n[[package]]\nname = "pyinstaller"\nversion = "6.22.2"\n'
     )
@@ -106,6 +119,9 @@ def build(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
     write(root / "src" / "utteran_gui" / "__init__.py", "")
     write(root / "src" / "utteran_gui" / "web-next" / "index.html", "<html>next</html>")
     write(root / "src" / "utteran_paths" / "__init__.py", "")
+    for package in ("utteran_contracts", "utteran_settings", "utteran_control"):
+        write(root / "src" / package / "__init__.py", "")
+        write(root / "src" / package / "core.py", f"NAME = {package!r}\n")
     write(root / "src" / "utteran" / "__pycache__" / "asr.cpython-312.pyc", b"\0")
 
     gui_bundle(root / "dist" / "staging" / "installer-gui")
@@ -122,7 +138,7 @@ def build(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
     ):
         shutil.copyfile(root / name, write(portable / name, ""))
     shutil.copyfile(root / "packaging" / "README.portable.md", write(portable / "README.md", ""))
-    for directory in ("icon", "src/utteran", "src/utteran_gui", "src/utteran_paths"):
+    for directory in ("icon", *(f"src/{package}" for package in PACKAGES)):
         shutil.copytree(
             root / directory,
             portable / directory,
@@ -530,7 +546,18 @@ def test_workflow_uploads_only_the_redacted_report() -> None:
     options = uploads[0]["with"]
     paths = str(options["path"]).splitlines()
     # Sprint 2: the value-free privacy gate report travels with the dry-run report.
-    assert [Path(p).name for p in paths] == ["privacy-report.json", "report.json"]
+    # Sprint 3: plus the installed-tree comparison and the install/uninstall facts; the final
+    # limited fix (#146 P2-5): plus the value-free build-path classification.
+    assert [Path(p).name for p in paths] == [
+        "privacy-report.json",
+        "build-paths.json",
+        "report.json",
+        "installed-report.json",
+        "install-uninstall.json",
+        "smoke-portable.json",
+        "smoke-negative-control.json",
+        "smoke-installed.json",
+    ]
     assert not re.search(r"\.(exe|zip|log)\b|dist|staging|pyi-", str(options["path"]))
     assert int(options["retention-days"]) <= 7
 
@@ -744,3 +771,351 @@ def test_path_match_running_into_marshal_bytes_is_explained_by_its_constant(
     assert attribution._values_in(source, [value], scanner, "absolute-user-path")
     other = ("C:" + "\\" + "Users" + "\\" + "Somebody").encode() + b"\x29"
     assert not attribution._values_in(source, [other], scanner, "absolute-user-path")
+
+
+def _install(root: Path, target: Path) -> None:
+    """What Inno Setup's engine writes: every [Files] source under its name, plus unins000.*."""
+    from release_dryrun.verify import installer_payload
+
+    text = (root / "packaging" / "installer.iss").read_text(encoding="utf-8-sig")
+    payload, problems, _rules = installer_payload(root, text)
+    assert not problems
+    for name, source in payload.items():
+        write(target / name, source.read_bytes())
+    write(target / "unins000.exe", make_pe())
+    write(target / "unins000.dat", b"uninstall log")
+
+
+def test_installed_tree_matches_installer_script_sources(
+    build: tuple[Path, dict], tmp_path: Path
+) -> None:
+    """Sprint 3: the installer's own installation is compared file by file with [Files]."""
+    from release_dryrun.installed import check_installed
+    from release_dryrun.installed import main as installed_main
+
+    root, _facts = build
+    target = tmp_path / "installed"
+    _install(root, target)
+    report = check_installed(root, target)
+    assert report["status"] == "PASS", report["findings"]
+    assert report["installed_files"] == report["payload_files"] + 2
+    assert report["identical"] == report["payload_files"] > 0
+    assert str(tmp_path) not in json.dumps(report)
+
+    out = tmp_path / "out" / "installed.json"
+    assert (
+        installed_main(["--root", str(root), "--install-dir", str(target), "--report", str(out)])
+        == 0
+    )
+    assert json.loads(out.read_text(encoding="utf-8"))["status"] == "PASS"
+
+
+def test_installed_tree_differences_fail(build: tuple[Path, dict], tmp_path: Path) -> None:
+    from release_dryrun.installed import check_installed
+
+    root, _facts = build
+    target = tmp_path / "installed"
+    _install(root, target)
+    (target / "LICENSE").unlink()
+    write(target / "setup.ps1", "tampered")
+    write(target / "unexpected.dll", b"extra")
+    (target / "unins000.dat").unlink()
+    report = check_installed(root, target)
+    assert report["status"] == "FAIL"
+    assert {(f["code"], f["subject"]) for f in report["findings"]} == {
+        ("installed_missing", "LICENSE"),
+        ("installed_content_mismatch", "setup.ps1"),
+        ("installed_extra", "unexpected.dll"),
+        ("installed_uninstaller_missing", "unins000.dat"),
+    }
+    assert check_installed(root, tmp_path / "absent")["status"] == "FAIL"
+
+
+def test_workflow_installs_compares_and_uninstalls_the_built_installer() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "python -m tools.release_dryrun.installed" in text
+    assert '"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"' in text
+    assert "unins000.exe" in text
+    for fact in (
+        "user_data_marker_kept",
+        "shared_uv_kept",
+        "managed_ffmpeg_removed",
+        "shortcut_has_no_arguments",
+        "uninstall_entry_removed",
+    ):
+        assert fact in text
+
+
+def _drop_from_portable(root: Path, rel: str) -> None:
+    """Remove a path from the portable staging and rebuild the ZIP from it (both sides lack it)."""
+    target = root / "dist" / "staging" / "portable-gui" / rel
+    if target.is_dir():
+        shutil.rmtree(target)
+    else:
+        target.unlink()
+    rezip(root)
+
+
+@pytest.mark.parametrize(
+    ("dropped", "code", "subject"),
+    [
+        ("src/utteran_contracts", "zip_source_package_missing", "src/utteran_contracts"),
+        ("src/utteran_control", "zip_source_package_missing", "src/utteran_control"),
+        ("src/utteran_settings/core.py", "zip_missing_entry", "src/utteran_settings/core.py"),
+    ],
+)
+def test_portable_payload_missing_a_declared_package_fails(
+    build: tuple[Path, dict], dropped: str, code: str, subject: str
+) -> None:
+    """#146 P0: staging and ZIP agree with each other, but both lack a declared package (file)."""
+    root, facts = build
+    _drop_from_portable(root, dropped)
+    report = verify(root, facts, COMMIT)
+    assert report["status"] == "FAIL"
+    found = {(f["code"], f["subject"].split(":", 1)[-1]) for f in report["findings"]}
+    assert (code, subject) in found
+    assert "zip_inventory_mismatch" not in codes(report)
+
+
+def test_package_declared_in_pyproject_but_not_shipped_fails(build: tuple[Path, dict]) -> None:
+    """A package added to pyproject.toml later is caught although nothing else knows about it."""
+    root, facts = build
+    write(root / "src" / "utteran_newpkg" / "__init__.py", "")
+    text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    write(
+        root / "pyproject.toml",
+        text.replace('"src/utteran_control"]', '"src/utteran_control", "src/utteran_newpkg"]'),
+    )
+    report = verify(root, facts, COMMIT)
+    found = {(f["code"], f["subject"].split(":", 1)[-1]) for f in report["findings"]}
+    assert ("zip_source_package_missing", "src/utteran_newpkg") in found
+    assert ("iss_source_package_missing", "src/utteran_newpkg") in found
+
+
+def test_installer_script_without_a_declared_package_fails(build: tuple[Path, dict]) -> None:
+    root, facts = build
+    script = root / "packaging" / "installer.iss"
+    lines = script.read_text(encoding="utf-8").splitlines(keepends=True)
+    script.write_text(
+        "".join(line for line in lines if "src\\utteran_settings" not in line), encoding="utf-8"
+    )
+    report = verify(root, facts, COMMIT)
+    assert ("iss_source_package_missing", "src/utteran_settings") in {
+        (f["code"], f["subject"]) for f in report["findings"]
+    }
+
+
+def test_installed_tree_is_checked_against_pyproject_not_only_installer_script(
+    build: tuple[Path, dict], tmp_path: Path
+) -> None:
+    """Even if installer.iss and the installation agree, a missing declared package fails."""
+    from release_dryrun.installed import check_installed
+
+    root, _facts = build
+    script = root / "packaging" / "installer.iss"
+    lines = script.read_text(encoding="utf-8").splitlines(keepends=True)
+    script.write_text(
+        "".join(line for line in lines if "src\\utteran_contracts" not in line), encoding="utf-8"
+    )
+    target = tmp_path / "installed"
+    _install(root, target)
+    report = check_installed(root, target)
+    pairs = {(f["code"], f["subject"]) for f in report["findings"]}
+    assert ("installed_source_package_missing", "src/utteran_contracts") in pairs
+    assert report["status"] == "FAIL"
+
+    # A partly copied package and changed bytes fail too.
+    script.write_text("".join(lines), encoding="utf-8")
+    shutil.rmtree(target)
+    _install(root, target)
+    (target / "src" / "utteran_control" / "core.py").unlink()
+    write(target / "src" / "utteran_settings" / "core.py", "tampered\n")
+    pairs = {(f["code"], f["subject"]) for f in check_installed(root, target)["findings"]}
+    assert ("installed_source_file_missing", "src/utteran_control/core.py") in pairs
+    assert ("installed_source_file_mismatch", "src/utteran_settings/core.py") in pairs
+
+
+def test_source_packages_cli_lists_the_declaration_and_checks_the_script(
+    build: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from release_dryrun.source_packages import main as packages_main
+
+    root, _facts = build
+    iss = root / "packaging" / "installer.iss"
+    assert packages_main(["--root", str(root), "--installer-iss", str(iss)]) == 0
+    assert capsys.readouterr().out.split() == [f"src/{p}" for p in PACKAGES]
+    lines = iss.read_text(encoding="utf-8").splitlines(keepends=True)
+    iss.write_text(
+        "".join(line for line in lines if "src\\utteran_control" not in line), encoding="utf-8"
+    )
+    assert packages_main(["--root", str(root), "--installer-iss", str(iss)]) == 1
+    assert "does not carry src/utteran_control" in capsys.readouterr().err
+    write(root / "pyproject.toml", '[project]\nname = "utteran"\n')
+    assert packages_main(["--root", str(root)]) == 1
+
+
+def test_real_build_script_and_installer_carry_every_declared_package() -> None:
+    from release_dryrun.source_packages import package_files, wheel_packages
+    from release_dryrun.verify import installer_payload
+
+    packages = wheel_packages(REPO)
+    assert len(packages) == 6
+    text = (REPO / "packaging" / "installer.iss").read_text(encoding="utf-8-sig")
+    payload, _problems, _rules = installer_payload(REPO, text)
+    assert set(package_files(REPO, packages)) <= set(payload)
+    build = (REPO / "build.ps1").read_text(encoding="utf-8-sig")
+    assert "tools\\release_dryrun\\source_packages.py" in build
+    assert '@("icon") + @($SourcePackages' in build
+    assert build.index("source_packages.py") < build.index('"Compiling installer with Inno Setup"')
+
+
+class _Done:
+    def __init__(self, returncode: int = 0, stdout: str = "") -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = ""
+
+
+def _fake_runs(
+    monkeypatch: pytest.MonkeyPatch, *, failed: list[str], tree: Path
+) -> list[list[str]]:
+    import release_dryrun.dist_smoke as smoke
+
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **kwargs: Any) -> _Done:
+        calls.append(cmd)
+        assert "PYTHONPATH" not in kwargs["env"] and "VIRTUAL_ENV" not in kwargs["env"]
+        assert kwargs["env"]["UV_PROJECT_ENVIRONMENT"].endswith("venv")
+        if cmd[1:3] == ["sync", "--locked"]:
+            assert kwargs["cwd"] == tree
+            return _Done()
+        if "-c" in cmd:
+            imported = [m for m in json.loads(cmd[-1]) if m not in failed]
+            result = {
+                "imported": imported,
+                "failed": [
+                    {"module": m, "error": "ModuleNotFoundError", "missing": m} for m in failed
+                ],
+                "outside_tree": [],
+            }
+            return _Done(stdout=json.dumps(result))
+        if cmd[-1] == "--help":
+            return _Done(1 if failed else 0)
+        write(tree / "logs" / "cli" / "run.jsonl", "{}")  # the CLI logs below its folder
+        return _Done(1 if failed else 0, "{}" if not failed else "")
+
+    monkeypatch.setattr(smoke.subprocess, "run", run)
+    monkeypatch.setattr(smoke.shutil, "which", lambda name: "uv")
+    return calls
+
+
+def _smoke_tree(root: Path, tmp_path: Path, drop: tuple[str, ...] = ()) -> Path:
+    tree = tmp_path / "dist"
+    for name in ("pyproject.toml", "uv.lock"):
+        shutil.copyfile(root / name, write(tree / name, ""))
+    for package in PACKAGES:
+        if package not in drop:
+            shutil.copytree(
+                root / "src" / package,
+                tree / "src" / package,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+    return tree
+
+
+def test_distribution_smoke_passes_and_cleans_only_its_own_logs(
+    build: tuple[Path, dict], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from release_dryrun.dist_smoke import main as smoke_main
+
+    root, _facts = build
+    tree = _smoke_tree(root, tmp_path)
+    calls = _fake_runs(monkeypatch, failed=[], tree=tree)
+    out = tmp_path / "smoke.json"
+    args = [
+        "--root",
+        str(root),
+        "--tree",
+        str(tree),
+        "--work",
+        str(tmp_path / "w"),
+        "--report",
+        str(out),
+    ]
+    assert smoke_main(args) == 0
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["status"] == "PASS" and report["own_log_files_removed"] == 1
+    assert report["declared_packages"] == list(PACKAGES)
+    assert not (tree / "logs").exists()
+    assert [c[1:3] for c in calls if c[0] == "uv"] == [["sync", "--locked"]]
+    assert str(tmp_path) not in json.dumps(report)
+    # The negative control mode refuses a smoke that did not fail.
+    assert smoke_main([*args, "--expect-fail"]) == 1
+
+
+def test_distribution_smoke_fails_on_missing_packages_and_control_catches_it(
+    build: tuple[Path, dict], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from release_dryrun.dist_smoke import main as smoke_main
+
+    root, _facts = build
+    lost = ("utteran_contracts", "utteran_settings", "utteran_control")
+    tree = _smoke_tree(root, tmp_path, drop=lost)
+    _fake_runs(monkeypatch, failed=list(lost), tree=tree)
+    out = tmp_path / "smoke.json"
+    args = [
+        "--root",
+        str(root),
+        "--tree",
+        str(tree),
+        "--work",
+        str(tmp_path / "w"),
+        "--report",
+        str(out),
+    ]
+    assert smoke_main(args) == 1
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert {"smoke_import_failed", "smoke_cli_help_failed"} <= set(report["findings"])
+    assert smoke_main([*args, "--expect-fail"]) == 0
+
+
+def test_distribution_smoke_rejects_a_different_lock_or_project(
+    build: tuple[Path, dict], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from release_dryrun.dist_smoke import run_smoke
+
+    root, _facts = build
+    tree = _smoke_tree(root, tmp_path)
+    write(tree / "uv.lock", "changed\n")
+    _fake_runs(monkeypatch, failed=[], tree=tree)
+    assert "smoke_uv_lock_differs" in run_smoke(root, tree, tmp_path / "w")["findings"]
+
+
+def test_workflow_runs_the_distribution_smoke_and_its_negative_control() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert text.count("tools\\release_dryrun\\dist_smoke.py") == 3
+    assert "--label portable" in text and "--label installed" in text
+    assert "--expect-fail" in text and "smoke_negative_control_not_caught" in text
+    assert text.index("--label installed") < text.index('"unins000.exe"')
+
+
+def test_workflow_classifies_build_paths_of_every_form_after_the_privacy_gate() -> None:
+    """#146 final P2-5: counts by origin for every form; blocking codes stop the job."""
+    steps = all_steps(load_workflow())
+    names = [str(s.get("name", "")) for s in steps]
+    gate = names.index("Privacy gate for every distributable form of this build (value-free)")
+    classify = names.index("Classify build paths in the native files of every form (value-free)")
+    assert gate < classify
+    run = str(steps[classify]["run"])
+    for form in (
+        "installer-staging",
+        "portable-staging",
+        "installer-pyinstaller",
+        "portable-pyinstaller",
+        "portable-zip",
+        "installer-exe",
+    ):
+        assert f'"{form}=' in run
+    assert "build_paths.py" in run and "--own-root $env:GITHUB_WORKSPACE" in run
+    assert "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }" in run

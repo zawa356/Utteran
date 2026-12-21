@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from utteran_gui import webview_profile
 from utteran_gui.api import create_app
 from utteran_gui.instance_guard import (
     GuiInstanceLock,
@@ -405,6 +406,7 @@ def _run_gui(mode: LaunchMode, started: float, session: _GuiSession) -> None:
     session.stopped = False
     server: Any = None
     thread: threading.Thread | None = None
+    profile_dir: Path | None = None
     try:
         log_stage("fastapi_app_created", next_ui=next_ui, mode=mode)
         config = uvicorn.Config(app, log_level="warning", access_log=False)
@@ -453,11 +455,16 @@ def _run_gui(mode: LaunchMode, started: float, session: _GuiSession) -> None:
         # happens inside the page the window loaded (see app.js's boot()
         # sequence and /api/environment), which this stage log cannot see;
         # those stages log through utteran_gui.api instead.
+        # #146 P2: this window's own temporary WebView2 profile (private mode unchanged),
+        # removed below after the window and the server stopped (see webview_profile).
+        profile_dir = webview_profile.create()
+        storage = {} if profile_dir is None else {"storage_path": str(profile_dir)}
         log_stage("webview_start_blocking")
         webview.start(
             _start_next_ui_window if next_ui else _bind_input_drop,
             window,
             icon=str(icon_path) if icon_path.is_file() else None,
+            **storage,
         )
         log_stage("webview_closed")
     finally:
@@ -468,6 +475,13 @@ def _run_gui(mode: LaunchMode, started: float, session: _GuiSession) -> None:
         if thread is not None and thread.is_alive():
             thread.join(timeout=SERVER_JOIN_TIMEOUT[mode])
         server_socket.close()
+        # The window and the server have stopped: remove this window's WebView2 profile before
+        # the final shutdown stage (fixed codes only: the folder's path names the account).
+        if profile_dir is not None:
+            if webview_profile.remove(profile_dir):
+                log_stage("webview_profile_removed")
+            else:
+                log_stage("webview_profile_cleanup_incomplete", level=logging.WARNING)
         if thread is not None and thread.is_alive():
             log_stage("gui_shutdown_incomplete", level=logging.ERROR, reason="server_running")
         else:

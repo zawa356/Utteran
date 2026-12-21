@@ -182,19 +182,45 @@ def test_setup_retries_uv_sync_and_fails_before_unrelated_guidance() -> None:
     assert "exit 1" in setup_script[fail_fast:ffmpeg]
 
 
-def test_setup_records_profile_dependency_manifest_after_successful_sync() -> None:
+def test_setup_records_profile_manifest_only_after_successful_verification() -> None:
+    """#146 P2: the manifest (what the GUI reuses) records a completed, verified setup."""
     setup_script = (Path(__file__).parents[1] / "setup.ps1").read_text(encoding="utf-8")
 
     writer = setup_script.index("function Write-ProfileManifest")
     sync_success = setup_script.index("if (-not $DependencySyncSucceeded)", writer)
+    verification = setup_script.index('Write-Step "Verifying profile', sync_success)
+    verify_failed = setup_script.index("if (-not $ProfileVerificationSucceeded)", verification)
     write_call = setup_script.index("Write-ProfileManifest -TargetVenv", sync_success)
-    verification = setup_script.index('Write-Step "Verifying profile', write_call)
+    completed = setup_script.index("setup completed successfully", write_call)
+    assert setup_script.count("Write-ProfileManifest -TargetVenv") == 1
+    assert "exit 1" in setup_script[verify_failed:write_call]
 
     assert 'Join-Path $ProjectRoot "uv.lock"' in setup_script[writer:sync_success]
     assert 'Join-Path $TargetVenv ".utteran-profile.json"' in setup_script[writer:sync_success]
     assert "lock_sha256" in setup_script[writer:sync_success]
     assert "venv_path" in setup_script[writer:sync_success]
-    assert sync_success < write_call < verification
+    assert sync_success < verification < verify_failed < write_call < completed
+
+
+def test_setup_invalidates_the_profile_manifest_before_a_resetup() -> None:
+    """#146 final P2-4: a failed re-setup never leaves an earlier "reuse" record behind.
+
+    The old manifest of this profile is removed before the dependency sync (and the run
+    stops if that is impossible); a new one is written only after verification succeeded.
+    """
+    setup_script = (Path(__file__).parents[1] / "setup.ps1").read_text(encoding="utf-8")
+
+    remover = setup_script.index("function Remove-ProfileManifest")
+    body = setup_script[remover : setup_script.index("function Get-VenvRoot", remover)]
+    assert 'Join-Path $TargetVenv ".utteran-profile.json"' in body
+    assert "Remove-Item -LiteralPath $ManifestPath -Force -ErrorAction Stop" in body
+    assert "Recurse" not in body  # one file, never the venv
+    call = setup_script.index("Remove-ProfileManifest -TargetVenv $VenvPath")
+    sync = setup_script.index('-Stage "venv_sync"')
+    write_call = setup_script.index("Write-ProfileManifest -TargetVenv")
+    assert setup_script.count("Remove-ProfileManifest -TargetVenv") == 1
+    assert call < sync < write_call
+    assert "exit 1" in setup_script[call:sync]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Spawns Windows PowerShell")

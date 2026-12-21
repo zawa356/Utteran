@@ -4,7 +4,9 @@ import json
 import subprocess
 from pathlib import Path
 
-from utteran.errors import ConfigurationError
+import pytest
+
+from utteran.errors import ConfigurationError, OutputNotIgnoredError
 from utteran.exporters import export_all
 from utteran.exporters.json_exporter import JSONExporter
 from utteran.exporters.markdown import MarkdownExporter
@@ -125,8 +127,29 @@ def test_export_all_rejects_git_visible_transcript_directory(tmp_path: Path) -> 
         export_all(sample_result(tmp_path), visible, ["json", "txt", "md"], ExportOptions())
     except ConfigurationError as exc:
         assert ".gitignore" in str(exc)
+        # #146 S3-07: a fixed class, so the worker reports a fixed cause code.
+        assert isinstance(exc, OutputNotIgnoredError)
     else:
         raise AssertionError("Git-visible transcript output was accepted")
+    assert not visible.exists()  # refused before anything is created
+
+
+def test_export_all_reports_an_unverifiable_checkout_without_the_fixed_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git errors (not "not ignored") stay a generic configuration refusal (#146 S3-07)."""
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    real = subprocess.run
+
+    def git_error(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if args[:2] == ["git", "check-ignore"]:
+            return subprocess.CompletedProcess(args, 128, b"", b"")
+        return real(args, **kwargs)  # type: ignore[call-overload,no-any-return]
+
+    monkeypatch.setattr(subprocess, "run", git_error)
+    with pytest.raises(ConfigurationError) as excinfo:
+        export_all(sample_result(tmp_path), tmp_path / "out", ["txt"], ExportOptions())
+    assert not isinstance(excinfo.value, OutputNotIgnoredError)
 
 
 def test_export_all_accepts_ignored_transcript_directory(tmp_path: Path) -> None:

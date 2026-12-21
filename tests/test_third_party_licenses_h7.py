@@ -573,5 +573,12 @@ def test_build_scripts_wire_the_license_bundle() -> None:
         assert f"DeleteFile(BinDir + '\\{notice}');" in installer
 
     setup = (ROOT / "setup.ps1").read_text(encoding="utf-8-sig")
-    assert '@{ Source = "LICENSE"; Target = "ffmpeg-LICENSE.txt" }' in setup
-    assert '@{ Source = "README.txt"; Target = "ffmpeg-README.txt" }' in setup
+    # Sprint 3: each notice is also pinned by SHA-256 (tests/test_release_inputs.py).
+    assert (
+        '@{ Source = "LICENSE"; Target = "ffmpeg-LICENSE.txt"; Sha256 = $FfmpegLicenseSha256 }'
+        in setup
+    )
+    assert (
+        '@{ Source = "README.txt"; Target = "ffmpeg-README.txt"; Sha256 = $FfmpegReadmeSha256 }'
+        in setup
+    )
